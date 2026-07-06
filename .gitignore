@@ -1,0 +1,28 @@
+.DS_Store
+
+# Local editor state
+.idea/
+.vscode/
+
+# Logs and temp files
+*.log
+tmp/
+temp/
+
+# Local research clones
+docs/computer-use-harness/_repos/
+
+# Node/package output
+node_modules/
+dist/
+coverage/
+
+# Swift/build output
+.build/
+.build-cache/
+
+# Python output
+__pycache__/
+*.py[cod]
+.venv/
+venv/

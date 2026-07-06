@@ -1,0 +1,89 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check scaffold completeness
+        run: node scripts/release/check-scaffold-complete.mjs .
+      - name: Check version consistency
+        run: scripts/release/check-version-consistency.sh
+      - name: Check npm package metadata
+        run: node scripts/release/check-npm-package.mjs .
+
+  build-macos:
+    runs-on: macos-15
+    needs: [validate]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build universal ADH.app
+        run: scripts/release/build-macos.sh
+      - name: Import Developer ID certificate
+        run: scripts/release/import-macos-cert.sh
+        env:
+          ADH_CODESIGN_P12_BASE64: ${{ secrets.ADH_CODESIGN_P12_BASE64 }}
+          ADH_CODESIGN_PASSWORD: ${{ secrets.ADH_CODESIGN_PASSWORD }}
+      - name: Codesign
+        run: scripts/release/codesign-macos.sh
+      - name: Package macOS artifacts
+        run: scripts/release/package-macos.sh
+      - name: Check macOS app identity
+        run: scripts/release/check-macos-app-identity.sh dist/release/github/ADH.app
+      - name: Notarize
+        run: scripts/release/notarize-macos.sh
+        env:
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_NOTARY_API_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_API_KEY_P8_BASE64 }}
+      - name: Verify macOS artifact
+        run: scripts/release/verify-macos.sh dist/release/github/ADH.app
+      - name: Generate macOS checksums and SBOM
+        run: |
+          scripts/release/generate-checksums.sh dist/release/github
+          node scripts/release/generate-sbom.mjs dist/release/github
+      - name: Check GitHub Release artifacts
+        run: node scripts/release/check-release-artifacts.mjs dist/release/github
+
+  build-windows:
+    runs-on: windows-2025
+    needs: [validate]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Windows
+        run: pwsh scripts/release/build-windows.ps1
+      - name: Sign Windows
+        run: pwsh scripts/release/sign-windows.ps1
+
+  package-npm:
+    runs-on: ubuntu-24.04
+    needs: [build-macos, build-windows]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build npm staging package
+        run: node scripts/npm/build-packages.mjs --out-dir dist/npm-staging
+      - name: Smoke test npm package metadata
+        run: node scripts/release/check-npm-package.mjs dist/npm-staging
+      - name: Check runtime artifacts in npm package
+        run: node scripts/release/check-runtime-artifacts.mjs dist/npm-staging/adh
+
+  publish:
+    runs-on: ubuntu-24.04
+    needs: [package-npm]
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish GitHub Release
+        run: gh release create "$GITHUB_REF_NAME" dist/release/github/*
+      - name: Publish npm
+        run: npm publish dist/npm-staging/adhq-adh-*.tgz --provenance --access public
+      - name: Update Homebrew tap
+        run: scripts/release/update-homebrew-cask.sh
