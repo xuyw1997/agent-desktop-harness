@@ -39,10 +39,12 @@ Layer 3: Internal action paths
 
 ## 2. MCP Public Tool Surface
 
-MCP server 只暴露 11 个上层工具：
+MCP server 暴露一组小而稳定的上层工具：
 
 ```text
 list_apps
+launch_app
+focus_window
 observe
 click
 invoke
@@ -60,6 +62,8 @@ verify
 | MCP tool | 职责 | 说明 |
 |---|---|---|
 | `list_apps` | 列出可操作 app/window 摘要 | 不返回完整 tree |
+| `launch_app` | 启动 app 并等待可观察窗口 | 比 `open` / `start` 多返回 app/window target |
+| `focus_window` | 激活指定窗口 | 用于多窗口精确定位和 action 前置准备 |
 | `observe` | 获取 app/window 当前状态 | 包含 screenshot、tree、metadata、坐标映射 |
 | `click` | 点击元素或坐标 | driver 自动选择 action path |
 | `invoke` | 调用默认动作或二级动作 | 对应 AXPress、UIA Invoke、菜单项等 |
@@ -71,7 +75,28 @@ verify
 | `wait` | 等待状态出现或消失 | 等待元素、文本、窗口、截图变化 |
 | `verify` | 验证当前状态 | 返回 pass/fail 和证据 |
 
-### 2.2 为什么 MCP 不单独暴露 screenshot
+### 2.2 为什么保留 app/window 目标管理工具
+
+系统原生命令可以启动 app 或查看进程：
+
+```text
+macOS: open, ps, pgrep, osascript
+Windows: start, Start-Process, Get-Process, tasklist
+```
+
+但这些命令给的是 shell / process 视角，不是 agent 需要的 app/window 视角。Chrome、Electron、多进程 Office、UWP/packaged app 都可能让 `ps` / `Get-Process` 产生大量低信号结果，占用模型上下文，而且无法稳定表达“我要操作哪一个用户可见窗口”。
+
+ADH 因此保留：
+
+```text
+list_apps
+launch_app
+focus_window
+```
+
+这三个工具只返回高信号 target 摘要，例如 app id、window_id、title、bounds、frontmost、pid/process id，不返回完整 accessibility tree。它们的职责是帮助 agent 精确选择目标窗口，而不是替代 shell 做通用进程管理。
+
+### 2.3 为什么 MCP 不单独暴露 screenshot
 
 MCP 中 `observe` 覆盖 screenshot 能力：
 
@@ -105,7 +130,7 @@ MCP `observe` 支持轻重参数：
 
 CLI 保留 `adh screenshot`，用于保存图片、视觉回归、benchmark、报告产物和 capture 调试。
 
-### 2.3 MCP 不暴露的能力
+### 2.4 MCP 不暴露的能力
 
 以下能力不作为 public MCP tools：
 
@@ -281,7 +306,7 @@ skills/adh/references/development-practice.md
 入口 skill 只讲：
 
 - 什么时候使用 ADH。
-- MCP 11 个上层工具。
+- MCP 稳定上层工具面。
 - 标准循环：`observe → act → verify`。
 - 优先使用 `element_index`。
 - 缺权限时运行 `adh grant`。
@@ -304,6 +329,8 @@ Core loop:
 
 Tools:
 - list_apps
+- launch_app
+- focus_window
 - observe
 - click
 - invoke
@@ -381,7 +408,7 @@ For advanced action paths and platform diagnostics, read references/advanced-act
 
 ```text
 普通任务
-  → 只用 MCP 11 个上层工具
+  → 只用 MCP 稳定上层工具面
 
 任务失败一次
   → observe include_actions=true

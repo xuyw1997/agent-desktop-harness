@@ -381,12 +381,18 @@ adh install mcp --client codex|claude|cursor
 ```bash
 adh apps list
 adh windows list --app "Excel"
+adh launch --app "TextEdit"
+adh launch --bundle-id com.apple.TextEdit
+adh launch --aumid Microsoft.WindowsCalculator_8wekyb3d8bbwe!App
+adh focus --window-id 5678
 adh observe --app "Excel"
 adh observe --pid 1234 --window-id 5678
 adh screenshot --pid 1234 --window-id 5678 --out shot.png
 adh tree --pid 1234 --window-id 5678 --format markdown
 adh inspect --element-token e_...
 ```
+
+`adh apps list` / `adh windows list` / `adh launch` / `adh focus` 属于 target management。它们返回短摘要，帮助 agent 精确选择 app/window，避免把系统进程列表直接塞进模型上下文。
 
 建议 `observe` 返回结构：
 
@@ -490,6 +496,8 @@ MCP public tools 固定为：
 
 ```text
 list_apps
+launch_app
+focus_window
 observe
 click
 invoke
@@ -501,6 +509,8 @@ drag
 wait
 verify
 ```
+
+`list_apps`、`launch_app`、`focus_window` 是目标管理工具，保留在 MCP 顶层。原因是系统命令如 `ps`、`pgrep`、`Get-Process`、`tasklist` 面向进程，不面向用户可见 app/window；Chrome、Electron、多进程 Office 等 app 会返回大量低信号进程，反而浪费模型上下文。ADH 的目标管理工具只返回 app/window 摘要，不返回完整 tree。
 
 `observe` 包含 screenshot、tree、metadata、coordinate mapping 和 available action summary。MCP 不单独暴露 `screenshot`；CLI 保留 `adh screenshot` 用于调试、benchmark、报告产物和视觉回归。
 
