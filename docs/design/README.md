@@ -18,6 +18,8 @@
    - `snapshot_id + element_index` 元素定位、tree line、日志详细信息、observe 截断和外部搜索工具方案。
 6. `agent-computer-use-release-permission-playbook.md`
    - 发布渠道、签名公证、Homebrew/npm/curl、macOS TCC 授权与修复、release gate。
+7. `agent-computer-use-dev-smoke-cases.md`
+   - 开发期 S0/S1/S2 冒烟 case、通过标准和第一版优先级。
 
 ## 旁路材料
 
