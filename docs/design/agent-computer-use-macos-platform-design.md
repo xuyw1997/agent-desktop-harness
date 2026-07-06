@@ -47,7 +47,7 @@ macOS 第一版暴露 22 个工具。工具名和语义固定，底层 action pa
 | `macos.element.inspect` | 根据 element token 读取详情 | `ADH.app` | AXUIElementCopyAttributeValue |
 | `macos.screenshot.window` | 截取指定窗口 | `ADH.app` | ScreenCaptureKit / CGWindow image |
 | `macos.screenshot.display` | 截取指定显示器 | `ADH.app` | ScreenCaptureKit |
-| `macos.ocr.region` | 对区域做 OCR | `ADH.app` 调度 helper | Vision framework 或 helper OCR |
+| `macos.ocr.region` | 对区域做 OCR | `ADH.app` 调度 OCR worker | Vision framework 或 OCR worker |
 
 ### 1.3 动作工具
 
@@ -447,7 +447,156 @@ observe
 }
 ```
 
-## 8. macOS 不进入 M0-M4 的内容
+## 8. macOS 源码分层
+
+macOS 最终形态不是一个 Swift 单文件程序，而是一个签名 `.app` 内的多模块 Swift package。`adh` CLI 只负责启动、IPC、输出格式和 session/RPA 的共享逻辑；所有 TCC-sensitive 能力都在 `ADH.app` / `ADH Dev.app` 内执行。
+
+### 8.1 native/macos 目录
+
+目标目录：
+
+```text
+native/macos/
+  Package.swift
+  ADH.entitlements
+  Resources/
+    Info.plist
+    Assets.xcassets/
+  Sources/
+    ADHApp/
+      main.swift
+      AppDelegate.swift
+      MenuBarController.swift
+      AgentLifecycle.swift
+    ADHCore/
+      Models/
+        Command.swift
+        Response.swift
+        Observation.swift
+        ElementRecord.swift
+        ActionResult.swift
+        Diagnostics.swift
+      Errors/
+        ADHError.swift
+      Utilities/
+        JSONCodec.swift
+        Logger.swift
+        Clock.swift
+    ADHIPC/
+      SocketServer.swift
+      ProtocolVersion.swift
+      RequestRouter.swift
+      CommandHandlers.swift
+    ADHSession/
+      SessionManager.swift
+      SnapshotStore.swift
+      ElementHandleStore.swift
+      EventLogWriter.swift
+      ArtifactWriter.swift
+    ADHMacOSBackend/
+      Apps/
+        AppLauncher.swift
+        RunningApps.swift
+        WindowEnumerator.swift
+        FocusManager.swift
+      Accessibility/
+        AXClient.swift
+        AXTreeWalker.swift
+        AXNormalizer.swift
+        AXActionDispatcher.swift
+        AXElementResolver.swift
+      Capture/
+        ScreenCaptureKitCapture.swift
+        CGWindowCapture.swift
+        ScreenshotWriter.swift
+        CoordinateMapper.swift
+      Input/
+        CGEventMouse.swift
+        CGEventKeyboard.swift
+        ClipboardTextInput.swift
+        KeySequenceMapper.swift
+      Permissions/
+        PermissionDiagnostics.swift
+        PermissionRequester.swift
+        TCCRepair.swift
+      Policy/
+        SensitiveAppPolicy.swift
+        RiskPolicy.swift
+      OCR/
+        VisionOCR.swift
+    ADHOnboarding/
+      OnboardingWindow.swift
+      PermissionStepView.swift
+      DiagnosticsView.swift
+  Tests/
+    ADHCoreTests/
+    ADHIPCTests/
+    ADHMacOSBackendTests/
+```
+
+### 8.2 模块职责
+
+| 模块 | 职责 | 不允许做的事 |
+|---|---|---|
+| `ADHApp` | app lifecycle、menu bar、启动 socket server、打开 onboarding | 不直接实现 AX/Capture/Input 细节 |
+| `ADHCore` | Swift DTO、错误类型、JSON codec、共享工具 | 不调用 macOS TCC-sensitive API |
+| `ADHIPC` | Unix domain socket server、协议版本、request routing | 不保存 native AX handle |
+| `ADHSession` | native session cache、snapshot、element handle、event/artifact 写入 | 不决定 action path 策略 |
+| `ADHMacOSBackend/Apps` | LaunchServices、NSWorkspace、CGWindowList app/window 管理 | 不返回进程列表噪声给 CLI |
+| `ADHMacOSBackend/Accessibility` | AX tree、AX normalize、AX action、element resolve/relocate | 不直接写 CLI 输出 |
+| `ADHMacOSBackend/Capture` | ScreenCaptureKit、CGWindow fallback、坐标映射 | 不绕过 permission diagnostics 静默失败 |
+| `ADHMacOSBackend/Input` | CGEvent mouse/keyboard、clipboard fallback、key mapping | 不无日志使用全局输入或剪贴板 |
+| `ADHMacOSBackend/Permissions` | AX/Screen Recording preflight、request、TCC repair | 不混入业务 action 逻辑 |
+| `ADHMacOSBackend/Policy` | sensitive app deny、risk escalation、foreground/cursor policy | 不吞掉 deny reason |
+| `ADHOnboarding` | 权限引导和诊断 UI | 不作为 CLI protocol 的唯一诊断来源 |
+
+### 8.3 Swift 类型边界
+
+IPC 请求和响应使用稳定 DTO，不直接暴露 AXUIElement、CGWindow dictionary、ScreenCaptureKit object：
+
+```swift
+struct ADHCommand: Codable {
+    var id: String
+    var method: String
+    var params: JSONValue
+    var protocolVersion: String
+}
+
+struct ADHResponse: Codable {
+    var id: String
+    var ok: Bool
+    var result: JSONValue?
+    var error: ADHErrorPayload?
+}
+```
+
+native handle 只存在于 app 进程内：
+
+```text
+snapshot_id + element_index
+  → SnapshotStore
+  → ElementHandleStore
+  → AXUIElement / selector / frame / action paths
+```
+
+CLI、MCP、Robot library 只能看到 protocol DTO、artifact path、event log，不看到 native handle。
+
+### 8.4 从当前 MVP 迁移
+
+当前 MVP 的 `adh/native/macos/adh_macos_smoke.swift` 只作为 M0 smoke 验证代码保留。迁移顺序：
+
+1. 建立 `native/macos/Package.swift` 和 `ADH Dev.app` 最小 app shell。
+2. 把 `doctor`、permission diagnostics、app identity 搬到 `ADHMacOSBackend/Permissions`。
+3. 把 `launch/list-windows/focus` 搬到 `ADHMacOSBackend/Apps`。
+4. 把 `observe` 拆成 `AXTreeWalker`、`AXNormalizer`、`ScreenCaptureKitCapture`、`CoordinateMapper`。
+5. 把 `click/type_text/press_key` 拆到 `AXActionDispatcher` 和 `Input/*`。
+6. 引入 `ADHIPC/SocketServer`，Python `adh/platforms/macos.py` 改为 socket client。
+7. 引入 `ADHSession/SnapshotStore` 和 `ElementHandleStore`，避免每个 CLI 命令重新 walk tree。
+8. 删除或降级单文件 smoke 程序，只保留为 replay 调试工具，不能作为正式 runtime。
+
+迁移完成后，`adh dev smoke s0` 必须继续通过；`adh dev doctor --json` 的权限主体必须从 Python/Terminal 变成 `ADH Dev.app`。
+
+## 9. macOS 不进入 M0-M4 的内容
 
 以下能力不进入 M0-M4：
 
@@ -457,4 +606,3 @@ observe
 - kernel extension / driver
 - remote control over network
 - hidden background control for apps that reject AX and CGEvent
-

@@ -11,16 +11,15 @@
 
 1. 提供常规 computer use 能力：截图、app/window 状态、键鼠、结构化 UI tree、文本输入、滚动、拖拽等。
 2. 记录完整操作日志，日志不仅用于审计，也用于 agent 复盘、调试和自动生成 RPA 脚本。
-3. 允许 agent 自定义函数，让 agent 在能力不足时补充 helper。
-4. 能作为 Robot Framework library 使用。
-5. 提供“王炸功能”：从已完成任务的轨迹日志中生成可复用 Robot Framework task，且支持灵活输入输出配置。
-6. 支持 macOS + Windows，但不强制两个平台的工具完全一样；相反，允许充分发挥各平台能力。唯一硬要求是两个平台都支持自定义函数、Robot Framework 集成和 RPA 生成。
-7. 提供真正可用的发布机制：用户可以通过 Homebrew / npm 等一行命令安装，并能用 `adh grant` 完成 macOS 首次授权引导。
+3. 能作为 Robot Framework library 使用。
+4. 提供“王炸功能”：从已完成任务的轨迹日志中生成可复用 Robot Framework task，且支持灵活输入输出配置。
+5. 支持 macOS + Windows，但不强制两个平台的工具完全一样；相反，允许充分发挥各平台能力。唯一硬要求是两个平台都支持 Robot Framework 集成和 RPA 生成。
+6. 提供真正可用的发布机制：用户可以通过 Homebrew / npm 等一行命令安装，并能用 `adh grant` 完成 macOS 首次授权引导。
 
 本设计参考了以下本地调研与源码：
 
 - `iFurySt/open-codex-computer-use`，本地 commit `8fada12`。关键启发：Codex-like CLI/MCP/plugin，默认关闭危险 global pointer fallback，状态里同时包含元素与截图。
-- `AmrDab/clawdcursor`，本地 commit `ff51c5a`。关键启发：跨 OS PlatformAdapter、Windows PowerShell UIA bridge、macOS TCC/Swift helper。
+- `AmrDab/clawdcursor`，本地 commit `ff51c5a`。关键启发：跨 OS PlatformAdapter、Windows PowerShell UIA bridge、macOS TCC/Swift host app。
 - `trycua/cua`，本地 commit `73fe822`。关键启发：`get_window_state` 同时返回 tree + screenshot；action 时选择 `element_index` 或 `x,y`；`delivery_mode` 明确区分 background / foreground。
 - Robot Framework 官方 User Guide 7.4.2。关键事实：Robot Framework 是 Python-based、extensible、keyword-driven，官方支持 RPA tasks；核心框架通过 libraries 与被测/被自动化系统交互；支持 Python library、dynamic library、remote library、listener、JSON output 等扩展点。
 
@@ -29,7 +28,7 @@
 ADH 的一句话定位：
 
 ```text
-一个让 agent 能一行安装、完成桌面授权、操作真实桌面、记录操作轨迹、补充自定义能力，并把成功经验沉淀成 Robot Framework RPA task 的跨平台 computer use CLI。
+一个让 agent 能一行安装、完成桌面授权、操作真实桌面、记录操作轨迹，并把成功经验沉淀成 Robot Framework RPA task 的跨平台 computer use CLI。
 ```
 
 它面向三类使用场景：
@@ -41,7 +40,7 @@ ADH 的一句话定位：
 2. **开发/调试自动化流程**
    - 用户让 agent 完成一次任务。
    - 系统记录所有观察、动作、输入、输出、失败、重试和最终结果。
-   - Agent 根据日志生成更稳定的 helper 和 Robot task。
+   - Agent 根据日志生成更稳定的 Robot task。
 
 3. **生产 RPA 运行**
    - 不再由大模型实时看图决策。
@@ -71,7 +70,6 @@ ADH 采用：
 - observation/action/event log
 - artifact format
 - Robot Framework library
-- custom helper runtime
 - RPA generator
 - safety model
 
@@ -156,26 +154,7 @@ windows.send_input.foreground
 - assertion/verify 结果
 - agent 的决策理由
 
-### 2.4 agent 可以补能力，但不能无审计地改核心
-
-推荐采用“受保护核心 + 可编辑 helper 工作区”的模式：
-
-```text
-core package: protected
-agent workspace: editable
-```
-
-ADH 也允许 agent 写 helper，但必须有：
-
-- helper manifest
-- 版本记录
-- 权限声明
-- 自动测试/试运行
-- 审计日志
-- 可禁用/回滚
-- RPA 生成时的依赖锁定
-
-### 2.5 RPA 生成不是“录制鼠标坐标”
+### 2.4 RPA 生成不是“录制鼠标坐标”
 
 王炸功能的价值不在于把每一步坐标照抄成 Robot 关键字，而是把 agent 成功完成任务的过程抽象成：
 
@@ -199,7 +178,7 @@ ADH 也允许 agent 写 helper，但必须有：
                                │
 ┌──────────────────────────────▼───────────────────────────────┐
 │                         ADH CLI / MCP                         │
-│  adh observe | adh act | adh run | adh helper | adh rpa ...    │
+│  adh observe | adh act | adh run | adh rpa | adh robot ...     │
 └──────────────────────────────┬───────────────────────────────┘
                                │
 ┌──────────────────────────────▼───────────────────────────────┐
@@ -208,11 +187,11 @@ ADH 也允许 agent 写 helper，但必须有：
 └──────────────┬───────────────┬───────────────┬────────────────┘
                │               │               │
 ┌──────────────▼──────┐ ┌──────▼────────┐ ┌────▼────────────────┐
-│ Platform Backend    │ │ Helper Runtime│ │ Robot/RPA Generator │
-│ macOS / Windows     │ │ agent code    │ │ .robot + libraries  │
-└──────────────┬──────┘ └──────┬────────┘ └────┬────────────────┘
-               │               │               │
-┌──────────────▼───────────────▼───────────────▼────────────────┐
+│ Platform Backend    │ │ Robot/RPA Generator                  │
+│ macOS / Windows     │ │ .robot + Robot libraries              │
+└──────────────┬──────┘ └──────────────────────┬────────────────┘
+               │                               │
+┌──────────────▼───────────────────────────────▼────────────────┐
 │                         Log Store                              │
 │ JSONL events / screenshots / trees / videos / generated files   │
 └───────────────────────────────────────────────────────────────┘
@@ -225,7 +204,6 @@ adh                    # cross-platform CLI / MCP frontend
 ADH.app                # macOS signed app-agent, owns TCC permissions
 adhd.exe               # Windows user-session daemon
 adh-windows-driver.exe # Windows native driver
-adh-helper-runner      # Python helper sandbox
 adh-robot-lib          # Robot Framework Python library
 ```
 
@@ -249,6 +227,120 @@ Windows 版本采用用户会话 daemon + native driver 模型。`adh.exe` CLI�
 agent-computer-use-windows-platform-design.md
 ```
 
+### 3.3 仓库结构
+
+ADH 仓库按“共享控制面 + 平台原生能力 + 生成/发布工具”分层。macOS 和 Windows 可以复用协议、日志、session、MCP、Robot/RPA，但不能把平台 driver 逻辑混在同一层。
+
+目标结构：
+
+```text
+agent-desktop-harness/
+  pyproject.toml
+  bin/
+    adh                         # Python CLI launcher
+
+  adh/                          # shared Python package
+    cli/                        # Typer command wiring
+      main.py
+      dev.py
+      smoke.py
+      rpa.py
+    core/                       # platform-neutral domain model
+      models.py                 # pydantic schemas
+      errors.py
+      policy.py
+      ids.py
+      time.py
+    session/                    # session state and artifacts
+      store.py
+      events.py
+      snapshots.py
+      artifacts.py
+      timeline.py
+    ipc/                        # local IPC clients and protocol schemas
+      protocol.py
+      client.py
+      macos_client.py
+      windows_client.py
+    mcp/                        # stdio MCP server
+      server.py
+      tools.py
+      schemas.py
+    rpa/                        # Robot/RPA generator
+      draft.py
+      selectors.py
+      validate.py
+      templates/
+    robot/                      # Robot Framework Python library
+      ADHLibrary.py
+      listener.py
+    platforms/                  # thin platform selection adapters only
+      base.py
+      macos.py                  # IPC wrapper, no direct TCC-sensitive API
+      windows.py                # named pipe wrapper, no direct UIA logic
+    smoke/                      # smoke orchestration, case definitions
+      cases_s0.py
+      cases_s1.py
+      cases_s2.py
+      runner.py
+
+  native/
+    macos/
+      Package.swift
+      Sources/
+        ADHApp/                 # signed ADH.app entrypoint
+        ADHCore/                # Swift domain and protocol models
+        ADHIPC/                 # local socket server
+        ADHSession/             # native session cache and handle store
+        ADHMacOSBackend/        # AX/Capture/Input/Launch implementation
+        ADHOnboarding/          # permission onboarding UI
+      Resources/
+        Info.plist
+      ADH.entitlements
+    windows/
+      ADH.Windows.sln
+      src/
+        AdhDaemon/              # adhd.exe user-session daemon
+        AdhWindowsDriver/       # native UIA/HWND/WGC driver
+        AdhProtocol/            # shared pipe DTOs
+      tests/
+
+  tests/
+    unit/                       # pure Python unit tests
+    contract/                   # protocol/schema/fixture tests
+    smoke/                      # real app smoke wrappers
+    fixtures/
+
+  scripts/
+    dev/
+      build-macos.sh
+      install-macos-dev.sh
+      reset-macos-tcc.sh
+    release/
+      build-macos.sh
+      notarize-macos.sh
+      build-windows.ps1
+      package-npm.mjs
+
+  packaging/
+    homebrew/
+    npm/
+    windows/
+
+  docs/
+    design/
+```
+
+边界规则：
+
+- `adh/platforms/*` 只做平台选择和 IPC client，不直接调用 AX、ScreenCaptureKit、UIA、SendInput 等敏感 API。
+- `adh/core`、`adh/session`、`adh/mcp`、`adh/rpa`、`adh/robot` 必须平台无关，所有平台差异通过 protocol DTO、action path 和 artifact 字段表达。
+- `native/macos` 和 `native/windows` 可以完全不同，不追求相同目录名或相同 class 命名，只需要遵守共享 IPC protocol 和 event schema。
+- smoke case 放在共享 Python 层，但 case 内的平台差异通过 fixture/capability profile 表达，不把 macOS/Windows 判断散落在 CLI 命令里。
+- release scaffold、签名、公证、安装脚本放在 `scripts/` 和 `packaging/`，不进入 runtime package 的 import path。
+
+MVP 允许短期存在 `adh/native/macos/adh_macos_smoke.swift` 这样的单文件验证程序，但它只能作为 M0 smoke 代码。进入 M1 时必须迁移到 `native/macos/Sources/*`，并把 TCC-sensitive API 移出 Python 子进程，放回 `ADH Dev.app` / `ADH.app`。
+
 ## 4. 技术栈定稿
 
 ### 4.1 顶层 CLI / MCP / 生成器
@@ -256,7 +348,7 @@ agent-computer-use-windows-platform-design.md
 顶层 CLI / MCP / generator 采用 Python + Typer：
 
 - Robot Framework library 原生 Python 最方便。
-- RPA 生成、日志分析、模板渲染、helper sandbox 都适合 Python。
+- RPA 生成、日志分析、模板渲染都适合 Python。
 - 可直接提供 `pipx install adh` / `uv tool install adh`。
 
 技术栈：
@@ -345,7 +437,6 @@ CDP backend 明确标记为 P2，不进入第一阶段核心目标，也不属�
 ```text
 desktop AX/UIA execution
   + complete operation log
-  + agent helper runtime
   + Robot Framework library
   + successful trajectory → reusable RPA task
 ```
@@ -356,7 +447,7 @@ P2 再考虑把 CDP 做成可选 plugin：
 adh-cdp-plugin
 ```
 
-P2 plugin 可以提供 CDP websocket daemon、raw `cdp(method, params)`、`js(...)`、download/upload helpers。但它不应进入 desktop core，也不应影响 M0-M4 的交付优先级。
+P2 plugin 可以提供 CDP websocket daemon、raw `cdp(method, params)`、`js(...)`、download/upload 能力。但它不应进入 desktop core，也不应影响 M0-M4 的交付优先级。
 
 ## 5. CLI 设计
 
@@ -460,20 +551,7 @@ adh wait --query "name=Done role=button" --timeout 10s
 
 注意：不建议默认提供 `auto`，因为它容易偷偷 foreground。可以提供 `auto-denied`，表示自动尝试 safe ladder，但遇到 foreground 必须停下返回升级建议。
 
-### 5.4 helper 命令
-
-```bash
-adh helper list
-adh helper init
-adh helper run my_helper --json '{"foo": "bar"}'
-adh helper add --name fill_invoice --file agent_helpers.py
-adh helper test fill_invoice
-adh helper approve fill_invoice
-adh helper disable fill_invoice
-adh helper diff fill_invoice
-```
-
-### 5.5 RPA 命令
+### 5.4 RPA 命令
 
 ```bash
 adh rpa draft --session s_20260703_001 --out tasks/generated/invoice.robot
@@ -562,9 +640,6 @@ MCP 工具的目标不是覆盖所有平台细节，而是给 agent 稳定入口
         snap_0001.tree.md
         evt_0004.before.png
         evt_0004.after.png
-      helpers/
-        agent_helpers.py
-        helper_manifest.json
       rpa/
         draft.robot
         variables.schema.json
@@ -625,10 +700,6 @@ observe
 action
 wait
 assertion
-helper.write
-helper.run
-helper.test
-helper.approve
 robot.generate
 robot.validate
 robot.run
@@ -698,181 +769,9 @@ windows.cdp.p2
 - 哪一步可能触达密码字段？
 - 哪一步需要用户授权？
 
-## 8. Agent 自定义函数系统
+## 8. Robot Framework 集成
 
-### 8.1 目标
-
-当 agent 发现内置工具不足时，可以自己写函数。
-
-例子：
-
-- 某个企业 ERP 的登录后导航。
-- 某个 app 的表格导出。
-- 某个窗口的特殊控件解析。
-- 某个 workflow 的稳定 selector。
-- 某个文件格式的读取/转换。
-
-### 8.2 目录结构
-
-```text
-~/.adh/agent-workspace/
-  agent_helpers.py
-  helpers/
-    excel_export.py
-    sap_login.py
-  domain-skills/
-    sap/
-      invoice-entry.md
-      helpers.py
-    feishu/
-      approval-flow.md
-  tests/
-    test_excel_export.py
-  manifest.json
-```
-
-### 8.3 helper manifest
-
-```json
-{
-  "helpers": [
-    {
-      "name": "fill_invoice_form",
-      "module": "helpers.invoice",
-      "function": "fill_invoice_form",
-      "description": "Fill invoice form in internal ERP.",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "vendor": {"type": "string"},
-          "amount": {"type": "number"},
-          "date": {"type": "string"}
-        },
-        "required": ["vendor", "amount"]
-      },
-      "permissions": ["desktop.read", "desktop.write", "clipboard"],
-      "platforms": ["windows"],
-      "status": "approved",
-      "created_from_session": "s_20260703_001"
-    }
-  ]
-}
-```
-
-### 8.4 运行模式
-
-ADH 支持可编辑 helper，但 desktop 场景风险更高，所以不建议默认直接 `exec` 任意代码到核心进程。
-
-推荐三档：
-
-1. **dev mode**
-   - agent 可以编辑并运行 helper。
-   - 每次运行都有日志。
-   - 适合本地开发。
-
-2. **approved mode**
-   - helper 必须通过 manifest 审批。
-   - 只能调用声明的权限。
-   - 适合日常自动化。
-
-3. **locked mode**
-   - 只运行已签名/已打包 helper。
-   - 适合生产 RPA。
-
-### 8.5 Helper API
-
-helper 不直接碰平台底层，而是拿到一个 `ctx`：
-
-```python
-def fill_invoice_form(ctx, vendor: str, amount: float, date: str | None = None):
-    win = ctx.windows.find(title_contains="Invoice")
-    snap = ctx.observe(win)
-    ctx.set_value(snap.find(role="input", name="Vendor"), vendor)
-    ctx.set_value(snap.find(role="input", name="Amount"), str(amount))
-    ctx.click(snap.find(role="button", name="Submit"))
-    ctx.verify.text_visible("Submitted")
-    return {"status": "submitted"}
-```
-
-`ctx` 提供：
-
-```text
-ctx.observe(...)
-ctx.click(...)
-ctx.type_text(...)
-ctx.set_value(...)
-ctx.wait(...)
-ctx.verify(...)
-ctx.log(...)
-ctx.artifact(...)
-ctx.platform.windows.*
-ctx.platform.macos.*
-```
-
-### 8.6 平台专属 helper
-
-不限制平台差异，helper 可以写：
-
-```python
-def open_windows_calculator(ctx):
-    ctx.platform.windows.launch_aumid("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")
-```
-
-macOS：
-
-```python
-def open_macos_numbers(ctx):
-    ctx.platform.macos.launch_bundle("com.apple.iWork.Numbers")
-```
-
-关键是日志和 RPA 生成器要能理解这些调用。
-
-### 8.7 安全约束
-
-helper 写入和执行必须有事件：
-
-```text
-helper.write
-helper.run
-helper.import
-helper.permission_denied
-helper.approve
-helper.rollback
-```
-
-helper 不应该默认允许：
-
-- 任意网络访问
-- 任意文件删除
-- 读取密码管理器
-- 静默发送邮件/付款/提交
-- 修改系统设置
-
-第一版可以通过策略文件控制：
-
-```yaml
-allow:
-  filesystem:
-    read:
-      - ~/Downloads
-      - ~/Documents/adh-work
-    write:
-      - ~/Documents/adh-work
-  desktop:
-    read: true
-    write: true
-  network:
-    allowlist:
-      - internal.company.com
-deny:
-  apps:
-    - "1Password"
-    - "Keychain Access"
-```
-
-## 9. Robot Framework 集成
-
-### 9.1 集成方式
+### 8.1 集成方式
 
 Robot Framework 支持通过 libraries 与外部系统交互。ADH 提供一个 Python library：
 
@@ -899,7 +798,7 @@ Submit Invoice
     Stop ADH Session
 ```
 
-### 9.2 Robot 关键字分层
+### 8.2 Robot 关键字分层
 
 底层关键字：
 
@@ -920,7 +819,6 @@ Drag
 Wait For Element
 Verify Text Visible
 Capture Screenshot
-Run Helper
 ```
 
 平台关键字：
@@ -945,7 +843,7 @@ Read Table
 Save Artifact
 ```
 
-### 9.3 Robot library 实现方式
+### 8.3 Robot library 实现方式
 
 推荐 Robot library 不直接实现 UIA/AX，而是调用 ADH daemon：
 
@@ -965,7 +863,7 @@ platform backend
 - RPA 生成器产出的 `.robot` 与 CLI/MCP 行为一致。
 - 平台 backend 不必加载到 Robot 进程中。
 
-### 9.4 Remote library 可选
+### 8.4 Remote library 可选
 
 如果要让非 Python Robot 环境使用，可以再提供 Robot Remote Library server：
 
@@ -975,7 +873,7 @@ adh robot-remote --port 8270
 
 但 MVP 先做 Python library 足够。
 
-### 9.5 Listener 集成
+### 8.5 Listener 集成
 
 提供 Robot listener，把 Robot 自身执行事件写回 ADH session：
 
@@ -991,9 +889,9 @@ robot --listener ADHListener:session_id=... tasks/invoice.robot
 - ADH event id 对应关系
 - output.xml/log.html/report.html 路径
 
-## 10. RPA 生成器设计
+## 9. RPA 生成器设计
 
-### 10.1 输入
+### 9.1 输入
 
 RPA generator 输入是一个或多个成功 session：
 
@@ -1006,13 +904,12 @@ adh rpa draft --session s_001 --session s_002 --out tasks/invoice.robot
 - `events.jsonl`
 - screenshots
 - UI tree snapshots
-- helper code
 - agent messages / reasoning summaries
 - user inputs
 - final artifacts
 - failure/retry history
 
-### 10.2 输出
+### 9.2 输出
 
 ```text
 tasks/invoice.robot
@@ -1043,7 +940,7 @@ Submit Invoice
     Stop ADH Session
 ```
 
-### 10.3 生成流程
+### 9.3 生成流程
 
 ```text
 1. Load session logs
@@ -1054,12 +951,12 @@ Submit Invoice
 6. Infer assertions
 7. Select target strategy
 8. Emit Robot task
-9. Emit helper library
+9. Emit Robot resource/library only when Robot keywords need shared code
 10. Validate by dry-run / replay
 11. Ask agent to refine if validation fails
 ```
 
-### 10.4 从日志到 Robot 的抽象规则
+### 9.4 从日志到 Robot 的抽象规则
 
 原始日志：
 
@@ -1093,7 +990,7 @@ Type Text      Acme Inc
 
 除非日志显示这个目标没有结构化 tree，只能走 px。
 
-### 10.5 变量推断
+### 9.5 变量推断
 
 生成器应把以下内容参数化：
 
@@ -1121,7 +1018,7 @@ Type Text      Acme Inc
 }
 ```
 
-### 10.6 输出配置
+### 9.6 输出配置
 
 任务必须支持：
 
@@ -1147,7 +1044,7 @@ ctx.outputs.set("receipt", receipt_id)
 ctx.artifacts.save_file("receipt_pdf", path)
 ```
 
-### 10.7 验证生成质量
+### 9.7 验证生成质量
 
 生成器输出后应自动运行：
 
@@ -1159,16 +1056,16 @@ adh rpa validate tasks/invoice.robot
 
 - Robot syntax parse
 - variables schema valid
-- helper imports valid
+- Robot library imports valid
 - no stale element_index hardcoded
 - no absolute screenshot coordinate unless annotated
 - required permissions declared
 - dry-run passes
 - optional replay against app if用户允许
 
-## 11. 双平台策略
+## 10. 双平台策略
 
-### 11.1 共享层必须稳定
+### 10.1 共享层必须稳定
 
 两个平台都必须支持：
 
@@ -1176,7 +1073,6 @@ adh rpa validate tasks/invoice.robot
 session
 event log
 artifact store
-helper runtime
 Robot library
 RPA generator
 doctor
@@ -1185,7 +1081,7 @@ permissions report
 
 两个平台不必支持同一批 action path。
 
-### 11.2 macOS backend 设计
+### 10.2 macOS backend 设计
 
 macOS 端采用 `ADH.app` 作为稳定权限主体，CLI 只做入口和 IPC client。AX、ScreenCaptureKit、定向输入、开发调试 practice、授权诊断和总体架构图见：
 
@@ -1193,7 +1089,7 @@ macOS 端采用 `ADH.app` 作为稳定权限主体，CLI 只做入口和 IPC cli
 agent-computer-use-macos-platform-design.md
 ```
 
-### 11.3 Windows backend 设计
+### 10.3 Windows backend 设计
 
 Windows 端采用 native driver + UIA backend，CLI/MCP 共享同一套 session、snapshot、artifact 和日志协议。UIA、HWND、WGC、SendInput、总体架构图和平台限制见：
 
@@ -1201,7 +1097,7 @@ Windows 端采用 native driver + UIA backend，CLI/MCP 共享同一套 session�
 agent-computer-use-windows-platform-design.md
 ```
 
-### 11.4 平台能力如何暴露给 agent
+### 10.4 平台能力如何暴露给 agent
 
 MCP 只暴露 10 个左右上层工具；CLI 通过 skill 做渐进式披露，高级平台能力放到 reference 文档。具体工具语义、P0/P1/P2 分层、observe 截断和 artifact 搜索机制见：
 
@@ -1210,9 +1106,9 @@ agent-computer-use-progressive-disclosure-design.md
 agent-computer-use-element-index-system-design.md
 ```
 
-## 12. 权限与安全
+## 11. 权限与安全
 
-### 12.1 风险等级
+### 11.1 风险等级
 
 ```text
 read_only
@@ -1234,7 +1130,7 @@ global_input
 - foreground_takeover 必须显式授权。
 - global_input 必须显式授权。
 
-### 12.2 敏感目标 denylist
+### 11.2 敏感目标 denylist
 
 默认 denylist：
 
@@ -1248,7 +1144,7 @@ MFA prompts
 agent host approval dialogs
 ```
 
-### 12.3 Clipboard 策略
+### 11.3 Clipboard 策略
 
 输入中文/长文本常需要 clipboard fallback。必须记录：
 
@@ -1259,9 +1155,9 @@ agent host approval dialogs
 
 敏感文本不写明文日志。
 
-## 13. 运行模式
+## 12. 运行模式
 
-### 13.1 Background Mode
+### 12.1 Background Mode
 
 默认。
 
@@ -1273,7 +1169,7 @@ agent host approval dialogs
 
 失败时返回 escalation，不偷偷 fallback。
 
-### 13.2 Foreground Mode
+### 12.2 Foreground Mode
 
 用户或 agent 显式允许。
 
@@ -1284,7 +1180,7 @@ agent host approval dialogs
 
 必须带 session risk marker。
 
-### 13.3 Isolated Mode
+### 12.3 Isolated Mode
 
 长期最强模式。
 
@@ -1296,7 +1192,7 @@ agent host approval dialogs
 
 在 isolated mode 中，agent 可以使用更通用的 HID 路径，因为不干扰主用户。
 
-## 14. 配置文件
+## 13. 配置文件
 
 `adh.yaml`：
 
@@ -1314,11 +1210,6 @@ safety:
     - 1Password
     - Keychain Access
     - Credential Manager
-
-helpers:
-  mode: approved
-  workspace: ~/.adh/agent-workspace
-  allow_network: false
 
 robot:
   default_output_dir: ./robot-output
@@ -1339,7 +1230,7 @@ platform:
     allow_sendinput_foreground: false
 ```
 
-## 15. 发布与安装机制
+## 14. 发布与安装机制
 
 发布机制的目标是让用户可以一行安装，并且安装后的权限主体稳定、可升级、可诊断。
 
@@ -1365,7 +1256,7 @@ adh doctor
 
 `curl | sh` 只作为官网 convenience installer，不作为主要可信分发路径。发布包必须保证 macOS 授权主体稳定，Windows 原生二进制可独立运行，MCP server 与 CLI 共享同一套版本。
 
-## 16. macOS 一键授权机制
+## 15. macOS 一键授权机制
 
 macOS 的授权不能被 CLI 静默绕过。所谓“一键授权”应该定义为：
 
@@ -1393,7 +1284,7 @@ agent-computer-use-release-permission-playbook.md
 
 主设计结论：正式版授权主体固定为 `ADH.app`；dev build 使用独立 bundle id；`adh doctor --json` 与 `adh grant --status --json` 复用同一套权限诊断。
 
-## 17. 项目目录建议
+## 16. 项目目录建议
 
 ```text
 adh/
@@ -1404,7 +1295,6 @@ adh/
     daemon/
     mcp/
     logstore/
-    helpers/
     robot/
     rpa/
     schemas/
@@ -1438,7 +1328,6 @@ adh/
     ADHListener.py
   templates/
     robot_task.robot.j2
-    helper_library.py.j2
   tests/
     unit/
     integration/
@@ -1446,7 +1335,7 @@ adh/
   docs/
 ```
 
-## 18. MVP 范围
+## 17. MVP 范围
 
 ### M0: 设计验证
 
@@ -1471,7 +1360,6 @@ adh/
 - type_text via pid or AX
 - click x/y with safe fallback
 - Robot library basic keywords
-- helper runtime dev mode
 
 ### M2: Windows first usable
 
@@ -1496,13 +1384,11 @@ adh/
 - session segmentation
 - variable inference
 - Robot task generation
-- helper extraction
 - validation
 - rerun generated task
 
 ### M5: Production hardening
 
-- helper approval workflow
 - permission policy
 - sensitive field redaction
 - HTML timeline report
@@ -1518,44 +1404,40 @@ P2 再考虑，不进入 MVP/M4：
 - CDP plugin
 - WebView2 / CEF / Electron detection
 - DOM selector actions
-- download/upload helpers
-- network/storage helpers
+- download/upload capabilities
+- network/storage capabilities
 
-## 19. 关键风险
+## 18. 关键风险
 
 ### 风险 1：平台后端过早追求完全统一
 
-应对：共享日志/Robot/helper，不共享底层 action path。
+应对：共享日志/Robot/RPA，不共享底层 action path。
 
-### 风险 2：自定义 helper 变成任意代码执行黑洞
-
-应对：dev/approved/locked 三模式；manifest；权限声明；审计；测试。
-
-### 风险 3：RPA 生成器只会录制坐标
+### 风险 2：RPA 生成器只会录制坐标
 
 应对：生成器必须优先使用 semantic selector；坐标只能在 tree 缺失时保留，并附带 screenshot evidence。
 
-### 风险 4：日志太大
+### 风险 3：日志太大
 
 应对：JSONL 分层；大 artifact 外置；截图去重；tree 压缩；retention policy。
 
-### 风险 5：Robot task 不稳定
+### 风险 4：Robot task 不稳定
 
 应对：生成后自动 validate + rerun；引入 wait/assertion；避免 stale element_index；将 element_token 只用于实时 session，不写死进 RPA。
 
-### 风险 6：foreground/global input 偷偷发生
+### 风险 5：foreground/global input 偷偷发生
 
 应对：contract monitor；每步记录 frontmost/cursor；默认禁止自动 foreground。
 
-### 风险 7：macOS 授权身份漂移
+### 风险 6：macOS 授权身份漂移
 
 应对：所有敏感调用都由签名 `ADH.app` agent 执行；CLI 只做代理；npm/Homebrew/DMG 都收口到同一 bundle id；`doctor` 和 `grant` 共用同一权限诊断。
 
-### 风险 8：发布渠道产物不一致
+### 风险 7：发布渠道产物不一致
 
 应对：单一版本源；tag release 同时产出 GitHub/npm/Homebrew；release gate 验证 package version、checksum、codesign、notarization、npm staging、cask sha256。
 
-## 20. 推荐的第一版命令体验
+## 19. 推荐的第一版命令体验
 
 实时 agent：
 
@@ -1569,15 +1451,6 @@ adh click --element-token snap_1:e3
 adh type-text --text "hello"
 adh sessions current
 adh report open
-```
-
-写 helper：
-
-```bash
-adh helper init
-adh helper run fill_form --json input.json
-adh helper test fill_form
-adh helper approve fill_form
 ```
 
 生成 RPA：
@@ -1603,7 +1476,7 @@ adh grant
 adh doctor --json
 ```
 
-## 21. 最终建议
+## 20. 最终建议
 
 这个项目的核心差异化不应该是“又一个 computer use CLI”，而应该是：
 
@@ -1612,7 +1485,6 @@ Computer use execution
   + one-line install
   + guided macOS permission onboarding
   + complete operation log
-  + agent-extensible helper workspace
   + Robot Framework library
   + successful trajectory → reusable RPA task
 ```
@@ -1626,7 +1498,6 @@ Computer use execution
 
 2. **共享资产必须统一**
    - session event schema
-   - helper manifest
    - artifact store
    - Robot library
    - RPA generator
@@ -1640,11 +1511,11 @@ Computer use execution
    - agent/生成器把探索结果固化成 Robot task。
    - 后续运行不再依赖大模型实时决策，成本更低、可审计、可维护。
 
-如果只做实时操作，它会被 ClawdCursor、CUA、Open Computer Use 包围；如果把日志、自定义 helper 和 Robot task 生成闭环做好，它会变成“agent 自动化开发环境”，这才是最有价值的方向。
+如果只做实时操作，它会被 ClawdCursor、CUA、Open Computer Use 包围；如果把日志和 Robot task 生成闭环做好，它会变成“agent 自动化开发环境”，这才是最有价值的方向。
 
 补充一点：如果发布和 macOS 授权体验做不好，用户第一步就会卡住。第一版应把 `brew install --cask ...` / `npm install -g ...` / `adh grant` / `adh doctor` 当成核心产品路径，而不是发版后的文档附录。
 
-## 22. 参考链接
+## 21. 参考链接
 
 - Open Computer Use: https://github.com/iFurySt/open-codex-computer-use
 - ClawdCursor: https://github.com/AmrDab/clawdcursor

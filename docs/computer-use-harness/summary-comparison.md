@@ -6,11 +6,13 @@
 - [usecomputer](https://github.com/remorses/usecomputer)
 - [cua-driver](https://cua.ai/docs/cua-driver/guide/getting-started/introduction)
 - [open-codex-computer-use](https://github.com/iFurySt/open-codex-computer-use)
+- [browser-harness](https://github.com/browser-use/browser-harness)
 
 建议先读两份背景文档：
 
 - [dispatch-primer.md](./dispatch-primer.md)：通俗解释 AX、HID、postToPid、SkyLight、CDP 等派发方式。
 - [universality-vs-no-focus.md](./universality-vs-no-focus.md)：讨论通用性、no-focus、隔离桌面、本地第二用户和前台接管的产品取舍。
+- [browser-harness.md](./browser-harness.md)：browser/CDP harness 的 agent 调用方式、参数形态和 helper 设计。
 
 ## 一句话结论
 
@@ -30,6 +32,7 @@
 | usecomputer | screenshot + 坐标 executor | 全屏/窗口/区域 screenshot，`coordMap` | 鼠标、键盘、滚动、拖拽模拟 | 弱；window screenshot 可后台看，但动作多为真实输入 | window screenshot、coordMap、computer-tool action adapter |
 | cua-driver | background driver，AX/vision/SOM 三模态 | `ax`、`vision`、`som`，按 `(pid, window_id)` 缓存 | AX action、`postToPid`、SkyLight per-pid pixel event、少量 HID fallback | 最强；有明确 no-foreground contract | no-foreground contract、dispatch 分层、边界处理 |
 | open-codex-computer-use | Codex-like MCP/plugin，AX 优先 | app state + AX elements + screenshot | AX click sequence、AX set value、pid targeted input；global fallback 默认关 | 较强；源码中有明确 fallback gate | MCP 封装、全局 fallback 默认关闭、软件 cursor overlay |
+| browser-harness | browser/CDP harness | viewport screenshot、DOM/JS、CDP target/tab | CDP Input、Runtime.evaluate、DOM.setFileInputFiles | 强，但限浏览器/CDP | thin core、stdin Python、agent-editable helper、named daemon |
 
 ## 1. 他们怎么实现“不和用户抢电脑”
 

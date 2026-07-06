@@ -54,7 +54,7 @@ Windows 第一版暴露 28 个工具。工具名和语义固定，底层 action 
 | `windows.hwnd.inspect` | 根据 HWND 读取窗口详情 | driver | Win32 |
 | `windows.screenshot.window` | 截取指定窗口 | driver | WGC / PrintWindow |
 | `windows.screenshot.display` | 截取指定显示器 | driver | WGC / DXGI |
-| `windows.ocr.region` | 对区域做 OCR | driver 调度 helper | Windows.Media.Ocr 或 helper OCR |
+| `windows.ocr.region` | 对区域做 OCR | driver 调度 OCR worker | Windows.Media.Ocr 或 OCR worker |
 
 ### 1.3 动作工具
 
@@ -508,4 +508,3 @@ observe
 - cross-user-session desktop control
 - hidden control of elevated windows from medium-integrity ADH
 - remote control over network
-

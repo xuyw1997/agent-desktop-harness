@@ -618,4 +618,4 @@ tccutil reset ScreenCapture dev.adh.agent
 - Homebrew Cask Cookbook：`app` 安装 `.app`，`binary` 链接 CLI，`zap` 清理用户文件，`caveats` 提示安装后步骤。
 - npm package docs：`bin` 提供命令入口；入口脚本需要 shebang；lifecycle scripts 中 `postinstall` 会在 `npm install -g` 时运行。
 - Apple APIs：`AXIsProcessTrustedWithOptions` 用于 Accessibility 信任检查/提示；`CGPreflightScreenCaptureAccess` 和 `CGRequestScreenCaptureAccess` 用于 Screen Capture 预检/请求。
-- 本地参考：`open-codex-computer-use` 的 npm staging、macOS app-agent/TCC 经验；`clawdcursor` 的 `grant`、Swift host app、permission-check/screenshot-helper 经验。
+- 本地参考：`open-codex-computer-use` 的 npm staging、macOS app-agent/TCC 经验；`clawdcursor` 的 `grant`、Swift host app、permission-check/screenshot 经验。

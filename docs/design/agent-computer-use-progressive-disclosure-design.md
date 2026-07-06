@@ -145,7 +145,6 @@ windows.print_window
 driver.status
 permission.repair
 rpa.generate
-helper.write
 ```
 
 这些能力通过 CLI、reference 文档、日志字段或内部 action path 暴露。
@@ -270,7 +269,6 @@ adh install mcp
 
 adh dev ...
 adh rpa ...
-adh helper ...
 adh driver ...
 ```
 

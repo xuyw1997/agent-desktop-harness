@@ -8,6 +8,8 @@
 *.log
 tmp/
 temp/
+.adh-dev/
+bin/
 
 # Local research clones
 docs/computer-use-harness/_repos/
