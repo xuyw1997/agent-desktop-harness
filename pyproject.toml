@@ -20,4 +20,4 @@ adh = "adh.cli:main"
 include = ["adh*"]
 
 [tool.setuptools.package-data]
-adh = ["native/macos/adh_macos_helper.swift"]
+adh = ["native/macos/adh_macos_smoke.swift"]

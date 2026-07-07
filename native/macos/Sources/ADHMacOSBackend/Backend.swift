@@ -99,6 +99,9 @@ public final class MacOSBackend {
     }
 
     public func observe(app: String, screenshotPath: String) -> [String: Any] {
+        if let denial = SensitiveAppPolicy.denial(for: app) {
+            return denial
+        }
         let wins = WindowEnumerator.windows(app: app)
         let win = wins.first
         let cap = CaptureBackend.capture(windowID: win?["stable_id"] as? String, path: screenshotPath)
@@ -129,6 +132,14 @@ public final class MacOSBackend {
     }
 
     public func click(app: String, element: [String: Any]) -> [String: Any] {
+        if let denial = SensitiveAppPolicy.denial(for: app) {
+            return [
+                "ok": false,
+                "error": "policy_denied",
+                "deny_reason": "sensitive_app",
+                "diagnostics": denial["diagnostics"] ?? [:]
+            ]
+        }
         let role = element["role"] as? String ?? ""
         let name = element["name"] as? String ?? ""
         if role == "button", !name.isEmpty, performAXPress(app: app, role: role, name: name) {
@@ -154,6 +165,14 @@ public final class MacOSBackend {
     }
 
     public func typeText(text: String, app: String?) -> [String: Any] {
+        if let app, let denial = SensitiveAppPolicy.denial(for: app) {
+            return [
+                "ok": false,
+                "error": "policy_denied",
+                "deny_reason": "sensitive_app",
+                "diagnostics": denial["diagnostics"] ?? [:]
+            ]
+        }
         if let app { _ = AppRegistry.runningApp(named: app)?.activate(options: [.activateAllWindows, .activateIgnoringOtherApps]) }
         let system = AXUIElementCreateSystemWide()
         var focusedRef: CFTypeRef?

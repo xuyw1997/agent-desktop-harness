@@ -73,6 +73,7 @@ class Observation(BaseModel):
     window: WindowSummary | None = None
     elements: list[ElementRecord] = Field(default_factory=list)
     tree_lines: list[str] = Field(default_factory=list)
+    full_tree_lines: list[str] = Field(default_factory=list, exclude=True)
     raw_node_count: int = 0
     truncated: bool = False
     returned_line_count: int = 0

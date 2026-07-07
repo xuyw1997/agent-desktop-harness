@@ -17,25 +17,18 @@ from ..session import SessionStore, wait_for
 
 class MacOSBackend:
     public_mcp_tools = [
-        "list_apps",
         "launch_app",
         "focus_window",
         "observe",
         "click",
-        "invoke",
         "type_text",
         "press_key",
-        "set_value",
-        "scroll",
-        "drag",
-        "wait",
-        "verify",
     ]
 
     def __init__(self, store: SessionStore | None = None):
         self.store = store or SessionStore()
         self.runtime = MacOSAppRuntime()
-        self.helper_path: Path | None = None
+        self.smoke_runner_path: Path | None = None
 
     def doctor(self) -> dict[str, Any]:
         native = self._run_native("doctor", {})
@@ -97,23 +90,6 @@ class MacOSBackend:
         return self._run_native("focus", {"app": app, "window_id": window_id})
 
     def observe(self, app: str, max_lines: int = 80) -> Observation:
-        if app.lower() == "keychain access":
-            snapshot_id = self.store.next_snapshot_id()
-            observation = Observation(
-                session_id=self.store.session_id,
-                snapshot_id=snapshot_id,
-                platform=Platform.MACOS,
-                app=app,
-                tree_lines=[
-                    'policy_denied: "Keychain Access" is blocked by the default sensitive app policy.'
-                ],
-                raw_node_count=0,
-                returned_line_count=1,
-                diagnostics={"error": "policy_denied", "deny_reason": "sensitive_app"},
-            )
-            self.store.save_observation(observation)
-            return observation
-
         snapshot_id = self.store.next_snapshot_id()
         snap_dir = self.store.snapshot_dir(snapshot_id)
         screenshot_path = snap_dir / "screenshot.png"
@@ -128,6 +104,10 @@ class MacOSBackend:
         if window:
             header.append(f'Window: "{window.title}", App: {window.app}.')
         full_lines = header + [element.tree_line() for element in elements]
+        diagnostics = result.get("diagnostics", {})
+        if not full_lines and diagnostics.get("error") == "policy_denied":
+            message = diagnostics.get("message") or f'policy_denied: "{app}" is blocked by the default sensitive app policy.'
+            full_lines = [message]
 
         truncated = len(full_lines) > max_lines
         returned = full_lines[:max_lines]
@@ -151,11 +131,12 @@ class MacOSBackend:
             window=window,
             elements=elements,
             tree_lines=returned,
+            full_tree_lines=full_lines,
             raw_node_count=result.get("raw_node_count", len(elements)),
             truncated=truncated,
             returned_line_count=len(returned),
             artifacts={"screenshot": str(screenshot_path.resolve())},
-            diagnostics=result.get("diagnostics", {}),
+            diagnostics=diagnostics,
         )
         return self.store.save_observation(observation)
 
@@ -289,11 +270,11 @@ class MacOSBackend:
             recovery=recovery,
         )
 
-    def _ensure_helper(self) -> Path:
-        source = Path(__file__).resolve().parents[1] / "native" / "macos" / "adh_macos_helper.swift"
-        cache_dir = Path(os.environ.get("ADH_HELPER_CACHE", Path.cwd() / ".adh-dev" / "bin"))
+    def _ensure_smoke_runner(self) -> Path:
+        source = Path(__file__).resolve().parents[1] / "native" / "macos" / "adh_macos_smoke.swift"
+        cache_dir = Path(os.environ.get("ADH_SMOKE_RUNNER_CACHE", Path.cwd() / ".adh-dev" / "bin"))
         cache_dir.mkdir(parents=True, exist_ok=True)
-        binary = cache_dir / "adh-macos-helper"
+        binary = cache_dir / "adh-macos-smoke"
         if binary.exists() and binary.stat().st_mtime >= source.stat().st_mtime:
             return binary
         swiftc = shutil.which("swiftc")
@@ -315,22 +296,22 @@ class MacOSBackend:
         return binary
 
     def _run_native(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        if os.environ.get("ADH_LEGACY_HELPER") == "1":
-            return self._run_legacy_helper(method, params)
+        if os.environ.get("ADH_USE_LEGACY_SMOKE_RUNNER") == "1":
+            return self._run_legacy_smoke_runner(method, params)
         if self.runtime.ping().get("ok") is not True:
             started = self.runtime.start()
             if not started.get("ok"):
-                if os.environ.get("ADH_ALLOW_HELPER_FALLBACK", "0") == "1":
-                    return self._run_legacy_helper(method, params)
+                if os.environ.get("ADH_ALLOW_SMOKE_RUNNER_FALLBACK", "0") == "1":
+                    return self._run_legacy_smoke_runner(method, params)
                 return {"ok": False, "error": "app_agent_unreachable", "start": started}
         try:
             return self.runtime.request(method, params)
         except OSError as exc:
-            if os.environ.get("ADH_ALLOW_HELPER_FALLBACK", "0") == "1":
-                return self._run_legacy_helper(method, params)
+            if os.environ.get("ADH_ALLOW_SMOKE_RUNNER_FALLBACK", "0") == "1":
+                return self._run_legacy_smoke_runner(method, params)
             return {"ok": False, "error": "ipc_failed", "message": str(exc)}
 
-    def _run_legacy_helper(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    def _run_legacy_smoke_runner(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         args: list[str]
         if method == "doctor":
             args = ["doctor"]
@@ -356,13 +337,13 @@ class MacOSBackend:
             args = ["press-key", "--key", str(params.get("key", ""))]
         else:
             return {"ok": False, "error": "unknown_legacy_method", "method": method}
-        return self._run_helper(args)
+        return self._run_smoke_runner(args)
 
-    def _run_helper(self, args: list[str]) -> dict[str, Any]:
-        if self.helper_path is None:
-            self.helper_path = self._ensure_helper()
+    def _run_smoke_runner(self, args: list[str]) -> dict[str, Any]:
+        if self.smoke_runner_path is None:
+            self.smoke_runner_path = self._ensure_smoke_runner()
         proc = subprocess.run(
-            [str(self.helper_path), *args],
+            [str(self.smoke_runner_path), *args],
             check=False,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -371,7 +352,7 @@ class MacOSBackend:
         if proc.returncode != 0:
             return {
                 "ok": False,
-                "error": "helper_failed",
+                "error": "smoke_runner_failed",
                 "returncode": proc.returncode,
                 "stderr": proc.stderr.strip(),
                 "stdout": proc.stdout.strip(),
@@ -381,7 +362,7 @@ class MacOSBackend:
         except json.JSONDecodeError:
             return {
                 "ok": False,
-                "error": "invalid_helper_json",
+                "error": "invalid_smoke_runner_json",
                 "stdout": proc.stdout,
                 "stderr": proc.stderr,
             }

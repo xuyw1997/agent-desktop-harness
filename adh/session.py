@@ -78,7 +78,8 @@ class SessionStore:
         elements_path = snap_dir / "elements.jsonl"
         meta_path = snap_dir / "snapshot.meta.json"
 
-        tree_path.write_text("\n".join(observation.tree_lines) + "\n", encoding="utf-8")
+        artifact_lines = observation.full_tree_lines or observation.tree_lines
+        tree_path.write_text("\n".join(artifact_lines) + "\n", encoding="utf-8")
         with elements_path.open("w", encoding="utf-8") as fh:
             for element in observation.elements:
                 fh.write(element.model_dump_json() + "\n")
