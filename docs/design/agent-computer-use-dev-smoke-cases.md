@@ -4,6 +4,12 @@
 
 本文定义 Agent Desktop Harness 开发期需要长期保留的冒烟 case。所有 smoke case 都使用真实系统 app 和真实桌面状态。
 
+Windows 端 S0/S1 的 Notepad、Calculator、Settings、DPI、UIPI 和 foreground escalation 细案见：
+
+```text
+agent-computer-use-windows-dev-release-design.md
+```
+
 ## 1. 分层原则
 
 ```text

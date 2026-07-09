@@ -1,0 +1,372 @@
+# ADH Windows Dispatch、Foreground 与坐标设计
+
+日期：2026-07-09
+
+本文定义 Windows action dispatch 的产品 contract 和工程规则。它补齐 `agent-computer-use-windows-platform-design.md` 中 action path 表过于底层的问题，重点说明：
+
+- background / foreground 的边界
+- action rung 选择顺序
+- silent-drop 矩阵
+- Windows 坐标空间
+- dispatch 日志字段
+
+## 1. 核心结论
+
+Windows 默认必须遵守 no-foreground contract：
+
+```text
+默认 background
+  → 不 raise
+  → 不 activate
+  → 不 restack
+  → 不移动真实鼠标
+  → 不把失败偷偷降级成 SendInput
+
+需要 foreground
+  → 返回结构化 escalation
+  → 用户或 agent 显式选择 foreground
+  → foreground swap 必须验证成功
+  → 失败则 abort，不发送输入
+```
+
+禁止 `auto` 模式作为默认行为。可以提供 `auto-denied` 调试模式，含义是自动尝试 safe background ladder，但一旦需要 foreground 就停下并返回升级建议。
+
+## 2. Public 参数
+
+MCP 和 CLI 高层 action 可接受：
+
+```json
+{
+  "target": {
+    "snapshot_id": "snap_001",
+    "element_index": 12
+  },
+  "delivery_mode": "background",
+  "path_hint": null
+}
+```
+
+`delivery_mode`：
+
+```text
+background  默认。只允许不改变用户前台状态的路径。
+foreground  显式前台输入。可使用 SetForegroundWindow + SendInput，但必须验证。
+auto-denied 调试/CLI 可选。safe ladder 自动尝试，foreground 处停下。
+```
+
+`path_hint` 仍只是 hint。driver 可以拒绝不适用、风险过高或违反 policy 的 hint。
+
+## 3. Action rung
+
+Windows 不把“点击”实现成单一路径，而是按 rung 选择：
+
+```text
+semantic element action
+  → UIA Invoke / Toggle / SelectionItem / ExpandCollapse / WindowPattern
+
+structured value action
+  → UIA ValuePattern / TextPattern / RangeValuePattern
+
+background HWND action
+  → PostMessage / SendMessage to child HWND
+
+background synthetic pointer
+  → synthetic pen/touch when target class is known to accept it
+
+foreground input
+  → SetForegroundWindow / AttachThreadInput / foreground verification
+  → SendInput mouse / keyboard / wheel
+```
+
+默认 ladder：
+
+```text
+element_index target
+  → validate snapshot
+  → resolve UIA/MSAA element
+  → try semantic UIA pattern
+  → if semantic path unavailable, consider background HWND path
+  → if known silent drop, return background_unavailable
+  → if foreground required, return escalation
+```
+
+坐标 target：
+
+```text
+x,y target
+  → interpret as window-local screenshot pixels
+  → map to HWND client / screen coordinates
+  → UIA hit-test first
+  → try background HWND/synthetic pointer if safe
+  → if known silent drop, return background_unavailable
+  → foreground only when delivery_mode=foreground
+```
+
+## 4. Click 规则
+
+```text
+target has UIA InvokePattern
+  → windows.uia.invoke
+
+target has UIA TogglePattern
+  → windows.uia.toggle
+
+target has UIA SelectionItemPattern
+  → windows.uia.selection_item
+
+target has HWND child and SilentDropMatrix allows mouse click
+  → windows.win32.post_message
+
+target supports background synthetic pointer
+  → windows.win32.synthetic_pointer
+
+target requires foreground and delivery_mode=background
+  → fail code=background_unavailable
+  → escalation.recommended=foreground
+
+delivery_mode=foreground
+  → windows.win32.set_foreground
+  → verify foreground HWND
+  → windows.send_input.mouse
+```
+
+前台验证失败必须 abort：
+
+```json
+{
+  "ok": false,
+  "code": "foreground_swap_failed",
+  "next_action": "run_target_at_same_integrity",
+  "input_sent": false
+}
+```
+
+## 5. Text input 规则
+
+```text
+target supports UIA ValuePattern and is not secure
+  → windows.uia.value_pattern
+
+target supports TextPattern document range editing
+  → windows.uia.text_pattern
+
+target has editable child HWND and SilentDropMatrix allows WM_CHAR
+  → windows.win32.post_message
+
+long text or IME-sensitive text requires clipboard fallback
+  → windows.clipboard.paste
+  → must log clipboard hash save/restore
+
+target requires real keyboard queue
+  → background_unavailable
+  → escalation.recommended=foreground
+
+delivery_mode=foreground
+  → foreground verification
+  → windows.send_input.foreground_keyboard
+```
+
+Secure fields:
+
+- 不写明文日志。
+- 默认不使用 clipboard fallback。
+- 若目标属于 credential-sensitive denylist，直接 policy denied。
+
+## 6. Silent-drop 矩阵
+
+Windows 第一版必须维护显式 `SilentDropMatrix`。它的职责不是保证覆盖所有应用，而是阻止系统把“可能没有效果”的 background 路径伪装成成功。
+
+初始矩阵：
+
+| Target / framework | mouse click | text input | key combo | scroll | 默认处理 |
+|---|---|---|---|---|---|
+| WinUI3 / UWP button | UIA Invoke | UIA ValuePattern when available | foreground often required | UIA ScrollPattern when available | semantic first |
+| Notepad classic edit | PostMessage or ValuePattern | ValuePattern / WM_CHAR | foreground for global shortcuts | wheel ok if focused | S0/S1 baseline |
+| Chromium / Edge / WebView2 | background mouse often drops | DOM/CDP not in M0-M4, UIA limited | often drops | often drops | return `background_unavailable` unless UIA pattern exists |
+| Electron | same as Chromium for web surface | UIA may expose native fields | often drops | often drops | semantic if exposed, otherwise escalation |
+| WPF | mouse may be ignored by input manager | ValuePattern often works | foreground for accelerators | mixed | prefer UIA |
+| GTK / LibreOffice | button PostMessage unreliable | text mixed | accelerators require real key state | mixed | avoid pretending background success |
+| Console / Windows Terminal | UIA text is read-only-ish | foreground keyboard usually required | foreground | foreground | explicit foreground only |
+| Elevated target | blocked from medium ADH | blocked | blocked | blocked | `run_target_at_same_integrity` or `restart_adh_as_admin` |
+| Secure desktop / UAC | blocked | blocked | blocked | blocked | out of scope |
+
+返回示例：
+
+```json
+{
+  "ok": false,
+  "code": "background_unavailable",
+  "target_class": "Chrome_WidgetWin_1",
+  "event_kind": "mouse_click",
+  "attempted_paths": ["windows.uia.invoke"],
+  "rejected_paths": [
+    {
+      "path": "windows.win32.post_message",
+      "reason": "known_silent_drop"
+    }
+  ],
+  "escalation": {
+    "recommended": "foreground",
+    "reason": "Chromium web surface does not accept reliable background mouse injection in M0-M4."
+  }
+}
+```
+
+## 7. Foreground guard
+
+Foreground rung 必须包含：
+
+```text
+1. Record foreground_before HWND / pid / title.
+2. Deny if target is ADH host, agent host approval dialog, or sensitive window.
+3. Check ADH integrity vs target integrity.
+4. Restore minimized target if needed.
+5. Try SetForegroundWindow.
+6. If blocked, try AttachThreadInput path.
+7. Read GetForegroundWindow.
+8. Abort if foreground_after != target top-level HWND.
+9. SendInput.
+10. Verify post action.
+11. Optionally restore previous foreground only when policy allows and restoration is safe.
+```
+
+禁止行为：
+
+- 前台切换失败后继续 SendInput。
+- 把输入发给当前前台窗口并标记成功。
+- 在 background 模式中调用 foreground guard。
+- 对 agent host approval dialogs 做 foreground takeover。
+
+## 8. Windows 坐标空间
+
+Windows 必须显式标注坐标空间：
+
+```text
+screenshot_window_pixel
+  WGC/PrintWindow 返回图像内的像素坐标。
+
+window_rect_physical
+  DWM extended frame bounds in physical pixels.
+
+client_logical
+  HWND client area coordinates after DPI virtualization.
+
+screen_physical
+  Virtual screen coordinates in physical pixels.
+
+sendinput_normalized
+  SendInput absolute mouse coordinate normalized to 0..65535.
+
+uia_bounds
+  UIA BoundingRectangle, usually physical-ish screen coordinates but must be probed.
+```
+
+capture 输出必须包含：
+
+```json
+{
+  "coordinates": {
+    "virtual_screen_origin": {"x": -1920, "y": 0},
+    "window_rect_physical": {"x": 120, "y": 80, "w": 1512, "h": 982},
+    "client_origin_physical": {"x": 128, "y": 112},
+    "monitor_dpi": 144,
+    "logical_to_physical": 1.5,
+    "input_coordinate_space": "client_logical"
+  }
+}
+```
+
+Action log 必须记录从 agent target 到 dispatch target 的转换：
+
+```json
+{
+  "coordinate_mapping": {
+    "source": "screenshot_window_pixel",
+    "source_point": {"x": 320, "y": 210},
+    "target": "client_logical",
+    "target_point": {"x": 213, "y": 140},
+    "dpi": 144,
+    "scale_factor": 1.5
+  }
+}
+```
+
+## 9. Dispatch 日志
+
+每个 Windows action log 至少记录：
+
+```json
+{
+  "platform": "windows",
+  "tool": "click",
+  "semantic_action": "click",
+  "delivery_mode": "background",
+  "path_hint": null,
+  "action_path": "windows.uia.invoke",
+  "target": {
+    "snapshot_id": "snap_001",
+    "element_index": 12,
+    "control_type": "Button",
+    "automation_id": "OKButton",
+    "runtime_id_hash": "rt_abc",
+    "hwnd": "0x00012345",
+    "class_name": "Button"
+  },
+  "stale_check": {
+    "status": "fresh",
+    "relocated": false
+  },
+  "security_state": {
+    "adh_integrity": "medium",
+    "target_integrity": "medium",
+    "uipi_allowed": true,
+    "uiaccess": false
+  },
+  "foreground": {
+    "before_hwnd": "0x00011111",
+    "after_hwnd": "0x00011111",
+    "changed": false
+  },
+  "dispatch": {
+    "attempted_paths": ["windows.uia.invoke"],
+    "rejected_paths": [],
+    "fallback_used": false
+  },
+  "result": {
+    "status": "ok",
+    "effect": "confirmed",
+    "verification": "post_observe_changed"
+  }
+}
+```
+
+如果失败，日志必须区分：
+
+```text
+stale_element
+unknown_element_index
+background_unavailable
+foreground_swap_failed
+uipi_blocked
+policy_denied
+suspected_noop
+dispatch_error
+verification_failed
+```
+
+## 10. 和平台 action path 的关系
+
+`agent-computer-use-windows-platform-design.md` 维护 action path 名称表。本文维护 action path 的选择 contract。
+
+新增 path 名称若进入实现，需要同步更新平台文档：
+
+```text
+windows.uia.toggle
+windows.uia.expand_collapse
+windows.win32.synthetic_pointer
+windows.clipboard.paste
+windows.send_input.foreground_mouse
+windows.send_input.foreground_keyboard
+```
+
+第一版可以先把这些作为候选 path，不要求全部实现；但日志 schema 必须能表达 rejected path 和 escalation。

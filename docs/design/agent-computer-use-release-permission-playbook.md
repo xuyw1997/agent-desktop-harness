@@ -555,6 +555,12 @@ node scripts/release/check-runtime-artifacts.mjs dist/npm-staging/adh
 brew audit --cask packaging/homebrew/Casks/adh.rb
 ```
 
+Windows build、sign、verify、package 的具体 gate 不在本文展开，见：
+
+```text
+agent-computer-use-windows-dev-release-design.md
+```
+
 macOS verify：
 
 ```bash

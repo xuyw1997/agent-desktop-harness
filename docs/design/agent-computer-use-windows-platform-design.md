@@ -2,13 +2,24 @@
 
 日期：2026-07-06
 
-本文展开主设计文档里“不强制共享”的 Windows 部分：
+补充分层：2026-07-09
+
+本文展开主设计文档里“不强制共享”的 Windows 平台能力部分：
 
 - Windows 具体工具数量
 - Windows action path
 - Windows 诊断字段
 - Windows 权限模型
 - Windows 启动和 capture 技术
+
+本文保持为 Windows 平台总览，不承载全部工程落地细节。Windows 侧的新增分层文档如下：
+
+- `agent-computer-use-windows-runtime-design.md`
+  - runtime 进程边界、`native/windows` 目录、daemon / driver / protocol / session 职责。
+- `agent-computer-use-windows-dispatch-design.md`
+  - background / foreground contract、action rung、silent-drop 矩阵、坐标空间、dispatch 日志。
+- `agent-computer-use-windows-dev-release-design.md`
+  - dev identity、doctor/repair、Windows smoke、release artifacts、签名与 CI gate。
 
 Windows 端采用固定架构：
 
@@ -31,7 +42,7 @@ Windows 没有 macOS TCC app bundle 权限模型。Windows 稳定身份由签名
 
 ## 1. Windows 工具表
 
-Windows 第一版暴露 28 个工具。工具名和语义固定，底层 action path 由 `adh-windows-driver.exe` 选择并写入日志。
+Windows 第一版暴露 28 个工具。工具名和语义固定，底层 action path 由 `adh-windows-driver.exe` 选择并写入日志。action path 的选择 contract 不在工具表中展开，见 `agent-computer-use-windows-dispatch-design.md`。
 
 ### 1.1 基础状态工具
 
@@ -86,24 +97,32 @@ Windows 第一版暴露 28 个工具。工具名和语义固定，底层 action 
 
 Windows action path 必须写入每一个 action log。path 不对外承诺和 macOS 一致，只承诺上层事件语义一致。
 
+Windows action path 只描述真实底层路径，不表达是否允许抢前台。是否允许 foreground、是否允许 `SendInput`、失败时是否返回 escalation，由 `delivery_mode` 和 policy 决定，见 `agent-computer-use-windows-dispatch-design.md`。
+
 ### 2.1 action path 命名
 
 ```text
 windows.uia.invoke
+windows.uia.toggle
 windows.uia.value_pattern
 windows.uia.text_pattern
 windows.uia.scroll_pattern
 windows.uia.selection_item
 windows.uia.window_pattern
+windows.uia.expand_collapse
 windows.win32.set_foreground
 windows.win32.attach_thread_input
 windows.win32.post_message
 windows.win32.send_message
 windows.win32.wm_close
+windows.win32.synthetic_pointer
 windows.send_input.mouse
 windows.send_input.keyboard
 windows.send_input.wheel
 windows.send_input.drag
+windows.send_input.foreground_mouse
+windows.send_input.foreground_keyboard
+windows.clipboard.paste
 windows.wgc.display
 windows.wgc.window
 windows.print_window
@@ -131,7 +150,11 @@ target only has screen coordinates
 
 target belongs to elevated process and ADH is not elevated
   → windows.uipi.diagnostic
-  → fail with next_action=elevate_or_run_same_integrity
+  → fail with next_action=run_target_at_same_integrity or restart_adh_as_admin
+
+target requires real foreground input and delivery_mode=background
+  → fail with code=background_unavailable
+  → return escalation.recommended=foreground
 ```
 
 输入文本：
@@ -140,11 +163,18 @@ target belongs to elevated process and ADH is not elevated
 target supports UIA ValuePattern
   → windows.uia.value_pattern
 
-target supports UIA TextPattern but not ValuePattern
-  → windows.send_input.keyboard
+target supports UIA TextPattern document range editing
+  → windows.uia.text_pattern
+
+target lacks structured text path and delivery_mode=background
+  → fail with code=background_unavailable
+  → return escalation.recommended=foreground
 
 target is console or terminal window
-  → windows.send_input.keyboard
+  → fail with code=background_unavailable unless delivery_mode=foreground
+
+delivery_mode=foreground and foreground swap verified
+  → windows.send_input.foreground_keyboard
 ```
 
 滚动：
@@ -166,6 +196,10 @@ normal top-level HWND
 foreground lock blocks activation
   → windows.win32.attach_thread_input
   → windows.win32.set_foreground
+
+foreground swap did not land on target HWND
+  → abort before SendInput
+  → fail with code=foreground_swap_failed
 ```
 
 截图：
@@ -286,7 +320,8 @@ install_stable_binaries
 start_daemon
 restart_driver
 run_in_interactive_session
-elevate_or_run_same_integrity
+run_target_at_same_integrity
+restart_adh_as_admin
 repair_pipe_acl
 repair_authenticode
 enable_wgc_runtime
@@ -373,6 +408,8 @@ adh dev windows restart-driver
 
 Windows 不提供 `grant` 语义。Windows 遇到权限边界时输出 `next_action`，让用户选择同完整性级别运行、以管理员启动目标 app、或以管理员启动 ADH。
 
+Windows dev / release 的 doctor、repair、smoke 和签名 gate 见 `agent-computer-use-windows-dev-release-design.md`。
+
 ## 5. Windows 启动技术
 
 ### 5.1 release 启动
@@ -395,7 +432,7 @@ release 启动失败时的处理：
 | pipe ACL 错误 | `repair_pipe_acl` |
 | driver 崩溃 | `restart_driver` |
 | 非交互 session | `run_in_interactive_session` |
-| 目标窗口更高完整性 | `elevate_or_run_same_integrity` |
+| 目标窗口更高完整性 | `run_target_at_same_integrity` 或 `restart_adh_as_admin` |
 
 ### 5.2 dev 启动
 
@@ -466,32 +503,51 @@ observe
 
 ## 7. Windows 日志要求
 
-每个 action log 必须记录：
+每个 action log 必须记录上层语义、真实 action path、delivery mode、foreground 变化和安全边界。完整 dispatch 日志字段见 `agent-computer-use-windows-dispatch-design.md`。
+
+最小 action log 示例：
 
 ```json
 {
   "platform": "windows",
-  "action": "click",
+  "tool": "click",
+  "semantic_action": "click",
+  "delivery_mode": "background",
+  "path_hint": null,
   "action_path": "windows.uia.invoke",
   "target": {
-    "element_token": "e_123",
+    "snapshot_id": "snap_001",
+    "element_index": 12,
     "control_type": "Button",
     "automation_id": "OKButton",
-    "hwnd": "0x00012345"
+    "runtime_id_hash": "rt_abc",
+    "hwnd": "0x00012345",
+    "class_name": "Button"
+  },
+  "stale_check": {
+    "status": "fresh",
+    "relocated": false
   },
   "security_state": {
     "adh_integrity": "medium",
     "target_integrity": "medium",
-    "uipi_allowed": true
+    "uipi_allowed": true,
+    "uiaccess": false
+  },
+  "foreground": {
+    "before_hwnd": "0x00011111",
+    "after_hwnd": "0x00011111",
+    "changed": false
   },
   "dispatch": {
     "pid": 1234,
-    "hwnd": "0x00012345",
-    "foreground_before": false,
-    "foreground_after": true
+    "attempted_paths": ["windows.uia.invoke"],
+    "rejected_paths": [],
+    "fallback_used": false
   },
   "result": {
     "status": "ok",
+    "effect": "confirmed",
     "verification": "post_observe_changed"
   }
 }

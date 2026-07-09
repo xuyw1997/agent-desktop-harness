@@ -221,10 +221,13 @@ agent-computer-use-macos-platform-design.md
 
 Windows 版本采用用户会话 daemon + native driver 模型。`adh.exe` CLI、MCP server、Robot library、RPA generator 都通过 named pipe 调用 `adhd.exe`；`adhd.exe` 调度 `adh-windows-driver.exe` 执行 UIA、HWND、WGC、PostMessage、SendInput 等平台动作。
 
-详细架构、进程边界、Windows 工具表、action path、诊断字段、权限模型、启动和 capture 技术见：
+Windows 平台能力总览、runtime 分层、dispatch contract、dev/release 落地分别见：
 
 ```text
 agent-computer-use-windows-platform-design.md
+agent-computer-use-windows-runtime-design.md
+agent-computer-use-windows-dispatch-design.md
+agent-computer-use-windows-dev-release-design.md
 ```
 
 ### 3.3 仓库结构
@@ -1091,10 +1094,13 @@ agent-computer-use-macos-platform-design.md
 
 ### 10.3 Windows backend 设计
 
-Windows 端采用 native driver + UIA backend，CLI/MCP 共享同一套 session、snapshot、artifact 和日志协议。UIA、HWND、WGC、SendInput、总体架构图和平台限制见：
+Windows 端采用 native driver + UIA backend，CLI/MCP 共享同一套 session、snapshot、artifact 和日志协议。UIA、HWND、WGC、SendInput、总体架构图和平台限制见平台总览；runtime 源码分层、no-foreground dispatch、silent-drop、dev/release gate 分别见 Windows 专属分层文档：
 
 ```text
 agent-computer-use-windows-platform-design.md
+agent-computer-use-windows-runtime-design.md
+agent-computer-use-windows-dispatch-design.md
+agent-computer-use-windows-dev-release-design.md
 ```
 
 ### 10.4 平台能力如何暴露给 agent
