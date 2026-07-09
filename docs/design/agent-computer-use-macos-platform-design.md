@@ -72,6 +72,35 @@ macOS 第一版暴露 22 个工具。工具名和语义固定，底层 action pa
 | `macos.permission.grant` | 打开 onboarding UI 并触发系统授权 | `ADH.app` | AX prompt + CGRequest + Settings URL |
 | `macos.permission.repair` | 重置当前 bundle id 的 TCC 记录 | `ADH.app` | tccutil reset |
 
+### 1.4.1 Dev 授权自动化边界
+
+macOS TCC 不允许普通 CLI 静默授予 Accessibility 或 Screen Recording。开发环境的“自动化”只覆盖可自动执行且不绕过系统安全模型的部分：
+
+```bash
+adh dev install-macos --user
+adh dev grant --status --json
+adh dev grant --repair --json
+adh dev grant --open accessibility
+adh dev grant --open screen-recording
+```
+
+日常开发推荐把 `ADH Dev.app` 安装到 `~/Applications/ADH Dev.app`。workspace 内的 `.adh-dev/Applications/ADH Dev.app` 只用于沙盒、CI、一次性验证；它可以运行 smoke，但不应作为长期 TCC 授权主体。
+
+`adh dev install-macos --user` 必须把 `ADH Dev.app` 安装到稳定路径，并在安装后签名。签名策略：
+
+- 优先使用 `ADH_DEV_CODESIGN_IDENTITY`。
+- 其次自动发现本机 `Apple Development` / `Developer ID Application` / `Mac Developer` identity。
+- 没有稳定 identity 时才退回 ad-hoc 签名，并在 JSON 结果中标记 `stable_for_tcc=false`。
+
+`adh dev grant --repair` 只允许重置当前 dev bundle id 的 TCC 记录：
+
+```text
+tccutil reset Accessibility dev.adh.agent.dev
+tccutil reset ScreenCapture dev.adh.agent.dev
+```
+
+它随后触发 native permission request 并打开正确的 System Settings 页面，但最终开关仍必须由用户确认。设计目标不是绕过授权，而是避免“旧 app 记录 + 新 build 身份漂移”导致的重复弹窗和误诊断。
+
 ## 2. macOS action path
 
 macOS action path 必须写入每一个 action log。path 不对外承诺跨平台一致，只承诺上层事件语义一致。

@@ -2,16 +2,14 @@ from __future__ import annotations
 
 import json
 import os
-import platform
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
-from pydantic import TypeAdapter
-
 from ..macos_app import MacOSAppRuntime
-from ..models import ActionResult, Bounds, ElementRecord, Observation, Platform, WindowSummary
+from ..models import ActionResult, ElementRecord, Observation, Platform, WindowSummary
 from ..session import SessionStore, wait_for
 
 
@@ -53,9 +51,9 @@ class MacOSBackend:
                 )
             },
             "runtime": {
-                "python": platform.python_version(),
-                "macos_version": platform.mac_ver()[0],
-                "arch": platform.machine(),
+                "python": self._python_version(),
+                "macos_version": os.uname().release,
+                "arch": os.uname().machine,
                 "dev_data_directory": str(self.store.root.resolve()),
                 **native.get("runtime", {}),
             },
@@ -75,6 +73,9 @@ class MacOSBackend:
             "next_action": "none" if ready else "adh dev grant",
         }
 
+    def _python_version(self) -> str:
+        return ".".join(str(part) for part in sys.version_info[:3])
+
     def launch(self, app: str) -> dict[str, Any]:
         result = self._run_native("launch", {"app": app})
         wait_for(lambda: len(self.list_windows(app)) > 0, timeout_s=5)
@@ -83,8 +84,7 @@ class MacOSBackend:
 
     def list_windows(self, app: str | None = None) -> list[WindowSummary]:
         result = self._run_native("list-windows", {"app": app} if app else {})
-        adapter = TypeAdapter(list[WindowSummary])
-        return adapter.validate_python(result.get("windows", []))
+        return [WindowSummary.model_validate(item) for item in result.get("windows", [])]
 
     def focus(self, app: str | None = None, window_id: str | None = None) -> dict[str, Any]:
         return self._run_native("focus", {"app": app, "window_id": window_id})
@@ -94,6 +94,8 @@ class MacOSBackend:
         snap_dir = self.store.snapshot_dir(snapshot_id)
         screenshot_path = snap_dir / "screenshot.png"
         result = self._run_native("observe", {"app": app, "screenshot": str(screenshot_path)})
+        if result.get("ok") is not True:
+            return self._failed_observation(app, snapshot_id, result)
         elements = [ElementRecord.model_validate(item) for item in result.get("elements", [])]
         window = None
         if result.get("window"):
@@ -140,6 +142,29 @@ class MacOSBackend:
         )
         return self.store.save_observation(observation)
 
+    def _failed_observation(self, app: str, snapshot_id: str, result: dict[str, Any]) -> Observation:
+        diagnostics = result.get("diagnostics", {})
+        error = result.get("error") or diagnostics.get("error") or "native_observe_failed"
+        message = diagnostics.get("message") or result.get("message") or f"observe_failed: {error}"
+        self.store.write_event(
+            "error",
+            "observe",
+            {"app": app},
+            {"ok": False, "error": error, "native": result},
+            safety=result.get("safety", {}),
+        )
+        return Observation(
+            session_id=self.store.session_id,
+            snapshot_id=snapshot_id,
+            platform=Platform.MACOS,
+            app=app,
+            tree_lines=[message],
+            full_tree_lines=[message],
+            raw_node_count=0,
+            returned_line_count=1,
+            diagnostics={**diagnostics, "error": error},
+        )
+
     def click(self, element_index: int, snapshot_id: str | None = None, app: str | None = None) -> ActionResult:
         snapshot_id = snapshot_id or self.store.latest_snapshot_for(app)
         if not snapshot_id:
@@ -156,12 +181,19 @@ class MacOSBackend:
             "click",
             {"app": observation.app, "element": element.model_dump(mode="json")},
         )
-        action_path = result.get("action_path", "macos.cg_event.mouse")
+        ok = bool(result.get("ok"))
+        action_path = result.get("action_path") if ok else None
+        error = result.get("error") if not ok else None
         event_id = self.store.write_event(
             "action",
             "click",
             {"snapshot_id": snapshot_id, "element_index": element_index},
-            {"ok": bool(result.get("ok")), "effect": result.get("effect"), "verified": False},
+            {
+                "ok": ok,
+                "effect": result.get("effect"),
+                "error": error,
+                "verified": False,
+            },
             resolved={
                 "snapshot_id": snapshot_id,
                 "element_index": element_index,
@@ -178,42 +210,56 @@ class MacOSBackend:
             safety=result.get("safety", {}),
         )
         return ActionResult(
-            ok=bool(result.get("ok")),
+            ok=ok,
             event_id=event_id,
             tool="click",
             snapshot_id=snapshot_id,
             element_index=element_index,
             action_path=action_path,
-            effect=result.get("effect", "clicked"),
+            effect=result.get("effect") if ok else None,
+            error=error,
             details=result,
         )
 
     def type_text(self, text: str, app: str | None = None) -> ActionResult:
         result = self._run_native("type-text", {"text": text, "app": app})
+        ok = bool(result.get("ok"))
         event_id = self.store.write_event(
             "action",
             "type_text",
             {"text_length": len(text), "app": app},
-            {"ok": bool(result.get("ok")), "effect": result.get("effect"), "verified": False},
+            {
+                "ok": ok,
+                "effect": result.get("effect"),
+                "error": result.get("error") if not ok else None,
+                "verified": False,
+            },
             dispatch={"platform": "macos", "action_path": result.get("action_path")},
             safety=result.get("safety", {}),
         )
         return ActionResult(
-            ok=bool(result.get("ok")),
+            ok=ok,
             event_id=event_id,
             tool="type_text",
             action_path=result.get("action_path"),
-            effect=result.get("effect"),
+            effect=result.get("effect") if ok else None,
+            error=result.get("error") if not ok else None,
             details=result,
         )
 
-    def press_key(self, key: str) -> ActionResult:
-        result = self._run_native("press-key", {"key": key})
+    def press_key(self, key: str, app: str | None = None) -> ActionResult:
+        result = self._run_native("press-key", {"key": key, "app": app})
+        ok = bool(result.get("ok"))
         event_id = self.store.write_event(
             "action",
             "press_key",
-            {"key": key},
-            {"ok": bool(result.get("ok")), "effect": result.get("effect"), "verified": False},
+            {"key": key, "app": app},
+            {
+                "ok": ok,
+                "effect": result.get("effect"),
+                "error": result.get("error") if not ok else None,
+                "verified": False,
+            },
             dispatch={
                 "platform": "macos",
                 "action_path": result.get("action_path"),
@@ -223,11 +269,12 @@ class MacOSBackend:
             safety=result.get("safety", {}),
         )
         return ActionResult(
-            ok=bool(result.get("ok")),
+            ok=ok,
             event_id=event_id,
             tool="press_key",
             action_path=result.get("action_path"),
-            effect=result.get("effect"),
+            effect=result.get("effect") if ok else None,
+            error=result.get("error") if not ok else None,
             details=result,
         )
 

@@ -8,10 +8,7 @@ version = "0.1.0"
 description = "Agent Desktop Harness CLI/MCP/RPA prototype"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = [
-  "typer>=0.15",
-  "pydantic>=2",
-]
+dependencies = []
 
 [project.scripts]
 adh = "adh.cli:main"

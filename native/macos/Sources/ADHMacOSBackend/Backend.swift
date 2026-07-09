@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import ADHCore
 import Foundation
+import Security
 
 public final class MacOSBackend {
     public init() {}
@@ -23,7 +24,7 @@ public final class MacOSBackend {
         case "type-text":
             return typeText(text: string(params, "text"), app: optionalString(params, "app"))
         case "press-key":
-            return InputBackend.pressKey(string(params, "key"))
+            return pressKey(string(params, "key"), app: optionalString(params, "app"))
         case "permission-request":
             return permissionRequest()
         case "ping":
@@ -48,7 +49,7 @@ public final class MacOSBackend {
                 "bundle_path": bundle.bundlePath,
                 "executable_path": bundle.executablePath ?? "",
                 "stable_install_location": isStableInstall(bundle.bundlePath),
-                "code_signature": ["signed": false]
+                "code_signature": codeSignatureStatus(bundle.bundleURL)
             ],
             "permissions": [
                 "accessibility": [
@@ -168,10 +169,15 @@ public final class MacOSBackend {
         if let app, let denial = SensitiveAppPolicy.denial(for: app) {
             return [
                 "ok": false,
+                "allowed": false,
                 "error": "policy_denied",
                 "deny_reason": "sensitive_app",
                 "diagnostics": denial["diagnostics"] ?? [:]
             ]
+        }
+        let targetApp = app == nil ? NSWorkspace.shared.frontmostApplication : AppRegistry.runningApp(named: app)
+        if let denial = SensitiveAppPolicy.denial(forRunning: targetApp) {
+            return denial
         }
         if let app { _ = AppRegistry.runningApp(named: app)?.activate(options: [.activateAllWindows, .activateIgnoringOtherApps]) }
         let system = AXUIElementCreateSystemWide()
@@ -203,6 +209,24 @@ public final class MacOSBackend {
             "runtime": "ADH.app",
             "safety": ["used_clipboard": true, "restored_clipboard": true, "used_global_input": true]
         ]
+    }
+
+    public func pressKey(_ raw: String, app: String?) -> [String: Any] {
+        if let app, let denial = SensitiveAppPolicy.denial(for: app) {
+            return [
+                "ok": false,
+                "allowed": false,
+                "error": "policy_denied",
+                "deny_reason": "sensitive_app",
+                "diagnostics": denial["diagnostics"] ?? [:]
+            ]
+        }
+        let targetApp = app == nil ? NSWorkspace.shared.frontmostApplication : AppRegistry.runningApp(named: app)
+        if let denial = SensitiveAppPolicy.denial(forRunning: targetApp) {
+            return denial
+        }
+        if let app { _ = AppRegistry.runningApp(named: app)?.activate(options: [.activateAllWindows, .activateIgnoringOtherApps]) }
+        return InputBackend.pressKey(raw)
     }
 
     private func performAXPress(app: String, role: String, name: String) -> Bool {
@@ -251,6 +275,16 @@ public final class MacOSBackend {
             .appendingPathComponent("Applications/ADH Dev.app")
             .path
         return bundlePath == "/Applications/ADH Dev.app" || bundlePath == homeApplications
+    }
+
+    private func codeSignatureStatus(_ bundleURL: URL) -> [String: Any] {
+        var staticCode: SecStaticCode?
+        let createStatus = SecStaticCodeCreateWithPath(bundleURL as CFURL, [], &staticCode)
+        guard createStatus == errSecSuccess, let code = staticCode else {
+            return ["signed": false, "valid": false, "create_status": createStatus]
+        }
+        let validityStatus = SecStaticCodeCheckValidity(code, [], nil)
+        return ["signed": validityStatus == errSecSuccess, "valid": validityStatus == errSecSuccess, "check_status": validityStatus]
     }
 }
 

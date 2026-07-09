@@ -155,9 +155,9 @@ class SmokeRunner:
 
     def s1_combo_key(self) -> SmokeCaseResult:
         self.backend.focus(app="TextEdit")
-        find = self.backend.press_key("mod+f")
+        find = self.backend.press_key("mod+f", app="TextEdit")
         typed = self.backend.type_text("ADH smoke test", app="TextEdit")
-        esc = self.backend.press_key("Escape")
+        esc = self.backend.press_key("Escape", app="TextEdit")
         ok = find.ok and typed.ok and esc.ok
         return SmokeCaseResult(
             id="S1-02",
