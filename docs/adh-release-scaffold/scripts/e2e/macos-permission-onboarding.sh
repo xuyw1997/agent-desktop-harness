@@ -27,16 +27,17 @@ run "$ADH" grant --status --json
 run "$ADH" grant --repair --dry-run --json
 run "$ADH" grant
 run "$ADH" doctor --json
-run "$ADH" screenshot --app "$TARGET_APP" --out "$OUT_DIR/screenshot.png"
+
+export ADH_E2E_TARGET_APP="$TARGET_APP"
+OBSERVE_CODE='import os; w = computer.get_window(app=os.environ["ADH_E2E_TARGET_APP"]); s = computer.observe(w, include_screenshot=True, include_tree=True); assert any(a.kind == "image" and a.path for a in s.artifacts); emit(s)'
 
 if [[ "$DRY_RUN" == "1" ]]; then
-  run "$ADH" observe --app "$TARGET_APP" --format json
+  run "$ADH" python --code "$OBSERVE_CODE"
 else
-  "$ADH" observe --app "$TARGET_APP" --format json >"$OUT_DIR/observe.json"
+  "$ADH" python --code "$OBSERVE_CODE" >"$OUT_DIR/observe.json"
 fi
 
 if [[ "$DRY_RUN" != "1" ]]; then
-  test -s "$OUT_DIR/screenshot.png"
   test -s "$OUT_DIR/observe.json"
 fi
 

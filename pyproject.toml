@@ -7,8 +7,25 @@ name = "agent-desktop-harness"
 version = "0.1.0"
 description = "Agent Desktop Harness CLI/MCP/RPA prototype"
 readme = "README.md"
-requires-python = ">=3.10"
-dependencies = []
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "typer>=0.12,<1",
+  "pydantic>=2.7,<3",
+  "jinja2>=3.1,<4",
+  "robotframework>=7,<8",
+  "jsonschema>=4.22,<5",
+  "rich>=13.7,<15",
+]
+
+[project.optional-dependencies]
+test = [
+  "pytest>=8,<9",
+  "pytest-cov>=5,<7",
+]
+dev = [
+  "mypy>=1.10,<2",
+  "ruff>=0.5,<1",
+]
 
 [project.scripts]
 adh = "adh.cli:main"

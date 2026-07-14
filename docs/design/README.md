@@ -12,20 +12,24 @@
    - macOS 端架构、`ADH.app` 权限主体、AX、ScreenCaptureKit、开发调试 practice。
 3. `agent-computer-use-windows-platform-design.md`
    - Windows 端平台总览、工具表、action path、诊断字段和权限边界。
-4. `agent-computer-use-windows-runtime-design.md`
+4. `agent-computer-use-windows-python-execution-design.md`
+   - Windows Python code-first agent 入口、持久 cell、trusted worker、共享 SDK 与 Robot/RPA 联动。
+5. `agent-computer-use-python-runtime-packaging-design.md`
+   - Python 3.12 runtime 来源、trusted 执行模型、跨平台目录、正式/开发者渠道、SBOM 与更新 gate。
+6. `agent-computer-use-windows-runtime-design.md`
    - Windows runtime 进程边界、`native/windows` 源码分层、daemon/driver/protocol 职责。
-5. `agent-computer-use-windows-dispatch-design.md`
-   - Windows background/foreground contract、action rung、silent-drop 矩阵、坐标空间和 dispatch 日志。
-6. `agent-computer-use-windows-dev-release-design.md`
+7. `agent-computer-use-windows-dispatch-design.md`
+   - Windows background-first / foreground fallback、action rung、silent-drop 矩阵、坐标空间和 dispatch 日志。
+8. `agent-computer-use-windows-dev-release-design.md`
    - Windows dev identity、doctor/repair、S0/S1 smoke、release artifacts、签名和 CI gate。
-7. `agent-computer-use-progressive-disclosure-design.md`
-   - MCP 小工具面、CLI 完整能力、skill 渐进式披露、P0/P1/P2 能力分层。
-8. `agent-computer-use-element-index-system-design.md`
+9. `agent-computer-use-progressive-disclosure-design.md`
+   - Python code-first CLI/MCP 对等入口、无单动作 CLI、skill 渐进式披露和平台诊断分层。
+10. `agent-computer-use-element-index-system-design.md`
    - `snapshot_id + element_index` 元素定位、tree line、日志详细信息、observe 截断和外部搜索工具方案。
-9. `agent-computer-use-release-permission-playbook.md`
+11. `agent-computer-use-release-permission-playbook.md`
    - 发布渠道、签名公证、Homebrew/npm/curl、macOS TCC 授权与修复、release gate。
-10. `agent-computer-use-dev-smoke-cases.md`
-   - 开发期 S0/S1/S2 冒烟 case、通过标准和第一版优先级。
+12. `agent-computer-use-dev-smoke-cases.md`
+   - machine-readable smoke registry、Python case runner、S0/S1/S2 通过标准和 CI gate。
 
 ## 旁路材料
 
@@ -37,3 +41,14 @@
   - CUA 在 Windows/macOS 上的差异调研。
 - `../computer-use-harness/`
   - open-codex-computer-use 等项目对比材料。
+
+## API Reference
+
+- `../reference/computer-sdk-api.md`
+  - `Computer` 逐方法签名、DTO、默认值、错误码、MCP schema 和 adapter 映射的规范性定义；若设计概述与 reference 冲突，以 reference 为准。
+- `../reference/doctor-report-api.md`
+  - 跨平台 `DoctorReport`、issues、`next_action`、安装渠道/根目录/runtime identity 和 `platform_details` 的规范性定义。
+- `../reference/event-log-api.md`
+  - event envelope、action child event、Python/Robot events、artifact references 和 RPA consumer 的规范性定义。
+- `../reference/robot-library-api.md`
+  - Robot 固定 runner、keyword/session/error/event contract 的规范性定义。

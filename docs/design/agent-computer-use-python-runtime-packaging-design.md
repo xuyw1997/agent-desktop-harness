@@ -1,0 +1,472 @@
+# ADH Python Runtime 与跨渠道打包设计
+
+日期：2026-07-10
+
+本文定义 ADH 对 Python 的版本、来源、目录、信任模型、固定执行环境和跨渠道发布 contract。它是以下组件的统一规范源：
+
+- CLI adapter；
+- MCP adapter；
+- Python Execution Service；
+- trusted Python worker；
+- `adh.sdk.Computer`；
+- Robot Framework library 与 RPA generator。
+
+Windows/macOS 平台文档只描述平台安装路径、签名和 native runtime，不再各自决定 Python 版本或供应链。
+
+## 1. 最终决策
+
+### 1.1 正式渠道携带 Python
+
+正式、可复现渠道必须携带 ADH 自己的 Python runtime：
+
+```text
+Windows:
+  ZIP
+  npm global package
+  MSI（后续）
+
+macOS:
+  ADH.app / DMG
+  Homebrew Cask
+  npm global package 中携带的 ADH.app
+```
+
+正式渠道不得依赖：
+
+```text
+PATH 上的 python/python3
+用户已安装的 Homebrew Python
+Microsoft Store Python
+系统 framework Python
+conda/pyenv/venv 的偶然激活状态
+```
+
+### 1.2 开发工具可以使用 host Python，agent execution 不可以
+
+以下方式只用于开发、测试、lint 和 SDK 编辑：
+
+```text
+pipx install agent-desktop-harness
+uv tool install agent-desktop-harness
+source checkout + venv
+editable install
+```
+
+它们可以使用开发环境提供的 Python 3.12，但不能作为 `adh python`、MCP `run_python` 或发布版 Robot runner 的执行环境。source checkout 要测试 code-first execution，必须先执行 runtime staging，使用与产品相同的 ADH 自带 pinned runtime。
+
+`adh doctor --json` 必须明确输出：
+
+```text
+python_runtime.mode=embedded
+python_runtime.channel_hermetic=true
+python_execution.environment_switching=false
+```
+
+### 1.3 单一 Python minor
+
+第一条产品版本线固定：
+
+```text
+Python requirement: >=3.12,<3.13
+Runtime ABI: cp312
+```
+
+每个 ADH release 锁定一个具体 patch version，例如 `3.12.x`，实际值写入 release manifest，不在设计文档硬编码。
+
+ADH 不在同一 release 中混用多个 Python minor。升级到 3.13 或更高版本必须作为显式 runtime migration，经过 Robot、native extension、RPA 和全部渠道 gate。
+
+### 1.4 Runtime 来源
+
+跨平台 embedded runtime 统一来自 pinned `python-build-standalone` artifact。
+
+每个平台/架构都必须固定：
+
+```text
+upstream project
+upstream release/tag
+artifact filename
+Python version
+target triple
+build flavor
+sha256
+license/notice
+```
+
+不采用“Windows 官方 embeddable package + macOS 自建 CPython”的双供应链。若未来替换 runtime provider，必须以 ADR 和一次完整 release migration 处理。
+
+## 2. 架构
+
+正式安装共享一份只读 base runtime：
+
+```text
+CLI adh python ─────┐
+                    ├─ Python Execution Service
+MCP run_python ─────┘
+                    ├─ trusted worker process
+                    ├─ adh.sdk
+                    ├─ Robot Framework
+                    └─ RPA generator
+                         ↓
+              shared read-only Python runtime
+```
+
+“共享 runtime”表示共享同一版本和文件层，不表示所有组件运行在同一进程：
+
+- CLI/MCP frontend 可以是不同进程。
+- 每个 persistent execution context 可以有独立 worker。
+- Robot task 可以由独立 runner 进程执行。
+- Windows daemon/driver 与 macOS `ADH.app` native backend 不嵌入 CPython 执行 agent code。
+
+## 3. Runtime 布局
+
+### 3.1 Windows
+
+```text
+ADH/
+  adh.exe
+  adhd.exe
+  adh-windows-driver.exe
+  adh-python-worker.exe
+  python-runtime/
+    python.exe
+    python312.dll
+    DLLs/
+    Lib/
+    base-packages/
+      adh/
+      robot/
+      robotframework-*.dist-info/
+    runtime-manifest.json
+    THIRD_PARTY_NOTICES.txt
+```
+
+`adh.exe`、MCP adapter、worker 和 Robot runner 通过 install root 定位 `python-runtime`，不根据 cwd 猜测路径。
+
+### 3.2 macOS
+
+```text
+ADH.app/
+  Contents/
+    MacOS/
+      ADH
+      adh
+      adh-python-worker
+    Resources/
+      python-runtime/
+        bin/python3
+        lib/python3.12/
+        base-packages/
+          adh/
+          robot/
+        runtime-manifest.json
+        THIRD_PARTY_NOTICES.txt
+```
+
+所有 Mach-O、dynamic library、framework 和 worker executable 必须作为 `ADH.app` nested code 完成 codesign/notarization 验证。Homebrew Cask 和 npm macOS package 都收口到同一 `ADH.app` 内容，不各自构造 Python 环境。
+
+## 4. Base Runtime 内容
+
+只读 base layer 至少包含：
+
+```text
+完整 CPython 标准库
+adh CLI/MCP adapters
+Python Execution Service
+adh.sdk
+Robot Framework
+ADH Robot library/listener
+RPA generator
+固定的 runtime dependencies
+runtime manifest / license / SBOM metadata
+```
+
+正式 runtime 不在安装后原地执行 `pip install`。升级 base layer 只能通过 ADH upgrade/reinstall，以保证签名、checksum 和 SBOM 仍然成立。
+
+base runtime 在运行时不可修改：不得把 `__pycache__`、pip cache、temp、session artifact 或 Robot output 写回 install root。所有可写内容统一进入 `<ADH_DATA_ROOT>`：macOS/Linux 为 `~/.adh`，Windows 为 `%LOCALAPPDATA%\ADH`。
+
+```text
+<ADH_DATA_ROOT>/cache/python/
+<ADH_DATA_ROOT>/tmp/
+<ADH_DATA_ROOT>/sessions/
+<ADH_DATA_ROOT>/robot-output/
+```
+
+worker 设置 `PYTHONPYCACHEPREFIX=<ADH_DATA_ROOT>/cache/python/<runtime_id>` 与 ADH-owned temp environment；Robot runner 的 `--outputdir` 默认指向 `<ADH_DATA_ROOT>/robot-output/<run_id>`。
+
+## 5. Trusted Python 执行模型
+
+### 5.1 默认是完整 Python
+
+以下入口默认执行 trusted/full Python：
+
+```text
+adh python
+adh python --code
+adh python --file
+MCP run_python
+```
+
+ADH 不禁止：
+
+```text
+import / __import__
+open / pathlib
+eval / exec / compile
+subprocess
+socket / network clients
+ctypes
+文件系统和注册表访问
+第三方模块导入
+```
+
+这些能力最终是否成功，由启动 ADH 的 agent host、OS sandbox、用户权限、企业策略和网络环境决定。
+
+### 5.2 Worker 是生命周期边界，不是安全边界
+
+保留独立 worker 的原因：
+
+- persistent globals；
+- CLI/MCP context 隔离；
+- timeout 与故障清理；
+- crash recovery；
+- stdout/stderr/result capture；
+- Job Object / process group 的 timeout/crash/host-exit cleanup；
+- 避免在 daemon/driver 内执行 agent Python。
+
+worker 默认使用当前用户 token，不使用 restricted token，不关闭网络，也不限制工作区外文件访问。Job Object/process group 只用于生命周期管理以及 timeout/crash/host-exit 时清理后代进程，不宣称是 Python sandbox。v1 不提供用户 cancellation。
+
+### 5.3 安全责任边界
+
+```text
+agent host / Codex / enterprise sandbox
+  → 决定 Python 可访问的文件、网络、进程和系统资源
+
+ADH Python Execution Service
+  → 提供代码执行、context、timeout、结果和事件关联
+
+computer.* / daemon policy
+  → 只约束并审计经 ADH Computer SDK 发出的桌面动作
+```
+
+trusted Python 可以直接使用 `ctypes`、subprocess 或其他库绕过 `computer.*`。这些副作用不会自动进入 ADH action log，也不能用于可靠 RPA 生成。入口 skill 必须要求：桌面自动化优先使用 `computer.*`；通用文件/网络/计算任务可以使用普通 Python。
+
+ADH 不声称能够审计或批准任意 Python 的全部副作用。
+
+## 6. Import 与固定执行环境
+
+`adh python`、MCP `run_python`、发布版 Robot runner 和 RPA generator 只使用当前 ADH release 自带的一套 Python 与 package environment：
+
+```text
+read-only ADH base runtime
+  + release-locked ADH/Robot/automation packages
+  + full Python language and OS capabilities
+```
+
+不提供以下参数或配置：
+
+```text
+--venv
+--python
+--pythonpath
+workspace venv overlay
+user site-packages
+inherited PYTHONPATH
+MCP per-server interpreter/environment override
+```
+
+worker 启动时使用隔离配置：忽略激活的 venv、global user site 和外部 `PYTHONPATH`，并验证 executable、ABI、runtime manifest、base package lock 与当前 ADH release 一致。这里限制的是环境身份和可复现性，不限制 trusted Python 对文件、网络、subprocess、ctypes 或 workspace 外路径的正常访问。
+
+需要新增第三方包时，必须更新 `python-base-requirements.lock` 并发布新的 ADH artifact；不能在已安装 runtime 上原地 `pip install`。context/session 只隔离 globals 和 worker 生命周期，不创建或选择另一套 Python 环境。
+
+`pyproject.toml` 声明产品依赖的兼容版本范围以及 dev/test extras；`packaging/python-base-requirements.lock` 锁定产品 runtime 的全部精确版本与 hashes。CI 从二者生成 dependency inventory 并验证：每个 direct dependency 位于声明范围内、lock 无遗漏/多余 direct dependency、release bundle 与 lock 完全一致。
+
+## 7. Runtime Manifest
+
+每个正式 runtime 包含：
+
+```json
+{
+  "runtime_id": "adh-python-cp312-win-x64-X.Y.Z",
+  "provider": "python-build-standalone",
+  "provider_release": "<pinned>",
+  "python_version": "3.12.x",
+  "python_abi": "cp312",
+  "target": "x86_64-pc-windows-msvc",
+  "artifact": "<upstream-artifact>",
+  "upstream_sha256": "<sha256>",
+  "adh_version": "X.Y.Z",
+  "base_packages_lock_sha256": "<sha256>",
+  "channel_hermetic": true,
+  "execution_trust_model": "host_enforced",
+  "built_at": "<reproducible-build-metadata>"
+}
+```
+
+manifest 是 `doctor`、release gate、SBOM 和 bug report 的共同事实来源。
+
+## 8. Build 与供应链
+
+Release CI 顺序：
+
+```text
+1. Read runtime lock manifest.
+2. Download pinned python-build-standalone artifact.
+3. Verify upstream sha256 before extraction.
+4. Normalize runtime layout without modifying CPython binaries unnecessarily.
+5. Install locked ADH/Robot dependencies into base-packages staging.
+6. Compile bytecode only if reproducible flags are fixed.
+7. Remove build-only caches and credentials.
+8. Generate runtime manifest, THIRD_PARTY_NOTICES and SBOM entries.
+9. Run import/stdlib/native-extension smoke.
+10. Sign/package platform artifacts.
+```
+
+CI 不允许使用“最新”URL或未固定 checksum。下载失败时 release 必须失败，不能退回 runner 上的系统 Python。
+
+Runtime lock 建议：
+
+```text
+packaging/python-runtime.lock.json
+packaging/python-base-requirements.lock
+```
+
+## 9. 发布渠道矩阵
+
+| 渠道 | Python 来源 | Hermetic | 定位 |
+|---|---|---:|---|
+| Windows ZIP | bundled python-build-standalone | yes | 正式 portable alpha/release |
+| Windows npm | bundled python-build-standalone | yes | agent 用户一行安装 |
+| Windows MSI | bundled python-build-standalone | yes | 后续企业安装 |
+| macOS DMG / ADH.app | app-bundled python-build-standalone | yes | 正式 release |
+| Homebrew Cask | 安装同一 ADH.app | yes | macOS 首选 |
+| macOS npm | 携带/修复到同一 ADH.app | yes | agent 用户安装 |
+| pipx | host Python 3.12 | no | SDK/开发工具；不启用 agent execution |
+| uv tool | host/uv-managed Python 3.12 | no | SDK/开发工具；不启用 agent execution |
+| source + venv | project venv Python 3.12 | no | 开发工具；code-first 测试须另行 stage embedded runtime |
+
+正式文档不能把 pipx/uv 的成功当成 ZIP/npm/Cask runtime gate 的替代。
+
+## 10. 更新、漏洞与回滚
+
+Python patch、OpenSSL、SQLite、libffi 或 base package 出现安全更新时：
+
+```text
+update runtime lock
+  → build all platform/arch variants
+  → run CLI/MCP parity
+  → run Robot/RPA smoke
+  → regenerate SBOM/checksums
+  → sign/notarize
+  → publish as ADH patch release
+```
+
+Computer API、Python execution、daemon protocol 与 DoctorReport 不维护独立 contract version；所有组件必须与 manifest 中的 `adh_version` 和 `runtime_id` 完全一致，否则拒绝执行。
+
+升级前 updater 必须停止全部 ADH-owned processes，包括 CLI worker、MCP server、Robot runner、daemon 和 driver。若无法在有界时间内确认全部停止，升级直接失败，不覆盖任何文件。
+
+安装路径在升级前后保持不变。updater 在同一 install root 的受控临时 staging 中完成下载、checksum、manifest、签名与 runtime identity 校验；校验通过后才替换完整 payload。替换失败时恢复旧 payload，并再次验证旧 `adh_version + runtime_id`。回滚只能恢复一个完整、已签名、manifest 匹配的旧 ADH artifact，不能单独替换 `python312.dll`、base package 或 macOS runtime library。
+
+## 11. Doctor 与诊断
+
+`adh doctor --json` 遵守 `docs/reference/doctor-report-api.md`；以下字段位于 `DoctorReport.platform_details`：
+
+```json
+{
+  "python_runtime": {
+    "mode": "embedded",
+    "provider": "python-build-standalone",
+    "provider_release": "<pinned>",
+    "version": "3.12.x",
+    "abi": "cp312",
+    "target": "x86_64-pc-windows-msvc",
+    "manifest_valid": true,
+    "upstream_checksum_verified": true,
+    "base_packages_lock_valid": true,
+    "channel_hermetic": true
+  },
+  "python_execution": {
+    "execution_trust_model": "host_enforced",
+    "full_python": true,
+    "worker_is_security_sandbox": false,
+    "environment_switching": false
+  }
+}
+```
+
+pipx/uv/source 未 stage embedded runtime 时只报告 developer tooling，不广告 `adh python` / `run_python`：
+
+```json
+{
+  "python_runtime": {
+    "mode": "unavailable",
+    "channel_hermetic": false,
+    "reason": "embedded_runtime_not_staged"
+  },
+  "python_execution": {
+    "execution_trust_model": "host_enforced",
+    "full_python": true,
+    "worker_is_security_sandbox": false,
+    "environment_switching": false,
+    "worker_ready": false
+  }
+}
+```
+
+## 12. Smoke 与 Release Gate
+
+每个平台/架构至少验证：
+
+- runtime manifest 与实际 interpreter 一致；
+- Python version 满足 `>=3.12,<3.13`；
+- 完整标准库可导入；
+- `import adh`、`import robot` 成功；
+- CLI `adh python` 与 MCP `run_python` 使用同一 runtime id；
+- Robot task 使用同一 base package lock；
+- trusted worker 能执行 import、workspace 文件、subprocess 和 loop；
+- timeout/crash/host-exit 能终止 worker 及其后代进程并释放输入状态；
+- base runtime 运行时保持不可修改，pycache/temp/Robot output 均位于 `<ADH_DATA_ROOT>`；
+- upgrade 在 ADH-owned process 无法停止时拒绝，并验证 staging replacement/rollback；
+- 激活的 venv、user site 和外部 `PYTHONPATH` 不改变 worker runtime/package identity；
+- ZIP/npm/Cask/DMG 不依赖系统 Python；
+- SBOM、notice、checksum 和签名覆盖 runtime payload。
+
+安全 smoke 不验证 ADH 会阻止文件/网络/进程访问，因为这不是 ADH 的 contract。若 agent host 提供 sandbox，应由 agent host 自己的集成测试验证。
+
+## 13. 迁移顺序
+
+1. 把 `requires-python` 收敛为 `>=3.12,<3.13`。
+2. 新增 runtime lock 和 base package lock schema。
+3. 在 CI 获取并校验 pinned python-build-standalone artifacts。
+4. 先打通 Windows x64 runtime staging。
+5. 打通 macOS arm64/x64 app-bundled runtime 和 nested signing。
+6. 让 CLI/MCP/worker/Robot 都从 runtime manifest 报告同一 runtime id。
+7. 加入忽略 venv/user site/`PYTHONPATH` 的固定环境 gate。
+8. 更新 npm/ZIP/Cask/DMG package gate。
+9. 把 pipx/uv 明确标记为 developer tooling，并在未 stage embedded runtime 时禁用 agent execution。
+10. 加入 Python runtime patch update/rollback runbook。
+
+## 14. 不做的事
+
+M0-M4 不做：
+
+- 把 CPython runtime 打进普通 pure-Python wheel；
+- 在正式包中回退到系统 Python；
+- 允许安装后原地修改 signed base runtime；
+- 同一 release 混用多个 Python minor；
+- 将 worker 宣称为 Python 安全沙箱；
+- 由 ADH 自己拦截任意 Python 文件、网络或进程操作；
+- 承诺通过 ADH action log 审计所有普通 Python 副作用。
+
+## 15. 最终定稿
+
+```text
+pinned python-build-standalone CPython 3.12 per platform/architecture
+  + hermetic official release channels
+  + one shared read-only base runtime
+  + full trusted Python by default
+  + one release-locked package environment
+  + no interpreter, venv, user-site or PYTHONPATH switching
+  + separate worker processes for lifecycle, not security
+  + host/agent app owns sandbox policy
+  + computer.* remains the auditable desktop path
+```

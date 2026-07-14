@@ -12,7 +12,7 @@
 brew install --cask adh-dev/tap/adh
 adh grant
 adh doctor
-adh observe --app TextEdit
+adh python --code 'window = computer.get_window(app="TextEdit"); emit(computer.observe(window))'
 ```
 
 以及：
@@ -24,7 +24,7 @@ adh doctor --json
 adh install mcp --client codex
 ```
 
-macOS 上 `adh observe`、`adh screenshot`、`adh click` 的真实执行进程必须是同一个稳定签名的 `ADH.app`，而不是 Terminal、iTerm、Node、Python、Homebrew Ruby 或 npm package 临时路径。
+macOS 上由 `adh python` / MCP / Robot 发出的 `computer.observe`、capture 和 action 的真实执行进程必须是同一个稳定签名的 `ADH.app`，而不是 Terminal、iTerm、Node、Python、Homebrew Ruby 或 npm package 临时路径。
 
 可拷贝模板目录：
 
@@ -40,6 +40,12 @@ macOS TCC 修复准则见：
 ../adh-release-scaffold/docs/macos-tcc-repair-runbook.md
 ```
 
+Python runtime 来源、版本、trusted 执行模型和跨渠道 packaging 统一见：
+
+```text
+agent-computer-use-python-runtime-packaging-design.md
+```
+
 ## 2. 一行安装策略
 
 推荐排序：
@@ -48,6 +54,8 @@ macOS TCC 修复准则见：
 2. npm global package：跨平台 agent 用户首选。
 3. GitHub Release 手动下载：debug / air-gapped / 企业分发。
 4. `curl | sh`：官网 convenience installer，只作为薄包装。
+
+以上正式渠道必须携带 pinned python-build-standalone CPython 3.12。`pipx`、`uv tool` 和 source install 只作为使用 host Python 的 non-hermetic developer channel，不进入正式安装推荐排序。
 
 用户命令：
 
@@ -74,7 +82,6 @@ dist/release/
     ADH-X.Y.Z-macos-universal.dmg
     ADH-X.Y.Z-macos-universal.zip
     adh-X.Y.Z-windows-x64.zip
-    adh-X.Y.Z-windows-arm64.zip
     checksums.txt
     checksums.txt.sig
     sbom.spdx.json
@@ -83,6 +90,10 @@ dist/release/
   homebrew/
     Casks/adh.rb
 ```
+
+每个 ZIP/npm/ADH.app artifact 内必须包含对应平台/架构的 `python-runtime`、runtime manifest、third-party notices 和 SBOM entries；正式包不得回退到系统 Python。
+
+Alpha 阶段 Windows 只发布 x64。release metadata 明确标记 ARM64 unavailable，但不创建 ARM64 ZIP、npm placeholder 或伪架构 artifact；ARM64 只有在独立 build/sign/verify/真实机 smoke 成为 required gate 后才加入产物列表。
 
 macOS app identity：
 
@@ -124,9 +135,6 @@ cask "adh" do
   binary "#{appdir}/ADH.app/Contents/MacOS/adh", target: "adh"
 
   zap trash: [
-    "~/Library/Application Support/ADH",
-    "~/Library/Caches/dev.adh.agent",
-    "~/Library/Logs/ADH",
     "~/.adh",
   ]
 
@@ -263,6 +271,7 @@ try {
 - `postinstall` 会在 `npm install -g` 时执行，但不要在这里弹系统权限；只做稳定 app 位置准备和提示。
 - `adh grant` 本身也要具备 repair fallback：如果稳定位置没有 `ADH.app`，但 npm package 内存在 app bundle，就先复制到 `~/Applications/ADH.app`，再执行稳定副本。
 - 第一版可以把多平台 runtime 打进同一个包，避免 optional package 发布权限和企业代理问题。
+- npm 中的 Windows runtime 与 macOS `ADH.app` 必须携带同一 Python minor/base package lock；Node launcher 只选择平台 artifact，不安装 Python dependency。
 
 验证：
 
@@ -309,13 +318,13 @@ IPC 可选：
 socket 路径：
 
 ```text
-$TMPDIR/dev.adh.agent/agent.sock
+<ADH_DATA_ROOT>/run/adh.sock
 ```
 
 token 文件：
 
 ```text
-~/Library/Application Support/ADH/agent-token
+<ADH_DATA_ROOT>/agent-token
 mode 0600
 ```
 
@@ -473,6 +482,8 @@ jobs:
     needs: [validate]
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch and verify pinned Python runtime
+        run: scripts/release/fetch-python-runtime.sh macos-universal
       - name: Build universal ADH.app
         run: scripts/release/build-macos.sh
       - name: Import Developer ID certificate
@@ -500,33 +511,88 @@ jobs:
           node scripts/release/generate-sbom.mjs dist/release/github
       - name: Check GitHub Release artifacts
         run: node scripts/release/check-release-artifacts.mjs dist/release/github
+      - name: Upload verified macOS bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: adh-macos-release
+          path: |
+            dist/release/github/ADH-*-macos-universal.dmg
+            dist/release/github/ADH-*-macos-universal.zip
+          if-no-files-found: error
 
   build-windows:
     runs-on: windows-2025
     needs: [validate]
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch and verify pinned Python runtime
+        run: pwsh scripts/release/fetch-python-runtime.ps1 windows
       - name: Build Windows
         run: pwsh scripts/release/build-windows.ps1
       - name: Sign Windows
         run: pwsh scripts/release/sign-windows.ps1
+      - name: Verify Windows
+        run: pwsh scripts/release/verify-windows.ps1
+      - name: Package Windows x64
+        run: pwsh scripts/release/package-windows.ps1
+      - name: Upload verified Windows bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: adh-windows-x64-release
+          path: |
+            dist/release/github/adh-*-windows-x64.zip
+            dist/release/metadata/windows.json
+          if-no-files-found: error
 
   package-npm:
     runs-on: ubuntu-24.04
     needs: [build-macos, build-windows]
     steps:
       - uses: actions/checkout@v4
+      - name: Download verified macOS bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: adh-macos-release
+          path: dist/release/github
+      - name: Download verified Windows bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: adh-windows-x64-release
+          path: dist/release
+      - name: Verify downloaded manifests and checksums
+        run: node scripts/release/check-runtime-artifacts.mjs dist/release
       - name: Build npm staging package
         run: node scripts/npm/build-packages.mjs --out-dir dist/npm-staging
       - name: Smoke test npm package metadata
         run: node scripts/release/check-npm-package.mjs dist/npm-staging
       - name: Check runtime artifacts in npm package
         run: node scripts/release/check-runtime-artifacts.mjs dist/npm-staging/adh
+      - name: Upload verified npm package
+        uses: actions/upload-artifact@v4
+        with:
+          name: adh-npm-package
+          path: dist/npm-staging/adhq-adh-*.tgz
+          if-no-files-found: error
 
   publish:
     runs-on: ubuntu-24.04
     needs: [package-npm]
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: adh-macos-release
+          path: dist/release/github
+      - uses: actions/download-artifact@v4
+        with:
+          name: adh-windows-x64-release
+          path: dist/release
+      - uses: actions/download-artifact@v4
+        with:
+          name: adh-npm-package
+          path: dist/npm-staging
+      - name: Final manifest and checksum gate
+        run: node scripts/release/check-release-artifacts.mjs dist/release
       - name: Publish GitHub Release
         run: gh release create "$GITHUB_REF_NAME" dist/release/github/*
       - name: Publish npm
@@ -541,6 +607,7 @@ jobs:
 
 ```bash
 scripts/release/check-version-consistency.sh
+node scripts/release/check-python-runtime-lock.mjs packaging/python-runtime.lock.json
 scripts/release/build-macos.sh
 scripts/release/verify-macos.sh
 scripts/release/package-macos.sh
@@ -555,10 +622,13 @@ node scripts/release/check-runtime-artifacts.mjs dist/npm-staging/adh
 brew audit --cask packaging/homebrew/Casks/adh.rb
 ```
 
+每个平台/架构 runtime bundle 只能由对应 build job 生成一次。package-npm 与 publish 必须下载并校验该不可变 artifact；不得在下游 job 重新 build、重新签名或从不同 staging tree 拼出第二份 Windows runtime。Windows verify 是 build job 上传 artifact 之前的 required gate，失败时 ZIP、npm 和 publish 全部不可继续。
+
 Windows build、sign、verify、package 的具体 gate 不在本文展开，见：
 
 ```text
 agent-computer-use-windows-dev-release-design.md
+agent-computer-use-python-runtime-packaging-design.md
 ```
 
 macOS verify：
@@ -568,8 +638,11 @@ codesign --verify --deep --strict --verbose=2 "ADH.app"
 spctl --assess --type execute --verbose "ADH.app"
 xcrun stapler validate "ADH.app"
 "ADH.app/Contents/MacOS/adh" --version
+"ADH.app/Contents/MacOS/adh" doctor --json
 "ADH.app/Contents/MacOS/adh" grant --status --json
 ```
+
+`doctor` 必须证明 `python_runtime.mode=embedded`、provider/version/ABI/checksum/manifest/base-package-lock 一致，并声明 `execution_trust_model=host_enforced`、`worker_is_security_sandbox=false`。
 
 本机授权 E2E：
 
@@ -584,8 +657,8 @@ scripts/e2e/macos-permission-onboarding.sh
 - `adh grant --status --json` 能区分 missing/granted。
 - 用户完成授权后 UI 自动收敛。
 - `adh doctor --json` 与 `adh grant --status --json` 状态一致。
-- `adh screenshot` 返回非空 image。
-- `adh observe` 返回 AX tree。
+- `adh python` 中请求 screenshot 的 `computer.observe` 返回非空 image artifact。
+- `adh python` 中请求 tree 的 `computer.observe` 返回 AX tree。
 
 ## 13. 错误恢复
 

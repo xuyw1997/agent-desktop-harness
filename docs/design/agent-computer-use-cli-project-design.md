@@ -15,6 +15,7 @@
 4. 提供“王炸功能”：从已完成任务的轨迹日志中生成可复用 Robot Framework task，且支持灵活输入输出配置。
 5. 支持 macOS + Windows，但不强制两个平台的工具完全一样；相反，允许充分发挥各平台能力。唯一硬要求是两个平台都支持 Robot Framework 集成和 RPA 生成。
 6. 提供真正可用的发布机制：用户可以通过 Homebrew / npm 等一行命令安装，并能用 `adh grant` 完成 macOS 首次授权引导。
+7. Windows agent 默认通过一段 Python code 调用预置 `computer` 对象，而不是连续调用孤立动作工具；Python 负责控制流，Rust daemon/driver 仍负责可信执行。
 
 本设计参考了以下本地调研与源码：
 
@@ -34,7 +35,8 @@ ADH 的一句话定位：
 它面向三类使用场景：
 
 1. **Agent 实时执行**
-   - Agent 通过 CLI 或 MCP 操作用户桌面。
+   - Agent 通过 CLI，或通过 MCP 的持久 Python cell 操作用户桌面。
+   - MCP 中由 `computer.*` Python SDK 表达观察和动作，可在一次调用中使用变量、循环、条件和辅助函数。
    - 适合 Codex、Claude Code、Cursor、OpenAI Agents SDK、LangGraph 等 agent runtime。
 
 2. **开发/调试自动化流程**
@@ -123,8 +125,8 @@ Windows Graphics Capture
 macos.ax.press
 macos.skylight.pid_click
 windows.uia.invoke
-windows.post_message.child_hwnd
-windows.send_input.foreground
+windows.win32.post_message
+windows.send_input.foreground_mouse
 ```
 
 ### 2.3 日志是一等公民
@@ -168,6 +170,25 @@ windows.send_input.foreground
 
 轨迹日志是原材料，生成器要做提炼。
 
+### 2.5 Agent 以 Python 编排，平台动作仍逐步受控
+
+Windows 默认不要求 CLI/MCP 平铺调用 `click`、`scroll`、`type_text` 等孤立动作。Agent 提交 trusted Python cell，在预置的 `computer` 对象上组合动作：
+
+```python
+window = computer.get_window(app="Settings")
+for _ in range(8):
+    computer.scroll(window, dy=720)
+computer.observe(window)
+```
+
+这样减少 agent ↔ MCP 往返，并让循环、条件、变量天然可表达。它不意味着把任意 Python 放进 daemon，也不意味着一次 cell 是原子事务。每个 `computer.*` 调用仍单独经过 target validation、allow/deny policy、dispatch、verification 和 event log。
+
+Windows code-first 详细 contract 见：
+
+```text
+agent-computer-use-windows-python-execution-design.md
+```
+
 ## 3. 总体架构
 
 ```text
@@ -177,8 +198,21 @@ windows.send_input.foreground
 └──────────────────────────────┬───────────────────────────────┘
                                │
 ┌──────────────────────────────▼───────────────────────────────┐
-│                         ADH CLI / MCP                         │
-│  adh observe | adh act | adh run | adh rpa | adh robot ...     │
+│                    Equal Entry Adapters                       │
+│ CLI: adh python               │ MCP: session/run/reset/close    │
+│ Robot: ADHLibrary             │ no adapter calls another       │
+└───────────────┬───────────────┴───────────────┬───────────────┘
+                │ code cells                    │ semantic calls
+┌───────────────▼────────────────────┐           │
+│       Python Execution Service     │           │
+│ trusted worker / runtime / context │           │
+│ timeout / result serialization     │           │
+└───────────────┬────────────────────┘           │
+                └───────────────┬────────────────┘
+                                ▼
+┌──────────────────────────────────────────────────────────────┐
+│                  Shared Computer SDK                         │
+│ WindowRef / Observation / ElementRef / ActionResult            │
 └──────────────────────────────┬───────────────────────────────┘
                                │
 ┌──────────────────────────────▼───────────────────────────────┐
@@ -200,8 +234,10 @@ windows.send_input.foreground
 确定进程模型：
 
 ```text
-adh                    # cross-platform CLI / MCP frontend
+adh                    # cross-platform CLI adapter
+adh mcp                # MCP adapter, same package and execution service
 ADH.app                # macOS signed app-agent, owns TCC permissions
+adh-python-worker.exe  # Windows trusted agent-code worker
 adhd.exe               # Windows user-session daemon
 adh-windows-driver.exe # Windows native driver
 adh-robot-lib          # Robot Framework Python library
@@ -219,12 +255,14 @@ agent-computer-use-macos-platform-design.md
 
 ### 3.2 Windows 总体架构
 
-Windows 版本采用用户会话 daemon + native driver 模型。`adh.exe` CLI、MCP server、Robot library、RPA generator 都通过 named pipe 调用 `adhd.exe`；`adhd.exe` 调度 `adh-windows-driver.exe` 执行 UIA、HWND、WGC、PostMessage、SendInput 等平台动作。
+Windows 版本采用对等入口 adapter + 共享 Python Execution Service + 用户会话 daemon + native driver 模型。CLI 的 `adh python` 和 MCP 的 `run_python` 都调用同一个 execution service，并使用同一个 trusted、可终止的 `adh-python-worker.exe`；两者不互相启动、调用或解析对方。worker 是生命周期/故障隔离边界，不是 Python 安全沙箱。Robot library 直接复用 `adh.sdk.Computer`，不进入 cell worker。所有 `computer.*` 路径最终通过 named pipe 进入 `adhd.exe`，由 daemon 统一执行 policy、session 和日志，再调度 `adh-windows-driver.exe` 执行 UIA、HWND、WGC、PostMessage、SendInput 等平台动作。CLI 不公开 `click`、`observe` 等单动作子命令。
 
 Windows 平台能力总览、runtime 分层、dispatch contract、dev/release 落地分别见：
 
 ```text
 agent-computer-use-windows-platform-design.md
+agent-computer-use-windows-python-execution-design.md
+agent-computer-use-python-runtime-packaging-design.md
 agent-computer-use-windows-runtime-design.md
 agent-computer-use-windows-dispatch-design.md
 agent-computer-use-windows-dev-release-design.md
@@ -234,7 +272,7 @@ agent-computer-use-windows-dev-release-design.md
 
 ADH 仓库按“共享控制面 + 平台原生能力 + 生成/发布工具”分层。macOS 和 Windows 可以复用协议、日志、session、MCP、Robot/RPA，但不能把平台 driver 逻辑混在同一层。
 
-目标结构：
+本文件只维护概念层目录，不复制 crate/file 级布局：
 
 ```text
 agent-desktop-harness/
@@ -242,90 +280,34 @@ agent-desktop-harness/
   bin/
     adh                         # Python CLI launcher
 
-  adh/                          # shared Python package
-    cli/                        # Typer command wiring
-      main.py
-      dev.py
-      smoke.py
-      rpa.py
-    core/                       # platform-neutral domain model
-      models.py                 # pydantic schemas
-      errors.py
-      policy.py
-      ids.py
-      time.py
-    session/                    # session state and artifacts
-      store.py
-      events.py
-      snapshots.py
-      artifacts.py
-      timeline.py
-    ipc/                        # local IPC clients and protocol schemas
-      protocol.py
-      client.py
-      macos_client.py
-      windows_client.py
-    mcp/                        # stdio MCP server
-      server.py
-      tools.py
-      schemas.py
-    rpa/                        # Robot/RPA generator
-      draft.py
-      selectors.py
-      validate.py
-      templates/
-    robot/                      # Robot Framework Python library
-      ADHLibrary.py
-      listener.py
-    platforms/                  # thin platform selection adapters only
-      base.py
-      macos.py                  # IPC wrapper, no direct TCC-sensitive API
-      windows.py                # named pipe wrapper, no direct UIA logic
-    smoke/                      # smoke orchestration, case definitions
-      cases_s0.py
-      cases_s1.py
-      cases_s2.py
-      runner.py
+  adh/                          # shared control plane
+    cli/                        # code-first CLI and diagnostics
+    core/                       # platform-neutral DTO/policy
+    session/                    # events, snapshots, artifacts
+    sdk/                        # canonical Computer SDK
+    python_runtime/             # trusted cell execution service
+    mcp/                        # MCP adapter
+    robot/                      # direct Computer SDK keyword adapter
+    rpa/                        # event-log consumer and generator
+    platforms/                  # thin platform IPC selection
 
   native/
-    macos/
-      Package.swift
-      Sources/
-        ADHApp/                 # signed ADH.app entrypoint
-        ADHCore/                # Swift domain and protocol models
-        ADHIPC/                 # local socket server
-        ADHSession/             # native session cache and handle store
-        ADHMacOSBackend/        # AX/Capture/Input/Launch implementation
-        ADHOnboarding/          # permission onboarding UI
-      Resources/
-        Info.plist
-      ADH.entitlements
-    windows/
-      ADH.Windows.sln
-      src/
-        AdhDaemon/              # adhd.exe user-session daemon
-        AdhWindowsDriver/       # native UIA/HWND/WGC driver
-        AdhProtocol/            # shared pipe DTOs
-      tests/
+    macos/                      # Swift ADH.app backend
+    windows/                    # Rust daemon/driver/protocol workspace
 
   tests/
-    unit/                       # pure Python unit tests
-    contract/                   # protocol/schema/fixture tests
-    smoke/                      # real app smoke wrappers
-    fixtures/
+    unit/
+    contract/
+    smoke/
+      cases.yaml                # canonical machine-readable registry
 
   scripts/
     dev/
-      build-macos.sh
-      install-macos-dev.sh
-      reset-macos-tcc.sh
     release/
-      build-macos.sh
-      notarize-macos.sh
-      build-windows.ps1
-      package-npm.mjs
 
   packaging/
+    python-runtime.lock.json
+    python-base-requirements.lock
     homebrew/
     npm/
     windows/
@@ -334,9 +316,12 @@ agent-desktop-harness/
     design/
 ```
 
+`native/windows`、Windows protocol registry 和 Python runtime 的 crate/file 级布局，以 `agent-computer-use-windows-runtime-design.md` 为唯一事实源；Python worker 的 execution contract 以 `agent-computer-use-windows-python-execution-design.md` 为事实源。本文件只描述模块职责。
+
 边界规则：
 
 - `adh/platforms/*` 只做平台选择和 IPC client，不直接调用 AX、ScreenCaptureKit、UIA、SendInput 等敏感 API。
+- `adh/sdk` 定义 CLI、MCP execution service、Robot 和 worker bindings 共享的语义方法与 DTO；`adh/python_runtime` 为 CLI/MCP 提供同一个 trusted cell execution service。普通 Python 可直接使用 OS 能力；只有 `computer.*` 路径进入 ADH 桌面 policy/log。
 - `adh/core`、`adh/session`、`adh/mcp`、`adh/rpa`、`adh/robot` 必须平台无关，所有平台差异通过 protocol DTO、action path 和 artifact 字段表达。
 - `native/macos` 和 `native/windows` 可以完全不同，不追求相同目录名或相同 class 命名，只需要遵守共享 IPC protocol 和 event schema。
 - smoke case 放在共享 Python 层，但 case 内的平台差异通过 fixture/capability profile 表达，不把 macOS/Windows 判断散落在 CLI 命令里。
@@ -352,12 +337,14 @@ MVP 允许短期存在 `adh/native/macos/adh_macos_smoke.swift` 这样的单文�
 
 - Robot Framework library 原生 Python 最方便。
 - RPA 生成、日志分析、模板渲染都适合 Python。
-- 可直接提供 `pipx install adh` / `uv tool install adh`。
+- `pipx install agent-desktop-harness` / `uv tool install agent-desktop-harness` 只作为 non-hermetic SDK/开发工具渠道；未 stage ADH embedded runtime 时不启用 agent execution。
+- Windows ZIP/npm/MSI 与 macOS ADH.app/DMG/Cask 正式渠道打包 pinned `python-build-standalone` CPython runtime。
+- 第一条产品版本线固定 `>=3.12,<3.13`；具体 patch version 由每个 release manifest 锁定。
 
 技术栈：
 
 ```text
-Python 3.12+
+Python >=3.12,<3.13
 Typer
 pydantic v2
 sqlite
@@ -365,6 +352,12 @@ jinja2 for templates
 robotframework
 jsonschema
 rich
+```
+
+Python runtime 来源、trusted 执行边界、固定 package environment、跨渠道目录、SBOM 和更新策略见：
+
+```text
+agent-computer-use-python-runtime-packaging-design.md
 ```
 
 ### 4.2 macOS backend
@@ -398,11 +391,11 @@ adh dev build-macos
 adh dev install-macos
 adh dev grant
 adh dev doctor
-adh dev observe --app TextEdit --json
-adh dev screenshot --app TextEdit --out /tmp/adh-textedit.png
+adh dev run_python --code 'window = computer.get_window(app="TextEdit"); emit(computer.observe(window))'
+adh dev run_python --file tests/smoke/scripts/macos_textedit.py
 ```
 
-开发版和正式版使用不同 bundle id、display name、socket、logs、data directory。详细开发身份、Xcode/LLDB、日志、fixture/replay、smoke test 设计见：
+开发版和正式版使用不同 bundle id、display name 和 socket，但共享平台数据根目录约定；开发/正式身份通过 manifest 和 session metadata 区分。详细开发身份、Xcode/LLDB、日志、fixture/replay、smoke test 设计见：
 
 ```text
 agent-computer-use-macos-platform-design.md
@@ -410,7 +403,9 @@ agent-computer-use-macos-platform-design.md
 
 ### 4.3 Windows backend
 
-Windows backend 采用 C# Native AOT，产物为 `adh-windows-driver.exe`。
+Windows backend 采用 Rust，产物为 `adhd.exe` 和 `adh-windows-driver.exe`。Rust workspace 位于 `native/windows`，通过 `windows` crate 调用 Win32、COM、UIA、WGC、DWM 和 token APIs。
+
+`adh-python-worker.exe` 不属于 Windows backend；它是 Python control plane 的 trusted 执行产物。它可以使用完整 Python/OS 能力；通过 `computer.*` 发出的桌面动作走 daemon capability pipe。若普通 Python 直接调用 `ctypes`/subprocess 等绕过 SDK，ADH 不承诺 action log、policy 或 RPA 证据完整。
 
 Windows backend 需要：
 
@@ -428,7 +423,11 @@ Windows backend 需要：
 确定实现：
 
 ```text
-C# Native AOT backend
+Rust workspace backend
+  crates/adh-protocol
+  crates/adh-daemon
+  crates/adh-windows-driver
+  crates/adh-windows-bindings
 ```
 
 ### 4.4 P2: Optional CDP backend
@@ -468,91 +467,49 @@ adh version
 adh list-tools
 adh describe <tool>
 adh install mcp --client codex|claude|cursor
+adh python                              # persistent trusted REPL
+adh python --file workflow.py
+adh python --code "computer.list_apps()"
+adh python --desktop-session s_001 --file workflow.py
 ```
 
-### 5.2 观察命令
+`adh python` 是 CLI 的核心 code-first trusted Python 入口，不只是开发/debug 命令：
+
+- 无参数时启动持久 REPL，globals 在 REPL 生命周期内保留。
+- `--code` 执行一个 trusted cell，执行完退出。
+- `--file` 按同一 trusted cell contract 执行文件。
+- import、文件、网络、subprocess、ctypes 等能力由 agent host/OS 权限决定，ADH 不做 Python sandbox。
+- `--desktop-session` 只绑定已有 ADH desktop session；Python globals 属于独立 `context_id`，不能从 desktop session log 猜测或恢复 Python object。
+- CLI adapter 调用 `PythonExecutionService.execute_cell()`；不得启动 MCP server 或走 `tools/call`。
+
+所有 `adh python`、MCP 和发布版 Robot/RPA execution 都只使用 ADH 自带的固定 Python/runtime environment。开发者可以在 host Python 中 import `adh.sdk` 做 SDK 单元测试，但该环境不能作为 agent execution worker，也不能广告 `run_python` capability。
+
+### 5.2 桌面能力只通过 Python API 暴露
+
+CLI 不提供 `adh observe`、`adh click`、`adh type-text`、`adh scroll`、`adh screenshot`、`adh apps list` 等单动作命令，也不为开发模式维护第二套 `adh dev <action>` 命令。观察、目标选择、截图和动作统一通过 `adh python` 中的 `computer.*` API 组合：
 
 ```bash
-adh apps list
-adh windows list --app "Excel"
-adh launch --app "TextEdit"
-adh launch --bundle-id com.apple.TextEdit
-adh launch --aumid Microsoft.WindowsCalculator_8wekyb3d8bbwe!App
-adh focus --window-id 5678
-adh observe --app "Excel"
-adh observe --pid 1234 --window-id 5678
-adh screenshot --pid 1234 --window-id 5678 --out shot.png
-adh tree --pid 1234 --window-id 5678 --format markdown
-adh inspect --element-token e_...
+adh python --code 'apps = computer.list_apps(); emit(apps)'
+adh python --file workflows/invoice.py
+adh dev run_python --file tests/smoke/scripts/S1-03.py
 ```
 
-`adh apps list` / `adh windows list` / `adh launch` / `adh focus` 属于 target management。它们返回短摘要，帮助 agent 精确选择 app/window，避免把系统进程列表直接塞进模型上下文。
-
-建议 `observe` 返回结构：
-
-```json
-{
-  "session_id": "s_20260703_001",
-  "snapshot_id": "snap_12",
-  "platform": "windows",
-  "target": {
-    "pid": 1234,
-    "window_id": 5678,
-    "title": "Untitled - Notepad"
-  },
-  "screen": {
-    "coordinate_space": "window_screenshot",
-    "width": 1280,
-    "height": 720,
-    "scale": 1.5
-  },
-  "elements": [
-    {
-      "element_index": 12,
-      "element_token": "snap_12:e12",
-      "role": "button",
-      "name": "Save",
-      "value": null,
-      "bounds": {"x": 100, "y": 200, "w": 80, "h": 30},
-      "source": "uia",
-      "platform": {
-        "control_type": "ControlType.Button",
-        "automation_id": "saveButton"
-      }
-    }
-  ],
-  "artifacts": {
-    "screenshot": "artifacts/snap_12.png",
-    "tree": "artifacts/snap_12.tree.json"
-  }
-}
+```python
+window = computer.get_window(app="Notepad")
+state = computer.observe(window, include_screenshot=True, include_tree=True)
+editor = state.element(12)
+computer.click(window, element=editor)
+computer.type_text(window, "hello", element=editor)
+emit(computer.observe(window))
 ```
 
-### 5.3 动作命令
+正式与开发 CLI 都进入同一个 `PythonExecutionService`。`adh dev run_python` 只改变开发 runtime/daemon identity 和诊断级别，不改变 Computer SDK contract。开发者若要查看 dispatch 细节，应读取 canonical event log 或运行 Python 诊断脚本，不新增动作子命令。
 
-```bash
-adh click --element-token snap_12:e12
-adh click --pid 1234 --window-id 5678 --x 320 --y 210
-adh type-text --element-token snap_12:e18 --text "hello"
-adh press-key --pid 1234 --window-id 5678 --key Enter
-adh hotkey --pid 1234 --window-id 5678 --keys ctrl+s
-adh scroll --element-token snap_12:e20 --dy 500
-adh drag --pid 1234 --window-id 5678 --from 10,20 --to 300,400
-adh set-value --element-token snap_12:e18 --value "hello"
-adh wait --query "name=Done role=button" --timeout 10s
-```
+public 坐标统一为当前窗口截图的实际图像像素、窗口左上角为原点；DPI logical/physical screen coordinates 只作为 metadata 和 driver 内部转换信息。`Observation`、`ElementRef`、`ActionResult` 的唯一 DTO 定义见 `docs/reference/computer-sdk-api.md`。
 
-动作通用参数：
+### 5.3 非桌面运维与诊断命令
 
-```text
---delivery background|foreground|auto-denied
---verify auto|tree|screenshot|none
---allow-risk focus|cursor|destructive|external
---log-level info|debug|trace
---dry-run
-```
-
-注意：不建议默认提供 `auto`，因为它容易偷偷 foreground。可以提供 `auto-denied`，表示自动尝试 safe ladder，但遇到 foreground 必须停下返回升级建议。
+`doctor`、安装、daemon lifecycle、session/artifact 查询、smoke registry runner 和 RPA 命令仍可作为 CLI 子命令，因为它们不是孤立的桌面动作。任何实际桌面操作必须来自 Python cell 或 Robot keyword。
 
 ### 5.4 RPA 命令
 
@@ -567,33 +524,48 @@ adh rpa explain tasks/generated/invoice.robot
 
 ## 6. MCP 设计
 
-MCP server 暴露小而稳定的上层工具面，不和 CLI 一一对应。完整渐进式披露策略见：
+MCP server 采用 Python code-first 工具面，不和 CLI 一一对应。完整渐进式披露和 Windows worker contract 见：
 
 ```text
 agent-computer-use-progressive-disclosure-design.md
+agent-computer-use-windows-python-execution-design.md
 ```
 
 MCP public tools 固定为：
 
 ```text
-list_apps
-launch_app
-focus_window
-observe
-click
-invoke
-type_text
-press_key
-set_value
-scroll
-drag
-wait
-verify
+start_session
+run_python
+reset_python
+close_session
 ```
 
-`list_apps`、`launch_app`、`focus_window` 是目标管理工具，保留在 MCP 顶层。原因是系统命令如 `ps`、`pgrep`、`Get-Process`、`tasklist` 面向进程，不面向用户可见 app/window；Chrome、Electron、多进程 Office 等 app 会返回大量低信号进程，反而浪费模型上下文。ADH 的目标管理工具只返回 app/window 摘要，不返回完整 tree。
+MCP adapter 把 `run_python` 映射到和 `adh python` 完全相同的 `PythonExecutionService.execute_cell()`。`start_session` 创建独立 `context_id`，`close_session` 显式释放；每个 context 一个 worker，同一 context 的 cell 串行执行。Python context 与 desktop session 使用不同 id，context 创建时绑定 desktop session。worker 预置 `computer`、`session` 和 `emit`，不要求 import。MCP 不启动 CLI subprocess，CLI 也不连接 MCP server。
 
-`observe` 包含 screenshot、tree、metadata、coordinate mapping 和 available action summary。MCP 不单独暴露 `screenshot`；CLI 保留 `adh screenshot` 用于调试、benchmark、报告产物和视觉回归。
+```python
+window = computer.get_window(app="Notepad")
+state = computer.observe(window)
+computer.click(window, element=state.element(3))
+computer.type_text(window, "hello", element=state.element(3))
+computer.observe(window)
+```
+
+`reset_python` 只重建指定 context 的 idle worker、清空 globals，不回滚桌面副作用，也不清空 desktop session/event log。`close_session` 只关闭 idle context；若仍有 running/queued cell，返回 `context_busy`。v1 不提供用户 cancellation。普通任务不应频繁 reset。
+
+CLI 与 MCP 的等价关系：
+
+```text
+adh python --code <code>     ≈ MCP run_python(code=<code>)
+adh python REPL reset        ≈ MCP reset_python()
+adh python session start     ≈ MCP start_session()
+adh python session close     ≈ MCP close_session()
+```
+
+等价只表示它们共享 execution contract，不表示输出 transport 相同：CLI 使用 stdout/stderr/exit code，MCP 使用 content/structuredContent。两种 adapter 在 transport 层完成各自序列化。
+
+MCP 默认不广告孤立的 `list_apps` / `observe` / `click` / `scroll` 等工具。若迁移期保留 legacy profile，它必须非默认、标记 deprecated，且入口 skill 不教授。
+
+`computer.observe` 按 `include_screenshot/include_tree/include_actions` 实际采集 screenshot、tree、metadata、coordinate mapping 和 secondary actions；未请求的数据不采集、不落盘。中间 observation 默认不返回模型，最后 expression 或 `emit(...)` 决定哪些已采集内容进入模型上下文。
 
 MCP 返回应尽量结构化：
 
@@ -604,25 +576,29 @@ MCP 返回应尽量结构化：
     {"type": "image", "data": "..."}
   ],
   "structuredContent": {
-    "event_id": "evt_123",
-    "snapshot_id": "snap_12",
-    "effect": "confirmed",
-    "verified": true,
-    "escalation": null
+    "cell_id": "cell_42",
+    "status": "ok",
+    "completed_action_count": 3,
+    "has_side_effects": true,
+    "partial_effects": false,
+    "child_event_ids": ["evt_123", "evt_124"],
+    "last_value": {"snapshot_id": "snap_12"}
   }
 }
 ```
 
-MCP 工具的目标不是覆盖所有平台细节，而是给 agent 稳定入口。平台细节放在日志、`observe.actions`、`path_hint` 高级参数和 CLI expert/debug 命令中。入口 skill 只讲上层工具；高级用法放进 skill references。
+Python code-first 默认提供 trusted Python，普通 Python 权限由 agent host/OS 决定；只有 `computer.*` 桌面动作进入 ADH 的 policy、dispatch、verification 和 event log。v1 policy 只允许或拒绝，不提供 ADH approval 流程。平台 dispatch 路径由 driver 自动选择并写入 canonical event log，不暴露 `path_hint`；`Observation.actions` 只包含 canonical `SecondaryAction(id, label)`。
 
 平台细节记录在：
 
 ```json
-"platform": {
-  "os": "windows",
-  "path": "windows.uia.invoke",
-  "hwnd": 123456,
-  "control_type": "ControlType.Button"
+{
+  "platform": {
+    "os": "windows",
+    "path": "windows.uia.invoke",
+    "hwnd": 123456,
+    "control_type": "ControlType.Button"
+  }
 }
 ```
 
@@ -631,7 +607,7 @@ MCP 工具的目标不是覆盖所有平台细节，而是给 agent 稳定入口
 ### 7.1 日志目录结构
 
 ```text
-~/.adh/
+<ADH_DATA_ROOT>/
   sessions/
     2026-07-03T10-20-33Z_invoice_task/
       manifest.json
@@ -651,68 +627,15 @@ MCP 工具的目标不是覆盖所有平台细节，而是给 agent 稳定入口
         index.html
 ```
 
-### 7.2 event schema
+### 7.2 canonical event schema
 
-每一行 JSONL 是一个事件：
+event envelope、action child event、Python cell event、policy denial、timeout、Robot event 和 artifact reference 的规范定义集中在 `docs/reference/event-log-api.md`。本设计不再复制字段级 schema。
 
-```json
-{
-  "event_id": "evt_000042",
-  "session_id": "s_20260703_001",
-  "ts": "2026-07-03T10:20:33.123Z",
-  "kind": "action",
-  "actor": "agent",
-  "tool": "click",
-  "input": {
-    "target": {"element_token": "snap_12:e12"},
-    "delivery": "background"
-  },
-  "resolved": {
-    "target_kind": "element",
-    "snapshot_id": "snap_12",
-    "bounds": {"x": 100, "y": 200, "w": 80, "h": 30}
-  },
-  "dispatch": {
-    "platform": "windows",
-    "path": "windows.uia.invoke",
-    "background_safe": true,
-    "foreground_changed": false,
-    "cursor_moved": false
-  },
-  "outcome": {
-    "ok": true,
-    "effect": "confirmed",
-    "verified": true,
-    "escalation": null
-  },
-  "artifacts": {
-    "before_snapshot": "snap_12",
-    "after_snapshot": "snap_13"
-  },
-  "duration_ms": 184
-}
-```
+事件 schema 不维护独立版本；每条 event 携带 `adh_version` 与 `runtime_id`，并随 ADH 整体发布。RPA generator 只能消费该 reference 定义的 canonical event，不能解析 CLI 文本、私有 debug log 或旧的临时 event 结构。
 
-### 7.3 事件类型
+Python cell source 可能包含业务数据或秘密。默认事件只保存 source hash、redacted AST summary 和 source-span 映射；完整 source 若保存，必须进入受 retention/redaction policy 管理的私有 artifact。RPA 生成以 child action event 为事实来源，source/control context 只提供控制流线索。
 
-```text
-session.start
-session.end
-permission.check
-observe
-action
-wait
-assertion
-robot.generate
-robot.validate
-robot.run
-artifact
-error
-escalation
-user_approval
-```
-
-### 7.4 dispatch path vocabulary
+### 7.3 dispatch path vocabulary
 
 macOS 示例：
 
@@ -732,17 +655,19 @@ Windows 示例：
 ```text
 windows.uia.invoke
 windows.uia.value_pattern
-windows.uia.scroll_item
-windows.post_message.child_hwnd
-windows.synthetic_touch
-windows.synthetic_pen
-windows.send_input.foreground
-windows.wgc.capture
+windows.uia.scroll_pattern
+windows.win32.post_message
+windows.win32.synthetic_pointer
+windows.send_input.foreground_mouse
+windows.send_input.foreground_keyboard
+windows.send_input.foreground_wheel
+windows.wgc.window
+windows.wgc.display
 windows.print_window
 windows.cdp.p2
 ```
 
-### 7.5 安全审计字段
+### 7.4 安全审计字段
 
 每个 action 必须记录：
 
@@ -770,127 +695,23 @@ windows.cdp.p2
 - 哪一步移动了真实鼠标？
 - 哪一步用了 clipboard？
 - 哪一步可能触达密码字段？
-- 哪一步需要用户授权？
+- 哪一步被 policy 或 OS permission 拒绝？
 
 ## 8. Robot Framework 集成
 
-### 8.1 集成方式
-
-Robot Framework 支持通过 libraries 与外部系统交互。ADH 提供一个 Python library：
+Robot library 直接复用 `adh.sdk.Computer`，不经过 Python cell worker：
 
 ```text
-adh_robot/ComputerUseLibrary.py
+ADH fixed Robot runner → ADHLibrary → Computer SDK → daemon → platform backend
 ```
 
-Robot 使用：
-
-```robot
-*** Settings ***
-Library    ADHLibrary    session_name=invoice
-
-*** Tasks ***
-Submit Invoice
-    Start ADH Session
-    Open App    Excel
-    Observe Window    title_contains=Invoice
-    Click Element    name=New Invoice    role=button
-    Set Field Value    name=Vendor    value=${VENDOR}
-    Set Field Value    name=Amount    value=${AMOUNT}
-    Click Element    name=Submit    role=button
-    Verify Text Visible    Submitted
-    Stop ADH Session
-```
-
-### 8.2 Robot 关键字分层
-
-底层关键字：
-
-```text
-Start ADH Session
-Stop ADH Session
-List Apps
-List Windows
-Observe Window
-Click Element
-Click Point
-Type Text
-Set Field Value
-Press Key
-Hotkey
-Scroll
-Drag
-Wait For Element
-Verify Text Visible
-Capture Screenshot
-```
-
-平台关键字：
-
-```text
-Windows Launch AUMID
-Windows Inspect HWND
-Windows Invoke UIA Pattern
-MacOS Launch Bundle
-MacOS Check TCC
-MacOS Perform AX Action
-```
-
-高阶生成关键字：
-
-```text
-Open Target App
-Fill Form From Mapping
-Click By Stable Selector
-Export File And Wait
-Read Table
-Save Artifact
-```
-
-### 8.3 Robot library 实现方式
-
-推荐 Robot library 不直接实现 UIA/AX，而是调用 ADH daemon：
-
-```text
-Robot keyword
-  ↓
-Python ADHLibrary
-  ↓
-adhd local IPC / HTTP / stdio
-  ↓
-platform backend
-```
-
-好处：
-
-- Robot 运行和 agent 实时运行共用同一套日志。
-- RPA 生成器产出的 `.robot` 与 CLI/MCP 行为一致。
-- 平台 backend 不必加载到 Robot 进程中。
-
-### 8.4 Remote library 可选
-
-如果要让非 Python Robot 环境使用，可以再提供 Robot Remote Library server：
+`adh rpa run` 必须调用 ADH 自带的固定 Python/Robot environment，不使用 PATH 上的 `robot`。Computer SDK 动作异常映射为 Robot keyword failure；task 可用 Robot 原生 TRY/EXCEPT 显式恢复。
 
 ```bash
-adh robot-remote --port 8270
+adh rpa run tasks/invoice.robot --vars input.json
 ```
 
-但 MVP 先做 Python library 足够。
-
-### 8.5 Listener 集成
-
-提供 Robot listener，把 Robot 自身执行事件写回 ADH session：
-
-```bash
-robot --listener ADHListener:session_id=... tasks/invoice.robot
-```
-
-记录：
-
-- keyword start/end
-- keyword args
-- failure screenshot
-- ADH event id 对应关系
-- output.xml/log.html/report.html 路径
+关键字、参数、返回值、错误和 session contract 的唯一规范见 `docs/reference/robot-library-api.md`；Robot listener 的 event contract 见 `docs/reference/event-log-api.md`。本设计不复制 keyword inventory。
 
 ## 9. RPA 生成器设计
 
@@ -902,6 +723,8 @@ RPA generator 输入是一个或多个成功 session：
 adh rpa draft --session s_001 --session s_002 --out tasks/invoice.robot
 ```
 
+generator 只能解析 `docs/reference/event-log-api.md` 定义的 canonical `events.jsonl`，并要求 exact `adh_version + runtime_id`；不得从 CLI stdout、driver trace 或临时 schema 推断轨迹。
+
 输入材料：
 
 - `events.jsonl`
@@ -911,6 +734,7 @@ adh rpa draft --session s_001 --session s_002 --out tasks/invoice.robot
 - user inputs
 - final artifacts
 - failure/retry history
+- `python.cell.*` 事件、redacted source hash 和 source-span/control-context 映射
 
 ### 9.2 输出
 
@@ -948,12 +772,12 @@ Submit Invoice
 ```text
 1. Load session logs
 2. Segment into phases
-3. Identify stable actions
-4. Collapse noisy retries
+3. Identify stable child actions and Python control-flow hints
+4. Collapse noisy retries and repeated loop iterations
 5. Infer variables
-6. Infer assertions
+6. Infer assertions and loop exit conditions
 7. Select target strategy
-8. Emit Robot task
+8. Emit Robot task / FOR / IF only when evidence is sufficient
 9. Emit Robot resource/library only when Robot keywords need shared code
 10. Validate by dry-run / replay
 11. Ask agent to refine if validation fails
@@ -992,6 +816,8 @@ Type Text      Acme Inc
 ```
 
 除非日志显示这个目标没有结构化 tree，只能走 px。
+
+Python cell 中的 `for` / `if` 是生成器的控制流线索，不是唯一事实来源。生成器必须以真实 child action events、selector、verification 和 `control_context` 为准。重复滚动若有明确目标，应优先提炼为 `Scroll Until Element Is Visible`，而不是机械复制 N 个动作。
 
 ### 9.5 变量推断
 
@@ -1094,10 +920,11 @@ agent-computer-use-macos-platform-design.md
 
 ### 10.3 Windows backend 设计
 
-Windows 端采用 native driver + UIA backend，CLI/MCP 共享同一套 session、snapshot、artifact 和日志协议。UIA、HWND、WGC、SendInput、总体架构图和平台限制见平台总览；runtime 源码分层、no-foreground dispatch、silent-drop、dev/release gate 分别见 Windows 专属分层文档：
+Windows 端采用 Python code-first agent frontend + native driver/UIA backend。worker、CLI 和 Robot adapters 共享 SDK/DTO，并通过 daemon 共享 session、snapshot、artifact 和日志协议。UIA、HWND、WGC、SendInput、总体架构图和平台限制见平台总览；Python cell、runtime 源码分层、background-first dispatch、silent-drop、dev/release gate 分别见 Windows 专属分层文档：
 
 ```text
 agent-computer-use-windows-platform-design.md
+agent-computer-use-windows-python-execution-design.md
 agent-computer-use-windows-runtime-design.md
 agent-computer-use-windows-dispatch-design.md
 agent-computer-use-windows-dev-release-design.md
@@ -1105,7 +932,7 @@ agent-computer-use-windows-dev-release-design.md
 
 ### 10.4 平台能力如何暴露给 agent
 
-MCP 只暴露 10 个左右上层工具；CLI 通过 skill 做渐进式披露，高级平台能力放到 reference 文档。具体工具语义、P0/P1/P2 分层、observe 截断和 artifact 搜索机制见：
+CLI 与 MCP 是对等 agent 入口：CLI 通过 `adh python`，MCP 通过 `start_session` / `run_python` / `reset_python` / `close_session`，共同复用 Python Execution Service；稳定桌面语义作为预置 `computer` 对象的方法披露。CLI 不保留单动作 convenience/debug 命令。skill 先教 code-first 基本循环，再渐进披露高级平台能力。具体方法语义、observe 截断和 artifact 搜索机制见：
 
 ```text
 agent-computer-use-progressive-disclosure-design.md
@@ -1133,8 +960,8 @@ global_input
 - desktop_write 按会话授权。
 - external_effect 必须询问。
 - credential_sensitive 默认拒绝。
-- foreground_takeover 必须显式授权。
-- global_input 必须显式授权。
+- foreground_takeover 必须经过 policy gate，并记录 fallback reason、foreground_before/after 和最终 action_path。
+- global_input 必须经过 policy gate，并记录输入目标、前台状态和真实 action_path。
 
 ### 11.2 敏感目标 denylist
 
@@ -1147,7 +974,7 @@ banking apps
 security prompts
 system permission dialogs
 MFA prompts
-agent host approval dialogs
+agent host security/modal dialogs
 ```
 
 ### 11.3 Clipboard 策略
@@ -1163,9 +990,26 @@ agent host approval dialogs
 
 ## 12. 运行模式
 
-### 12.1 Background Mode
+### 12.1 Auto Mode
 
 默认。
+
+目标：
+
+- 优先使用不改变用户前台状态的 background / semantic / HWND path。
+- background 不可用、疑似 no-op 或验证失败时，自动升级到 foreground rung。
+- foreground swap 必须验证成功，失败则 abort，不发送输入。
+- 每个动作都把真实 `action_path`、fallback 过程和 foreground 状态写入 event log；v1 public result 不直接返回这些字段。
+
+这不是无痕 background contract。Windows 实践中覆盖率优先，允许 foreground fallback，但必须可审计、可解释、可复盘。
+
+### 12.2 Background-only Mode
+
+显式请求：
+
+```text
+--delivery background
+```
 
 目标：
 
@@ -1173,9 +1017,9 @@ agent host approval dialogs
 - 不移动真实 cursor。
 - 不 raise 目标窗口。
 
-失败时返回 escalation，不偷偷 fallback。
+失败时返回 `background_unavailable` 和 `fallback_available=foreground`，不自动 fallback。
 
-### 12.2 Foreground Mode
+### 12.3 Foreground Mode
 
 用户或 agent 显式允许。
 
@@ -1186,7 +1030,7 @@ agent host approval dialogs
 
 必须带 session risk marker。
 
-### 12.3 Isolated Mode
+### 12.4 Isolated Mode
 
 长期最强模式。
 
@@ -1204,21 +1048,30 @@ agent host approval dialogs
 
 ```yaml
 session:
-  default_mode: background
+  default_mode: auto
   artifact_retention_days: 30
+  active_snapshot_ttl_minutes: 30
+  max_active_snapshots: 128
 
 safety:
-  require_approval_for:
-    - foreground_takeover
-    - global_input
-    - external_effect
   deny_apps:
     - 1Password
     - Keychain Access
     - Credential Manager
 
+python_execution:
+  enabled: true
+  trust_model: host_enforced
+  default_timeout_ms: 30000
+  max_actions_per_cell: 100
+  max_observations_per_cell: 20
+  persist_globals: true
+  full_python: true
+  environment_switching: false
+  full_source_artifact: redacted
+
 robot:
-  default_output_dir: ./robot-output
+  default_output_dir: <ADH_DATA_ROOT>/robot-output
   library_mode: daemon
 
 install:
@@ -1233,7 +1086,7 @@ platform:
     allow_global_hid: false
   windows:
     prefer_uia: true
-    allow_sendinput_foreground: false
+    allow_sendinput_foreground: true
 ```
 
 ## 14. 发布与安装机制
@@ -1293,53 +1146,22 @@ agent-computer-use-release-permission-playbook.md
 ## 16. 项目目录建议
 
 ```text
-adh/
+agent-desktop-harness/
   pyproject.toml
-  package.json
-  src/adh/
-    cli/
-    daemon/
-    mcp/
-    logstore/
-    robot/
-    rpa/
-    schemas/
-    platform/
-      base.py
-      macos_client.py
-      windows_client.py
+  adh/                    # shared control plane and adapters
   native/
-    macos-driver/
-    macos-app/
-    windows-driver/
-  packaging/
-    homebrew/
-      Casks/adh.rb
-    npm/
-      build-packages.mjs
-      postinstall.mjs
-    macos/
-      entitlements.plist
-      export-options.plist
-      notarize.sh
-    windows/
-      sign.ps1
-  scripts/
-    release/
-    e2e/
-  skills/
-    adh/SKILL.md
-  robot/
-    ADHLibrary.py
-    ADHListener.py
-  templates/
-    robot_task.robot.j2
+    macos/                 # native macOS implementation
+    windows/               # native Windows implementation
+  packaging/               # runtime locks and channel packaging
   tests/
     unit/
-    integration/
-    fixtures/
-  docs/
+    contract/
+    smoke/cases.yaml
+  docs/design/
+  docs/reference/
 ```
+
+本节只定义概念层布局。`native/windows` 与 Python runtime 的具体文件树不得在这里维护；其唯一事实源是 `agent-computer-use-windows-runtime-design.md`。
 
 ## 17. MVP 范围
 
@@ -1369,11 +1191,16 @@ adh/
 
 ### M2: Windows first usable
 
+- trusted persistent Python worker
+- pinned python-build-standalone CPython 3.12 runtime
+- shared Python Execution Service
+- CLI `adh python` + MCP `start_session` / `run_python` / `reset_python` / `close_session`
+- shared `adh.sdk.Computer` for worker, CLI and Robot adapters
 - list windows
 - UIA tree + screenshot
 - UIA Invoke/ValuePattern
 - PostMessage basic click/type
-- foreground SendInput explicit mode
+- foreground SendInput auto fallback with auditable action path
 - DPI/window coordinate mapping
 - Robot library parity at shared layer
 
@@ -1389,6 +1216,8 @@ adh/
 
 - session segmentation
 - variable inference
+- Python source-span/control-context mapping
+- repeated cell actions → Robot FOR / high-level wait/scroll keyword candidates
 - Robot task generation
 - validation
 - rerun generated task
@@ -1431,9 +1260,9 @@ P2 再考虑，不进入 MVP/M4：
 
 应对：生成后自动 validate + rerun；引入 wait/assertion；避免 stale element_index；将 element_token 只用于实时 session，不写死进 RPA。
 
-### 风险 5：foreground/global input 偷偷发生
+### 风险 5：foreground/global input 不可审计
 
-应对：contract monitor；每步记录 frontmost/cursor；默认禁止自动 foreground。
+应对：允许 Windows 自动 foreground fallback，但必须由 policy gate 控制；每步记录 foreground_before/after、cursor、attempted_paths、rejected_paths、最终 action_path 和 fallback reason。前台切换失败时必须 abort，不能继续 SendInput。
 
 ### 风险 6：macOS 授权身份漂移
 
@@ -1442,6 +1271,14 @@ P2 再考虑，不进入 MVP/M4：
 ### 风险 7：发布渠道产物不一致
 
 应对：单一版本源；tag release 同时产出 GitHub/npm/Homebrew；release gate 验证 package version、checksum、codesign、notarization、npm staging、cask sha256。
+
+### 风险 8：Trusted Python 的副作用超出 ADH 审计范围
+
+决策：`adh python` 与 MCP `run_python` 默认提供完整 trusted Python；文件、网络、subprocess、ctypes 等能力由 agent host/OS sandbox 决定。ADH 只审计通过 `computer.*` 发出的桌面动作，不能把普通 Python 副作用伪装成已审计。worker 保持独立，并可在 timeout/crash/host-exit 时终止，但不宣称是安全沙箱。
+
+### 风险 9：Python cell 中途失败后盲目重试
+
+应对：cell response 明确返回 `completed_action_count`、标准 `error`、child events 和 `partial_effects`；入口 skill 要求中途失败后先 observe，不把 cell 当成可回滚事务。动作失败默认抛异常并终止后续语句，只有 agent 显式 `try/except ADHActionError` 才继续。
 
 ## 19. 推荐的第一版命令体验
 
@@ -1452,9 +1289,7 @@ brew install --cask adh-dev/tap/adh
 adh grant
 adh doctor
 adh serve
-adh observe --app "TextEdit"
-adh click --element-token snap_1:e3
-adh type-text --text "hello"
+adh python --code "window = computer.get_window(app='TextEdit'); computer.observe(window)"
 adh sessions current
 adh report open
 ```
@@ -1470,7 +1305,7 @@ adh rpa run tasks/fill_form.robot --vars examples/input.json
 Robot：
 
 ```bash
-robot --outputdir out tasks/fill_form.robot
+adh rpa run tasks/fill_form.robot --outputdir out
 ```
 
 发布：
@@ -1478,7 +1313,7 @@ robot --outputdir out tasks/fill_form.robot
 ```bash
 npm install -g @adhq/adh
 adh install mcp --client codex
-adh grant
+adh grant # macOS only; Windows follows doctor.next_action
 adh doctor --json
 ```
 
@@ -1488,6 +1323,7 @@ adh doctor --json
 
 ```text
 Computer use execution
+  + Python code-first agent orchestration
   + one-line install
   + guided macOS permission onboarding
   + complete operation log
@@ -1510,9 +1346,10 @@ Computer use execution
    - safety policy
    - install/release channel identity
    - macOS permission diagnostics
+   - Python `Computer` SDK and DTOs
 
 3. **从日志到 RPA 是王炸闭环**
-   - agent 第一次用大模型探索。
+   - agent 第一次用大模型和 Python cell 探索。
    - 系统完整记录。
    - agent/生成器把探索结果固化成 Robot task。
    - 后续运行不再依赖大模型实时决策，成本更低、可审计、可维护。

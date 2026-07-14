@@ -2,13 +2,13 @@
 
 日期：2026-07-06
 
-本文定义 `observe` 与 `click` / `type_text` / `set_value` / `scroll` / `drag` 等动作工具之间的元素索引协议。
+本文定义 `computer.observe` 与 `computer.click` / `type_text` / `set_value` / `scroll` / `drag` 等语义方法之间的元素索引协议。CLI 和 Robot adapter 使用同一协议。
 
 最终结论：
 
 ```text
 给 agent 看：文本 tree line + element_index
-工具定位：snapshot_id + element_index
+SDK/工具定位：snapshot_id + element_index
 系统内部：snapshot store 保存完整 element record / selector / native handle
 日志记录：resolved element、selector、action_path、stale/relocation 细节
 不引入 ref_id / target_ref 作为核心术语
@@ -63,22 +63,32 @@ The focused UI element is 5 text area "Document" (focused, settable) Value: "Hel
 
 ## 3. observe 的 structuredContent
 
-MCP `observe` 的 `structuredContent` 只放轻量元信息，不放完整元素树。
+`computer.observe` 返回 `docs/reference/computer-sdk-api.md` 定义的 canonical `Observation`。下面只是同一 DTO 的截断示例，不是另一套 structuredContent schema。MCP cell 只有在它是最后 expression 或传给 `emit` 时才把该 DTO 返回模型。
 
 ```json
 {
+  "session_id": "s_001",
   "snapshot_id": "snap_000123",
-  "app": "TextEdit",
-  "window": "Untitled",
-  "pid": 1234,
-  "element_count": 6,
+  "platform": "macos",
+  "window": {
+    "app": "com.apple.TextEdit",
+    "id": "w_001",
+    "title": "Untitled",
+    "pid": 1234
+  },
+  "screen": null,
+  "tree": "Window: Untitled...",
+  "elements": [],
+  "element_count": 0,
   "raw_node_count": 842,
   "text_truncated": true,
-  "image_artifact_id": "img_000123"
+  "artifacts": [
+    {"id": "tree_000123", "kind": "tree", "media_type": "text/plain", "path": "snapshots/snap_000123/tree.txt", "truncated": false}
+  ]
 }
 ```
 
-`screenshot` 作为 MCP image content 返回。CLI 可以通过 `adh screenshot` 保存图片 artifact。
+被返回/emit 的 observation 可作为 MCP image content 返回 screenshot。CLI 通过 `adh python` 中的 `ArtifactRef` 或普通 Python 文件操作保存已采集图片，不提供 `adh screenshot`。
 
 ## 4. 元素引用协议
 
@@ -88,31 +98,31 @@ ADH 不引入单独的 `ref_id`。完整元素引用由两个字段组成：
 snapshot_id + element_index
 ```
 
-默认动作调用可以省略 `snapshot_id`，系统使用当前 app/window 的最新 snapshot。
+Python code-first facade 默认要求使用 `state.element(index)`，它返回携带 snapshot 的延迟验证 `ElementRef`：
 
-默认调用：
+```python
+state = computer.observe(window)
+computer.type_text(window, "hello", element=state.element(5))
+```
+
+`state.element(index)` 不要求 index 出现在 compact observation 中；从完整 tree artifact 搜到的 index 也可以构造引用。daemon 在动作执行时根据完整 snapshot store 验证元素存在性、窗口作用域、stale 状态和 relocation。不允许 persistent worker 把裸 `element_index=5` 自动绑定到“当前最新 snapshot”，因为 globals 可能跨多个 cell 存活。CLI 的交互式 convenience mode 可以省略 `snapshot_id` 并使用当前 app/window 的最新 snapshot，但必须在事件日志中补全真实 snapshot。
+
+CLI convenience 调用：
 
 ```json
 {
   "app": "TextEdit",
-  "element_index": "5",
+  "element_index": 5,
   "text": "hello"
 }
 ```
 
-等价于：
-
-```text
-latest_snapshot_for(TextEdit) + element_index=5
-```
-
-精确调用：
+daemon 收到或补全后的精确协议调用：
 
 ```json
 {
-  "app": "TextEdit",
-  "snapshot_id": "snap_000123",
-  "element_index": "5",
+  "window": {"app": "com.apple.TextEdit", "id": "w_001"},
+  "target": {"snapshot_id": "snap_000123", "element_index": 5},
   "text": "hello"
 }
 ```
@@ -121,7 +131,7 @@ latest_snapshot_for(TextEdit) + element_index=5
 
 ## 5. Snapshot Store
 
-每次 `observe` 生成 full snapshot store。它保存在 session 内部，不默认进入模型上下文。
+`observe` 只根据 `include_tree/include_screenshot/include_actions` 实际采集并写入 snapshot store；未请求的数据不采集、不落盘。store 保存在 session 内部，不默认进入模型上下文。下面是明确命名的 `InternalSnapshotRecord`，不是第二套 public DTO；其公共投影必须使用 API Reference 的 `Observation/ElementSummary/ArtifactRef` 字段和类型，selector、native handle、available action paths 仅为内部扩展。
 
 ```json
 {
@@ -132,18 +142,21 @@ latest_snapshot_for(TextEdit) + element_index=5
     "bundle_id": "com.apple.TextEdit"
   },
   "window": {
+    "app": "com.apple.TextEdit",
+    "id": "w_001",
     "title": "Untitled",
-    "window_id": "w_001",
-    "bounds": [0, 0, 900, 700]
+    "pid": 1234,
+    "bounds": {"x": 0, "y": 0, "width": 900, "height": 700}
   },
-  "elements": {
-    "5": {
-      "element_index": "5",
+  "elements": [
+    {
+      "element_index": 5,
       "role": "text area",
       "name": "Document",
-      "value_preview": "Hello...",
-      "bounds": [24, 88, 852, 560],
-      "state": ["focused", "settable"],
+      "value": "Hello...",
+      "bounds": {"x": 24, "y": 88, "width": 852, "height": 560},
+      "states": ["focused", "settable"],
+      "actions": [{"id": "set_value", "label": "Set Value"}],
       "selector": {
         "semantic": {
           "role": "text area",
@@ -155,7 +168,7 @@ latest_snapshot_for(TextEdit) + element_index=5
           "sibling_index": 0
         },
         "visual": {
-          "bounds": [24, 88, 852, 560],
+          "bounds": {"x": 24, "y": 88, "width": 852, "height": 560},
           "region": "main_content"
         },
         "native": {
@@ -174,7 +187,7 @@ latest_snapshot_for(TextEdit) + element_index=5
         "stored_in_process": true
       }
     }
-  }
+  ]
 }
 ```
 
@@ -195,7 +208,7 @@ Windows snapshot store 使用同一外壳，`native` 内容不同：
 
 ## 6. 动作工具解析流程
 
-所有 element-targeted 动作使用同一流程：
+所有 element-targeted `computer.*` 方法、CLI 命令和 Robot keywords 使用同一流程：
 
 ```text
 action input
@@ -225,32 +238,36 @@ write action log
 if snapshot_id provided:
   use that snapshot
 else:
-  use latest snapshot for app/window in current session
+  reject the bare element_index
 ```
 
 如果找不到 snapshot：
 
 ```json
 {
-  "error": "missing_snapshot",
-  "recovery": "observe"
+  "code": "missing_snapshot",
+  "message": "Snapshot snap_000123 is unavailable",
+  "recovery": "observe",
+  "retryable": true,
+  "details": {"snapshot_id": "snap_000123"}
 }
 ```
 
 ### 6.2 resolve element_index
 
 ```text
-snapshot.elements[element_index]
+snapshot.element_index_map[element_index]
 ```
 
 如果找不到 index：
 
 ```json
 {
-  "error": "unknown_element_index",
-  "snapshot_id": "snap_000123",
-  "element_index": "99",
-  "recovery": "observe"
+  "code": "unknown_element_index",
+  "message": "Element index 99 does not exist in snapshot snap_000123",
+  "recovery": "observe",
+  "retryable": true,
+  "details": {"snapshot_id": "snap_000123", "element_index": 99}
 }
 ```
 
@@ -270,10 +287,11 @@ snapshot.elements[element_index]
 
 ```json
 {
-  "error": "stale_element",
-  "snapshot_id": "snap_000123",
-  "element_index": "5",
-  "recovery": "observe"
+  "code": "stale_element",
+  "message": "Element 5 can no longer be safely resolved",
+  "recovery": "observe",
+  "retryable": true,
+  "details": {"snapshot_id": "snap_000123", "element_index": 5}
 }
 ```
 
@@ -330,14 +348,18 @@ Selector 匹配到多个候选时，ADH 不选择第一个。它执行打分和�
 
 ```json
 {
-  "error": "ambiguous_selector",
-  "snapshot_id": "snap_000123",
-  "element_index": "5",
-  "candidates": [
-    {"current_element_index": "8", "name": "Save", "context": "toolbar", "score": 112},
-    {"current_element_index": "19", "name": "Save", "context": "dialog footer", "score": 105}
-  ],
-  "recovery": "observe"
+  "code": "ambiguous_selector",
+  "message": "Selector matched multiple candidates",
+  "recovery": "observe",
+  "retryable": true,
+  "details": {
+    "snapshot_id": "snap_000123",
+    "element_index": 5,
+    "candidates": [
+      {"current_element_index": 8, "name": "Save", "context": "toolbar", "score": 112},
+      {"current_element_index": 19, "name": "Save", "context": "dialog footer", "score": 105}
+    ]
+  }
 }
 ```
 
@@ -367,15 +389,15 @@ role + name
   "tool": "type_text",
   "input": {
     "app": "TextEdit",
-    "element_index": "5",
+    "element_index": 5,
     "text_length": 11
   },
   "resolved": {
     "snapshot_id": "snap_000123",
-    "element_index": "5",
+    "element_index": 5,
     "role": "text area",
     "name": "Document",
-    "bounds": [24, 88, 852, 560],
+    "bounds": {"x": 24, "y": 88, "width": 852, "height": 560},
     "selector_summary": "role=text area name=Document path=[0,1,0]"
   },
   "stale_check": {
@@ -384,7 +406,6 @@ role + name
   },
   "dispatch": {
     "action_path": "macos.ax.set_value",
-    "path_hint": null,
     "fallback_used": false
   },
   "verification": {
@@ -423,10 +444,10 @@ full tree artifact + local search tools
 raw_nodes=8420 rendered_lines=1200 returned_lines=80
 
 Full searchable tree:
-  /Users/me/.adh/sessions/s_001/snapshots/snap_000123/tree.txt
+  <ADH_DATA_ROOT>/sessions/s_001/snapshots/snap_000123/tree.txt
 
 Element JSONL:
-  /Users/me/.adh/sessions/s_001/snapshots/snap_000123/elements.jsonl
+  <ADH_DATA_ROOT>/sessions/s_001/snapshots/snap_000123/elements.jsonl
 
 Search workflow:
   1. Check available search tools.
@@ -435,29 +456,33 @@ Search workflow:
   4. If no search tool exists, ask the user to install ripgrep.
 ```
 
-`structuredContent` 增加：
+`structuredContent` 仍是 canonical `Observation`，截断信息和 artifacts 使用同一字段类型：
 
 ```json
 {
+  "session_id": "s_001",
   "snapshot_id": "snap_000123",
-  "truncated": true,
+  "platform": "macos",
+  "window": {"app": "com.apple.TextEdit", "id": "w_001", "title": "Untitled", "pid": 1234},
+  "screen": null,
+  "tree": "[truncated]...",
+  "elements": [],
+  "element_count": 0,
   "raw_node_count": 8420,
-  "rendered_line_count": 1200,
-  "returned_line_count": 80,
-  "artifacts": {
-    "tree": "/Users/me/.adh/sessions/s_001/snapshots/snap_000123/tree.txt",
-    "elements_jsonl": "/Users/me/.adh/sessions/s_001/snapshots/snap_000123/elements.jsonl",
-    "screenshot": "/Users/me/.adh/sessions/s_001/snapshots/snap_000123/screenshot.png"
-  }
+  "text_truncated": true,
+  "artifacts": [
+    {"id": "tree_000123", "kind": "tree", "media_type": "text/plain", "path": "<ADH_DATA_ROOT>/sessions/s_001/snapshots/snap_000123/tree.txt", "truncated": false},
+    {"id": "elements_000123", "kind": "jsonl", "media_type": "application/x-ndjson", "path": "<ADH_DATA_ROOT>/sessions/s_001/snapshots/snap_000123/elements.jsonl", "truncated": false}
+  ]
 }
 ```
 
 ### 10.2 Artifact 文件
 
-每次 `observe` 生成：
+`include_tree=True` 时生成 `tree.txt`、`elements.jsonl` 和 tree metadata；`include_screenshot=True` 时才生成 `screenshot.png`。没有请求的 artifact 不创建：
 
 ```text
-~/.adh/sessions/<session_id>/snapshots/<snapshot_id>/
+<ADH_DATA_ROOT>/sessions/<session_id>/snapshots/<snapshot_id>/
   tree.txt
   elements.jsonl
   snapshot.meta.json
@@ -480,9 +505,9 @@ Window: "Untitled", App: TextEdit.
 `elements.jsonl` 每行一个元素，便于字段搜索：
 
 ```jsonl
-{"i":"2","role":"button","name":"Share","text":"Share","frame":[812,12,32,28],"state":[],"path":"0/1/2"}
-{"i":"3","role":"button","name":"Search","text":"Search","frame":[852,12,32,28],"state":[],"path":"0/1/3"}
-{"i":"5","role":"text area","name":"Document","text":"Hello...","frame":[24,88,852,560],"state":["focused","settable"],"path":"0/4/5"}
+{"element_index":2,"role":"button","name":"Share","value":null,"bounds":{"x":812,"y":12,"width":32,"height":28},"states":[],"actions":[]}
+{"element_index":3,"role":"button","name":"Search","value":null,"bounds":{"x":852,"y":12,"width":32,"height":28},"states":[],"actions":[]}
+{"element_index":5,"role":"text area","name":"Document","value":"Hello...","bounds":{"x":24,"y":88,"width":852,"height":560},"states":["focused","settable"],"actions":[]}
 ```
 
 ### 10.3 macOS / Linux 搜索流程
@@ -498,19 +523,19 @@ command -v awk
 优先使用 ripgrep：
 
 ```bash
-rg -n "Save|保存" /Users/me/.adh/sessions/s_001/snapshots/snap_000123/tree.txt
+rg -n "Save|保存" <ADH_DATA_ROOT>/sessions/s_001/snapshots/snap_000123/tree.txt
 ```
 
 没有 `rg` 时使用 `grep`：
 
 ```bash
-grep -nE "Save|保存" /Users/me/.adh/sessions/s_001/snapshots/snap_000123/tree.txt
+grep -nE "Save|保存" <ADH_DATA_ROOT>/sessions/s_001/snapshots/snap_000123/tree.txt
 ```
 
 没有 `grep` 时使用 `awk`：
 
 ```bash
-awk '/Save|保存/ {print NR ":" $0}' /Users/me/.adh/sessions/s_001/snapshots/snap_000123/tree.txt
+awk '/Save|保存/ {print NR ":" $0}' <ADH_DATA_ROOT>/sessions/s_001/snapshots/snap_000123/tree.txt
 ```
 
 搜索结果示例：
@@ -524,9 +549,8 @@ awk '/Save|保存/ {print NR ":" $0}' /Users/me/.adh/sessions/s_001/snapshots/sn
 
 ```json
 {
-  "app": "TextEdit",
-  "snapshot_id": "snap_000123",
-  "element_index": "87"
+  "window": {"app": "com.apple.TextEdit", "id": "w_001"},
+  "target": {"snapshot_id": "snap_000123", "element_index": 87}
 }
 ```
 
@@ -543,19 +567,19 @@ Get-Command findstr
 优先使用 ripgrep：
 
 ```powershell
-rg -n "Save|保存" "C:\Users\me\AppData\Local\ADH\sessions\s_001\snapshots\snap_000123\tree.txt"
+rg -n "Save|保存" "<ADH_DATA_ROOT>\sessions\s_001\snapshots\snap_000123\tree.txt"
 ```
 
 没有 `rg` 时使用 PowerShell `Select-String`：
 
 ```powershell
-Select-String -Path "C:\Users\me\AppData\Local\ADH\sessions\s_001\snapshots\snap_000123\tree.txt" -Pattern "Save|保存"
+Select-String -Path "<ADH_DATA_ROOT>\sessions\s_001\snapshots\snap_000123\tree.txt" -Pattern "Save|保存"
 ```
 
 再退到 `findstr`：
 
 ```powershell
-findstr /N /R "Save 保存" "C:\Users\me\AppData\Local\ADH\sessions\s_001\snapshots\snap_000123\tree.txt"
+findstr /N /R "Save 保存" "<ADH_DATA_ROOT>\sessions\s_001\snapshots\snap_000123\tree.txt"
 ```
 
 如果 `rg`、`grep`、`awk`、`Select-String`、`findstr` 都不可用，模型请求用户安装 ripgrep：
@@ -598,7 +622,7 @@ rg -n '"state":.*"focused"' elements.jsonl
 ```text
 returned_lines <= 80
 text_chars <= 12000
-full_artifacts = always
+requested_artifacts = collected
 ```
 
 返回内容优先级：
@@ -624,7 +648,15 @@ Full tree artifact 可能包含敏感文本，因此：
 - password manager 等敏感 app 默认阻止 observe。
 - 长文本默认截断。
 - `show_full_text=true` 才写完整长文本。
-- artifact retention 由 session policy 控制。
+- artifact retention 独立于 active snapshot store，默认 30 天。
+
+### 10.8 Active snapshot store retention
+
+- active snapshot 默认 TTL 为 30 分钟，从最后一次读取、ElementRef resolve 或 action 使用起刷新。
+- 每个 desktop session 最多保留 128 个 active snapshots，超过后按 LRU eviction。
+- daemon 接受 action 后到 action 完成期间临时 pin 对应 snapshot，执行中的 snapshot 不被淘汰。
+- TTL/LRU eviction 后，引用该 snapshot 的 `ElementRef` 返回 `missing_snapshot`，recovery 为重新 `observe`。
+- snapshot store eviction 只影响可执行 ElementRef，不立即删除 screenshot/tree artifacts；artifact 仍按默认 30 天 retention 独立清理。
 
 ## 11. 与 open-codex-computer-use 的关系
 
@@ -663,11 +695,12 @@ observe
 入口 skill 只教：
 
 ```text
-1. 先 observe。
+1. 先 `state = computer.observe(window)`。
 2. 从文本 tree 选择 element_index。
-3. 调用 click/type_text/set_value/scroll/drag。
-4. UI 明显变化后重新 observe。
-5. 不要猜旧 element_index。
+3. 用 `state.element(index)` 构造 snapshot-bound ElementRef。
+4. 调用 `computer.click/type_text/set_value/scroll/drag`。
+5. UI 明显变化后重新 observe。
+6. 不要把旧 state 的 element 用于已经变化的 UI。
 ```
 
 入口 skill 不讲：
@@ -677,7 +710,6 @@ selector
 native payload
 action_path
 snapshot store
-path_hint
 ```
 
 这些内容放在 reference 文档。
@@ -690,8 +722,8 @@ ADH 元素索引系统定稿：
 observe 给 agent:
   文本 tree line + screenshot
 
-动作工具默认输入:
-  element_index
+Python facade 默认输入:
+  ElementRef(snapshot_id + element_index)
 
 完整定位:
   snapshot_id + element_index

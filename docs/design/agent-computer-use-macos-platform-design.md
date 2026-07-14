@@ -13,7 +13,12 @@
 macOS 端采用固定架构：
 
 ```text
-adh CLI / MCP / Robot library
+CLI adh python ─┐
+                ├→ Python Execution Service → trusted worker
+MCP run_python ─┘                         ↓
+                                   local IPC
+
+Robot library ───────────────────────────┘
         ↓ LaunchServices + local IPC
 ADH.app
         ├─ Session Agent
@@ -23,6 +28,8 @@ ADH.app
 ```
 
 所有 Accessibility、Screen Recording、ScreenCaptureKit、AX action、CGEvent 调用都在 `ADH.app` 内执行。`adh` CLI 不直接触发 TCC 敏感 API。
+
+正式 `ADH.app` 内携带 pinned python-build-standalone CPython 3.12，供 CLI、MCP、Execution Service、trusted worker、Robot/RPA 共用。详细版本、目录和渠道 contract 见 `agent-computer-use-python-runtime-packaging-design.md`。
 
 ## 1. macOS 工具表
 
@@ -60,7 +67,7 @@ macOS 第一版暴露 22 个工具。工具名和语义固定，底层 action pa
 | `macos.scroll` | 滚动元素或区域 | `ADH.app` | AXScroll / CGEvent scroll |
 | `macos.drag` | 拖拽 | `ADH.app` | CGEvent mouse drag |
 | `macos.set_value` | 设置输入框值 | `ADH.app` | AXValue attribute |
-| `macos.invoke` | 触发按钮、菜单项等默认动作 | `ADH.app` | AXPress / AXConfirm / AXShowMenu |
+| `macos.perform_secondary` | 执行 observe 暴露的 secondary action | `ADH.app` | AXPress / AXConfirm / AXShowMenu |
 | `macos.focus_window` | 激活 app/window | `ADH.app` | NSRunningApplication.activate + AXRaise |
 | `macos.launch_app` | 启动 app | `ADH.app` | NSWorkspace / LaunchServices |
 
@@ -84,7 +91,7 @@ adh dev grant --open accessibility
 adh dev grant --open screen-recording
 ```
 
-日常开发推荐把 `ADH Dev.app` 安装到 `~/Applications/ADH Dev.app`。workspace 内的 `.adh-dev/Applications/ADH Dev.app` 只用于沙盒、CI、一次性验证；它可以运行 smoke，但不应作为长期 TCC 授权主体。
+日常开发推荐把 `ADH Dev.app` 安装到 `~/Applications/ADH Dev.app`。workspace 内的 `<workspace>/build/ADH Dev.app` 只用于沙盒、CI、一次性验证；它可以运行 smoke，但不应作为长期 TCC 授权主体。
 
 `adh dev install-macos --user` 必须把 `ADH Dev.app` 安装到稳定路径，并在安装后签名。签名策略：
 
@@ -197,11 +204,22 @@ already running but not active
 
 ## 3. macOS 诊断字段
 
-`macos.status`、`adh doctor --json`、`adh grant --status --json` 使用同一套诊断模型。macOS 字段不要求 Windows 也存在。
+`macos.status`、`adh doctor --json`、`adh grant --status --json` 使用 `docs/reference/doctor-report-api.md` 的 canonical `DoctorReport`。下面的 macOS 专属字段全部位于 `platform_details`。
 
 ```json
 {
+  "adh_version": "0.1.0",
   "platform": "macos",
+  "mode": "release",
+  "ready": true,
+  "issues": [],
+  "next_action": null,
+  "install": {
+    "install_channel": "macos_app",
+    "install_root": "/Applications/ADH.app",
+    "runtime_id": "adh-python-cp312-macos-arm64-0.1.0"
+  },
+  "platform_details": {
   "app_identity": {
     "bundle_id": "dev.adh.agent",
     "display_name": "ADH",
@@ -232,9 +250,8 @@ already running but not active
     }
   },
   "ipc": {
-    "socket_path": "~/Library/Application Support/ADH/adh.sock",
-    "reachable": true,
-    "protocol_version": "1"
+    "socket_path": "<ADH_DATA_ROOT>/run/adh.sock",
+    "reachable": true
   },
   "runtime": {
     "pid": 1234,
@@ -242,6 +259,24 @@ already running but not active
     "macos_version": "15.5",
     "main_display_id": 1,
     "spaces_visible": true
+  },
+  "python_runtime": {
+    "mode": "embedded",
+    "provider": "python-build-standalone",
+    "version": "3.12.x",
+    "abi": "cp312",
+    "target": "aarch64-apple-darwin",
+    "manifest_valid": true,
+    "upstream_checksum_verified": true,
+    "base_packages_lock_valid": true,
+    "channel_hermetic": true
+  },
+  "python_execution": {
+    "execution_trust_model": "host_enforced",
+    "full_python": true,
+    "worker_is_security_sandbox": false,
+    "environment_switching": false,
+    "worker_ready": true
   },
   "capture": {
     "screencapturekit_available": true,
@@ -253,13 +288,12 @@ already running but not active
     "ax_tree_available": true,
     "frontmost_app_readable": true,
     "last_probe": "passed"
-  },
-  "next_action": null,
-  "ready": true
+  }
+  }
 }
 ```
 
-必填 macOS 诊断字段：
+canonical 顶层必填字段由 `DoctorReport` 定义。以下 macOS 路径都相对于 `platform_details`：
 
 - `app_identity.bundle_id`
 - `app_identity.bundle_path`
@@ -270,10 +304,16 @@ already running but not active
 - `ipc.reachable`
 - `capture.last_probe`
 - `accessibility.last_probe`
-- `ready`
-- `next_action`
+- `python_runtime.mode`
+- `python_runtime.provider`
+- `python_runtime.abi`
+- `python_runtime.manifest_valid`
+- `python_runtime.channel_hermetic`
+- `python_execution.execution_trust_model`
+- `python_execution.worker_is_security_sandbox`
+- `python_execution.environment_switching`
 
-`next_action` 固定枚举：
+`next_action` 为 `null` 或以下固定枚举之一：
 
 ```text
 install_stable_app
@@ -283,7 +323,6 @@ open_screen_recording_settings
 restart_app_after_screen_recording
 repair_tcc_identity
 start_app_agent
-none
 ```
 
 ## 4. macOS 权限模型
@@ -298,9 +337,9 @@ Display name: ADH
 Install path priority:
   1. /Applications/ADH.app
   2. ~/Applications/ADH.app
-Socket: ~/Library/Application Support/ADH/adh.sock
-Logs: ~/Library/Logs/ADH/
-Data: ~/Library/Application Support/ADH/
+Socket: <ADH_DATA_ROOT>/run/adh.sock
+Logs: <ADH_DATA_ROOT>/logs/
+Data: <ADH_DATA_ROOT>/
 ```
 
 ### 4.2 dev identity
@@ -310,9 +349,9 @@ Bundle id: dev.adh.agent.dev
 Display name: ADH Dev
 Install path:
   ~/Applications/ADH Dev.app
-Socket: ~/Library/Application Support/ADH Dev/adh-dev.sock
-Logs: ~/Library/Logs/ADH Dev/
-Data: ~/Library/Application Support/ADH Dev/
+Socket: <ADH_DATA_ROOT>/run/adh-dev.sock
+Logs: <ADH_DATA_ROOT>/logs/
+Data: <ADH_DATA_ROOT>/
 ```
 
 ### 4.3 权限边界
@@ -366,7 +405,7 @@ tccutil reset ScreenCapture dev.adh.agent.dev
 adh CLI
   → find /Applications/ADH.app or ~/Applications/ADH.app
   → LaunchServices open ADH.app
-  → wait for socket ~/Library/Application Support/ADH/adh.sock
+  → wait for socket <ADH_DATA_ROOT>/run/adh.sock
   → send command over local IPC
 ```
 
@@ -386,7 +425,7 @@ release 启动失败时的处理：
 adh dev ...
   → find ~/Applications/ADH Dev.app
   → LaunchServices open ADH Dev.app
-  → wait for socket ~/Library/Application Support/ADH Dev/adh-dev.sock
+  → wait for socket <ADH_DATA_ROOT>/run/adh-dev.sock
   → send command over local IPC
 ```
 
@@ -625,7 +664,32 @@ CLI、MCP、Robot library 只能看到 protocol DTO、artifact path、event log�
 
 迁移完成后，`adh dev smoke s0` 必须继续通过；`adh dev doctor --json` 的权限主体必须从 Python/Terminal 变成 `ADH Dev.app`。
 
-## 9. macOS 不进入 M0-M4 的内容
+## 9. macOS Python Runtime 与签名边界
+
+正式 app layout：
+
+```text
+ADH.app/Contents/
+  MacOS/
+    ADH
+    adh
+    adh-python-worker
+  Resources/
+    python-runtime/
+      bin/python3
+      lib/python3.12/
+      base-packages/
+      runtime-manifest.json
+```
+
+- Homebrew Cask、DMG 和 npm macOS package 必须交付同一 app-bundled runtime。
+- nested Mach-O/dylib/framework/worker 必须随 `ADH.app` codesign、notarize 和 staple。
+- worker 是 trusted Python 生命周期边界，不是 sandbox；普通 Python 的文件、网络和 subprocess 权限由 agent host/OS 决定。
+- `computer.*` 仍通过 `ADH.app` 执行并记录 AX/Capture/Input action path。
+- trusted Python 若直接调用 ctypes/subprocess 等触发 macOS/TCC 行为，不属于 ADH 支持的 permission identity 或 action log contract。
+- pipx/uv/source 使用 host Python 3.12，属于 non-hermetic developer channel。
+
+## 10. macOS 不进入 M0-M4 的内容
 
 以下能力不进入 M0-M4：
 

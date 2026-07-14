@@ -9,6 +9,7 @@
 - `agent-computer-use-windows-platform-design.md`
 - `agent-computer-use-windows-runtime-design.md`
 - `agent-computer-use-windows-dispatch-design.md`
+- `agent-computer-use-python-runtime-packaging-design.md`
 
 ## 1. Dev identity
 
@@ -20,6 +21,7 @@ Install path:
 
 Executables:
   %LOCALAPPDATA%\ADH Dev\adh.exe
+  %LOCALAPPDATA%\ADH Dev\adh-python-worker.exe
   %LOCALAPPDATA%\ADH Dev\adhd.exe
   %LOCALAPPDATA%\ADH Dev\adh-windows-driver.exe
 
@@ -27,13 +29,16 @@ Pipe:
   \\.\pipe\adh-dev-session-{user-sid}
 
 Logs:
-  %LOCALAPPDATA%\ADH Dev\logs
+  <ADH_DATA_ROOT>\logs
 
 Data:
-  %LOCALAPPDATA%\ADH Dev
+  <ADH_DATA_ROOT>
+
+Embedded Python:
+  %LOCALAPPDATA%\ADH Dev\python-runtime
 
 Sessions:
-  %LOCALAPPDATA%\ADH Dev\sessions
+  <ADH_DATA_ROOT>\sessions
 ```
 
 Dev identity 不要求 Authenticode release signature，但 `doctor` 必须明确输出：
@@ -69,18 +74,23 @@ adh dev windows repair-pipe
 adh dev windows input-probe --json
 adh dev windows capture-probe --json
 adh dev windows uia-probe --json
+adh dev python-worker-status --json
+adh dev python-reset
+adh dev run_python --file tests/smoke/scripts/runtime-self-test.py
+adh dev python-adapter-parity --app notepad
 ```
 
 `adh dev install-windows --user` 行为：
 
 ```text
 1. Build or locate dev binaries.
-2. Copy binaries to %LOCALAPPDATA%\ADH Dev.
-3. Create logs/data/session directories.
+2. Copy binaries and the pinned python-build-standalone CPython 3.12 runtime to %LOCALAPPDATA%\ADH Dev.
+3. Create `<ADH_DATA_ROOT>` logs/cache/temp/session/Robot-output directories; do not create a separate dev data root.
 4. Write dev runtime manifest.
 5. Start or restart adhd.exe for current user session.
 6. Probe named pipe ACL.
 7. Return doctor-compatible JSON.
+8. Start a trusted Python worker probe and verify imports, workspace I/O, subprocess, timeout/crash cleanup and capability revocation after exit.
 ```
 
 不做：
@@ -107,14 +117,17 @@ adh windows driver status --json
 install_stable_binaries
 start_daemon
 restart_driver
+restart_python_worker
+repair_python_runtime
 run_in_interactive_session
 run_target_at_same_integrity
 restart_adh_as_admin
 repair_pipe_acl
 repair_authenticode
 enable_wgc_runtime
-none
 ```
+
+没有恢复动作时 canonical `DoctorReport.next_action` 为 JSON `null`，不得返回字符串 `"none"`。
 
 建议把旧枚举 `elevate_or_run_same_integrity` 拆成：
 
@@ -148,10 +161,12 @@ adh dev smoke s0 --platform windows
 | Case | 命令 | 通过标准 |
 |---|---|---|
 | S0-01 CLI bootstrap | `adh --version`; `adh dev doctor --json` | semver；platform=windows；mode=dev；pipe reachable；ready 或 next_action 可解释 |
-| S0-02 target management | `adh dev launch --app notepad`; `adh dev list-windows --app notepad --json`; `adh dev focus --app notepad` | 至少一个 HWND；title/bounds/pid/class 可用 |
-| S0-03 observe | `adh dev observe --app notepad --json` | screenshot artifact；compact tree；snapshot_id；editor element |
-| S0-04 element action resolution | click editor element | event log 有 snapshot_id、element_index、selector、action_path |
-| S0-05 MCP self-test | `adh dev mcp --self-test --app notepad` | public tools only；完成一次 real observe |
+| S0-02 target management | registry case script through `adh dev run_python` | 至少一个窗口；public title/pid 可用，HWND/class/desktop bounds 仅在 platform diagnostics 可用 |
+| S0-03 observe | `adh dev run_python --file tests/smoke/scripts/S0-03.py` | requested screenshot artifact；compact tree；snapshot_id；editor element |
+| S0-04 element action resolution | registry case script uses `computer.click` | event log 有 snapshot_id、element_index、selector、action_path |
+| S0-05 MCP Python self-test | `adh dev mcp --self-test --app notepad` | tools list 只有 `start_session/run_python/reset_python/close_session`；显式 session 完成一次 real observe 并 close |
+| S0-06 Trusted Python runtime | `adh dev run_python --file tests/smoke/scripts/runtime-self-test.py` | persistent globals；import/open/subprocess/socket 可用；固定 runtime identity；timeout 可终止 worker/descendants；worker reset 后 generation 更新 |
+| S0-07 CLI/MCP adapter parity | `adh dev python-adapter-parity --app notepad` | 相同 cell 经 `adh python` 与 MCP `run_python` 产生等价 CellResult、child action 和错误码；只允许 transport 表示不同 |
 
 S0 不验证复杂 background 输入矩阵；它只证明 runtime 活着、pipe 通、Notepad 可观察。
 
@@ -168,15 +183,18 @@ adh dev smoke run S1-03 --platform windows
 
 | Case | Target | 重点 |
 |---|---|---|
-| S1-01 type text | Notepad | UIA ValuePattern 或 foreground explicit path；post observe 能看到文本 |
+| S1-01 type text | Notepad | 优先 UIA ValuePattern；失败时 auto foreground fallback；post observe 能看到文本 |
 | S1-02 combo key | Notepad find | `mod+f` 映射为 Ctrl+F；日志记录 normalized/platform key sequence |
-| S1-03 click button / invoke | Calculator | 数字按钮优先 UIA Invoke；结果为 3 |
+| S1-03 click button / structured action | Calculator | 数字按钮优先 UIA InvokePattern path；结果为 3 |
 | S1-04 stale element | Notepad / Save dialog | 旧 snapshot 不误点；返回 stale/observe recovery |
 | S1-05 artifact search | Settings | truncated=true；tree artifact 可用 `rg` 搜索 |
 | S1-06 policy deny | Credential Manager / security settings | 返回 policy_denied；不写敏感 full tree |
-| S1-07 foreground escalation | Windows Terminal | background_unavailable；显式 foreground 后才 SendInput |
+| S1-07 foreground fallback | Windows Terminal | auto 模式记录 background_unavailable / rejected path 后尝试 foreground；返回最终 `windows.send_input.foreground_keyboard` |
 | S1-08 DPI mapping | Notepad on non-100% DPI | 坐标转换日志正确；点击不偏移 |
 | S1-09 elevated target | elevated Notepad | medium ADH 返回 same-integrity next_action，不发送输入 |
+| S1-10 Python loop | Settings | 一个 cell 用有界 `for` 连续滚动；每次 action 有 child event；只返回最终 observation |
+| S1-11 partial cell failure | Notepad / Calculator | 未捕获 `ADHActionError` 终止后续语句；返回 completed count、标准 error、child events、partial effects；不会自动重跑已完成动作 |
+| S1-12 Python → Robot draft | Settings / Calculator | action event 带 source span/control context；RPA draft 可识别重复动作候选控制流 |
 
 第一版 P0 只要求：
 
@@ -187,6 +205,10 @@ P0-3 S0-03
 P0-4 S0-04
 P0-5 S1-01
 P0-6 S1-03
+P0-7 S0-05
+P0-8 S0-06
+P0-9 S0-07
+P0-10 S1-10
 ```
 
 ## 6. Windows release identity
@@ -194,13 +216,17 @@ P0-6 S1-03
 Release runtime：
 
 ```text
-Install path:
-  C:\Program Files\ADH
+Product root:
+  <install_root> resolved from the real adh.exe/runtime launcher location
 
 Executables:
-  C:\Program Files\ADH\adh.exe
-  C:\Program Files\ADH\adhd.exe
-  C:\Program Files\ADH\adh-windows-driver.exe
+  <install_root>\adh.exe
+  <install_root>\adh-python-worker.exe
+  <install_root>\adhd.exe
+  <install_root>\adh-windows-driver.exe
+
+Embedded Python:
+  <install_root>\python-runtime
 
 Pipe:
   \\.\pipe\adh-session-{user-sid}
@@ -212,10 +238,13 @@ Data:
   %LOCALAPPDATA%\ADH
 ```
 
+渠道只决定 `<install_root>`，不改变 sibling layout：portable ZIP 使用用户解压目录；npm 使用 package 内 `dist/windows/x64`；未来 MSI 默认使用 `C:\Program Files\ADH`。launcher 解析 symlink/shim 后，以真实 `adh.exe` 或 platform runtime root 为基准寻找全部 sibling artifacts，不能通过 cwd 或 PATH 猜测。
+
 Authenticode：
 
 ```text
 adh.exe: signed + timestamped
+adh-python-worker.exe: signed + timestamped
 adhd.exe: signed + timestamped
 adh-windows-driver.exe: signed + timestamped
 publisher: stable ADH publisher
@@ -223,9 +252,9 @@ publisher: stable ADH publisher
 
 Release `doctor` 必须检查：
 
-- install path 是否为稳定路径。
-- 三个 exe 是否存在。
-- 三个 exe 是否签名。
+- canonical `DoctorReport.install.install_channel/install_root/runtime_id` 是否与真实 launcher 和 runtime manifest 一致。
+- 四个 exe 是否存在（`adh.exe`、`adh-python-worker.exe`、`adhd.exe`、`adh-windows-driver.exe`）。
+- 四个 exe 是否签名。
 - publisher 是否一致。
 - timestamp 是否存在。
 - daemon / driver version 是否和 CLI 一致。
@@ -237,18 +266,18 @@ Release `doctor` 必须检查：
 ```text
 dist/release/github/
   adh-X.Y.Z-windows-x64.zip
-  adh-X.Y.Z-windows-arm64.zip
   checksums.txt
   sbom.spdx.json
 
 dist/npm-staging/adh/
   dist/windows/x64/adh.exe
+  dist/windows/x64/adh-python-worker.exe
+  dist/windows/x64/python-runtime/...
   dist/windows/x64/adhd.exe
   dist/windows/x64/adh-windows-driver.exe
-  dist/windows/arm64/adh.exe
-  dist/windows/arm64/adhd.exe
-  dist/windows/arm64/adh-windows-driver.exe
 ```
+
+Alpha 只发布 x64。release metadata 必须明确记录 `windows_arm64.status="unavailable"` 和原因，但不得生成 ARM64 ZIP、npm placeholder directory 或指向 x64 binary 的伪 ARM64 artifact。只有 ARM64 CI build、签名、embedded runtime、npm launcher 和真实 ARM64 smoke 全部成为 required gate 后，才能把 ARM64 加入上述产物矩阵。
 
 可选后续渠道：
 
@@ -274,18 +303,21 @@ scripts/release/package-windows.ps1
 `build-windows.ps1`：
 
 ```text
-1. Restore native/windows dependencies.
-2. Build x64 and arm64.
-3. Produce adh.exe / adhd.exe / adh-windows-driver.exe.
-4. Write version manifest.
-5. Stage dist/release/windows/{arch}.
+1. Install or verify Rust stable toolchain from native/windows/rust-toolchain.toml.
+2. Run cargo fetch / cargo metadata for the workspace.
+3. Build x64 with cargo build --release --target x86_64-pc-windows-msvc.
+4. Write release metadata marking Windows ARM64 unavailable; do not build or stage placeholder artifacts.
+5. Produce adh.exe / adhd.exe / adh-windows-driver.exe for x64.
+6. Fetch/checksum/stage the locked python-build-standalone CPython 3.12 runtime, ADH/Robot base package lock and trusted worker; execution always uses this fixed environment and rejects environment switching.
+7. Write version manifest.
+8. Stage dist/release/windows/{arch}.
 ```
 
 `sign-windows.ps1`：
 
 ```text
 1. Load signing cert from CI secret or local certificate store.
-2. Sign all exe files.
+2. Sign all exe files, including `adh-python-worker.exe`.
 3. Timestamp signatures.
 4. Fail if any signature is missing.
 ```
@@ -299,14 +331,15 @@ scripts/release/package-windows.ps1
 4. Run adh.exe --version.
 5. Run adh.exe doctor --json in dry-run mode.
 6. Validate runtime artifact layout.
+7. Verify runtime manifest/provider/checksum/ABI, fixed environment identity, full trusted Python capabilities, and Job Object timeout/crash/host-exit cleanup.
 ```
 
 `package-windows.ps1`：
 
 ```text
-1. Zip x64 runtime.
-2. Zip arm64 runtime.
-3. Generate checksums.
+1. Zip the verified x64 runtime bundle exactly once.
+2. Generate checksums and manifest for that bundle.
+3. Emit ARM64 unavailable metadata without an artifact.
 4. Emit metadata consumed by npm staging.
 ```
 
@@ -319,6 +352,14 @@ build-windows:
   runs-on: windows-2025
   steps:
     - uses: actions/checkout@v4
+    - name: Install Rust
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: x86_64-pc-windows-msvc
+    - name: Cache Cargo
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: native/windows
     - name: Build Windows
       run: pwsh scripts/release/build-windows.ps1
     - name: Sign Windows
@@ -327,17 +368,35 @@ build-windows:
       run: pwsh scripts/release/verify-windows.ps1
     - name: Package Windows
       run: pwsh scripts/release/package-windows.ps1
+    - name: Upload verified Windows runtime bundle
+      uses: actions/upload-artifact@v4
+      with:
+        name: adh-windows-x64-runtime
+        path: |
+          dist/release/github/adh-*-windows-x64.zip
+          dist/release/github/checksums.txt
+          dist/release/metadata/windows.json
+        if-no-files-found: error
 ```
+
+`build-windows` 是 x64 runtime bundle 的唯一生产者。npm staging、GitHub release 和最终 publish job 必须通过 `actions/download-artifact@v4` 消费该 bundle，并重新验证 checksum/manifest；不得在下游 job 重新编译或重新拼装 Windows binaries。
 
 Gate 必须覆盖：
 
 ```text
-native/windows builds for x64
-native/windows builds for arm64 or explicitly marked unavailable
+native/windows Cargo workspace builds for x64
+Windows ARM64 is explicitly unavailable and no ARM64 artifact exists
 all exe signed in release mode
 doctor JSON schema valid
 npm runtime artifacts include daemon and driver
 GitHub zip artifacts include daemon and driver
+all packages include signed Python worker + pinned python-build-standalone runtime
+runtime manifest/upstream checksum/base package lock/SBOM entries valid
+CLI/MCP/worker/daemon/driver/DoctorReport adh_version + runtime_id exact-match contract passes
+protocol capability registry/API inventory/generated-doc diff passes
+trusted Python import/file/network/subprocess contract passes
+Job Object timeout/crash/host-exit/reset descendant cleanup contract passes
+CLI/MCP CellRequest/CellResult parity contract passes
 checksums include Windows artifacts
 ```
 
@@ -348,11 +407,13 @@ npm launcher 在 Windows 上不能只找到 `adh.exe`；它还必须保证 sibli
 ```text
 dist/windows/x64/
   adh.exe
+  adh-python-worker.exe
+  python-runtime/
   adhd.exe
   adh-windows-driver.exe
 ```
 
-`adh.exe` 启动时按自身路径解析 daemon / driver，避免 npm global shim 工作目录影响 runtime 查找。
+`adh.exe` 启动时按解析后的真实自身路径查找 daemon / driver / Python worker / embedded base runtime，避免 npm global shim 工作目录或 PATH 改变 runtime identity。venv、user site、`--pythonpath` 和外部 `PYTHONPATH` 均不能改变 execution environment。
 
 `adh install mcp --client codex` 在 Windows 上写入的 command 应指向 npm shim 或稳定 `adh.exe`，但最终 daemon/driver identity 必须由 `adh doctor --json` 证明。
 

@@ -16,6 +16,10 @@
 
 - `agent-computer-use-windows-runtime-design.md`
   - runtime 进程边界、`native/windows` 目录、daemon / driver / protocol / session 职责。
+- `agent-computer-use-windows-python-execution-design.md`
+  - Python code-first CLI/MCP 对等入口、共享 Execution Service、persistent trusted worker、cell 日志和 Robot/RPA 映射。
+- `agent-computer-use-python-runtime-packaging-design.md`
+  - pinned CPython 3.12 来源、trusted 模型、固定 environment、跨渠道 layout、SBOM 与更新 gate。
 - `agent-computer-use-windows-dispatch-design.md`
   - background / foreground contract、action rung、silent-drop 矩阵、坐标空间、dispatch 日志。
 - `agent-computer-use-windows-dev-release-design.md`
@@ -24,8 +28,12 @@
 Windows 端采用固定架构：
 
 ```text
-adh.exe CLI / MCP / Robot library
-        ↓ named pipe
+CLI adh python ─┐
+                ├→ Python Execution Service
+MCP run_python ─┘
+        ↓
+adh-python-worker.exe (trusted Python orchestration)
+        ↓ computer.* capability pipe
 adhd.exe
         ├─ Session Daemon
         ├─ Policy + Event Log Writer
@@ -36,13 +44,17 @@ adhd.exe
              ├─ HWND / Win32
              ├─ WGC / PrintWindow
              └─ SendInput / PostMessage
+
+adh.exe Python CLI / Robot library
+        ↓ shared Python SDK + named pipe
+adhd.exe
 ```
 
 Windows 没有 macOS TCC app bundle 权限模型。Windows 稳定身份由签名 exe、安装路径、当前用户 session、integrity level、named pipe ACL 和 UIAccess/UIPI 诊断共同保证。
 
-## 1. Windows 工具表
+## 1. Windows capability / SDK 方法表
 
-Windows 第一版暴露 28 个工具。工具名和语义固定，底层 action path 由 `adh-windows-driver.exe` 选择并写入日志。action path 的选择 contract 不在工具表中展开，见 `agent-computer-use-windows-dispatch-design.md`。
+Windows platform capabilities 以 `native/windows/crates/adh-protocol/capabilities.yaml` registry 为唯一事实源；本节表格和显示数量由 generator 自动产生，不把手写数量作为 contract。CI 对 registry、Rust router、Python SDK inventory 与生成文档执行 API inventory diff。CLI 通过 `adh python`、MCP 通过 `start_session` / `run_python` / `reset_python` / `close_session` 对等复用同一 Execution Service，agent 在 cell 中调用 `computer.*`。capability 名和语义固定，底层 action path 由 `adh-windows-driver.exe` 自动选择并写入日志；CLI 不提供 expert 单动作层。
 
 ### 1.1 基础状态工具
 
@@ -78,7 +90,7 @@ Windows 第一版暴露 28 个工具。工具名和语义固定，底层 action 
 | `windows.scroll` | 滚动元素或区域 | driver | UIA ScrollPattern / SendInput wheel |
 | `windows.drag` | 拖拽 | driver | SendInput |
 | `windows.set_value` | 设置输入框值 | driver | UIA ValuePattern |
-| `windows.invoke` | 调用按钮、菜单项等 pattern | driver | UIA InvokePattern |
+| `windows.perform_secondary` | 执行 observe 暴露的 secondary action | driver | UIA / MSAA / Win32 action resolution |
 | `windows.focus_window` | 激活窗口 | driver | SetForegroundWindow / AttachThreadInput |
 | `windows.launch_app` | 启动 Win32 app | daemon | CreateProcess / ShellExecuteEx |
 | `windows.launch_aumid` | 启动 UWP / packaged app | daemon | IApplicationActivationManager |
@@ -93,11 +105,13 @@ Windows 第一版暴露 28 个工具。工具名和语义固定，底层 action 
 | `windows.input.probe` | 验证输入链路 | driver | UIA probe + SendInput probe |
 | `windows.capture.probe` | 验证截图链路 | driver | WGC / PrintWindow probe |
 
+Python facade 使用去平台前缀的稳定语义名，例如 `computer.observe`、`computer.click`、`computer.perform_secondary`。`windows.*` 名称保留在 protocol capability、诊断、日志和 CLI expert 层，不能让 Python worker 绕过 daemon 直接调用 driver command。
+
 ## 2. Windows action path
 
 Windows action path 必须写入每一个 action log。path 不对外承诺和 macOS 一致，只承诺上层事件语义一致。
 
-Windows action path 只描述真实底层路径，不表达是否允许抢前台。是否允许 foreground、是否允许 `SendInput`、失败时是否返回 escalation，由 `delivery_mode` 和 policy 决定，见 `agent-computer-use-windows-dispatch-design.md`。
+Windows action path 只描述真实底层路径，不表达是否允许抢前台。默认 `delivery_mode=auto` 会先尝试 background，再在失败、疑似 no-op 或验证失败时尝试 foreground。最终真实 `action_path`、fallback 过程和 foreground 状态必须写入 event log；v1 public `ActionResult` 只返回成功，失败抛标准异常，不直接投影这些诊断字段。详细规则见 `agent-computer-use-windows-dispatch-design.md`。
 
 ### 2.1 action path 命名
 
@@ -116,12 +130,10 @@ windows.win32.post_message
 windows.win32.send_message
 windows.win32.wm_close
 windows.win32.synthetic_pointer
-windows.send_input.mouse
-windows.send_input.keyboard
-windows.send_input.wheel
-windows.send_input.drag
 windows.send_input.foreground_mouse
 windows.send_input.foreground_keyboard
+windows.send_input.foreground_wheel
+windows.send_input.foreground_drag
 windows.clipboard.paste
 windows.wgc.display
 windows.wgc.window
@@ -146,15 +158,19 @@ target has HWND child and accepts message
   → windows.win32.post_message
 
 target only has screen coordinates
-  → windows.send_input.mouse
+  → windows.send_input.foreground_mouse
 
 target belongs to elevated process and ADH is not elevated
   → windows.uipi.diagnostic
   → fail with next_action=run_target_at_same_integrity or restart_adh_as_admin
 
+target requires real foreground input and delivery_mode=auto
+  → windows.win32.set_foreground
+  → windows.send_input.foreground_mouse
+
 target requires real foreground input and delivery_mode=background
   → fail with code=background_unavailable
-  → return escalation.recommended=foreground
+  → return fallback_available=foreground
 ```
 
 输入文本：
@@ -168,10 +184,14 @@ target supports UIA TextPattern document range editing
 
 target lacks structured text path and delivery_mode=background
   → fail with code=background_unavailable
-  → return escalation.recommended=foreground
+  → return fallback_available=foreground
+
+target lacks structured text path and delivery_mode=auto
+  → verify foreground HWND
+  → windows.send_input.foreground_keyboard
 
 target is console or terminal window
-  → fail with code=background_unavailable unless delivery_mode=foreground
+  → foreground fallback unless policy denies terminal automation
 
 delivery_mode=foreground and foreground swap verified
   → windows.send_input.foreground_keyboard
@@ -184,7 +204,7 @@ target supports UIA ScrollPattern
   → windows.uia.scroll_pattern
 
 target lacks ScrollPattern but visible bounds exist
-  → windows.send_input.wheel
+  → windows.send_input.foreground_wheel
 ```
 
 窗口激活：
@@ -227,19 +247,32 @@ AUMID provided
 
 ## 3. Windows 诊断字段
 
-`windows.status`、`adh doctor --json` 使用同一套诊断模型。Windows 字段不要求 macOS 也存在。
+`windows.status`、`adh doctor --json` 使用 `docs/reference/doctor-report-api.md` 的 canonical `DoctorReport`。下面的 Windows 专属字段全部位于 `platform_details`；调用方不得假设安装根目录一定是 Program Files。
 
 ```json
 {
+  "adh_version": "0.1.0",
   "platform": "windows",
-  "install_identity": {
+  "mode": "release",
+  "ready": true,
+  "issues": [],
+  "next_action": null,
+  "install": {
+    "install_channel": "windows_msi",
+    "install_root": "C:\\Program Files\\ADH",
+    "runtime_id": "adh-python-cp312-win-x64-0.1.0"
+  },
+  "platform_details": {
+  "binary_identity": {
     "install_path": "C:\\Program Files\\ADH",
     "cli_path": "C:\\Program Files\\ADH\\adh.exe",
+    "python_worker_path": "C:\\Program Files\\ADH\\adh-python-worker.exe",
     "daemon_path": "C:\\Program Files\\ADH\\adhd.exe",
     "driver_path": "C:\\Program Files\\ADH\\adh-windows-driver.exe",
     "stable_install_location": true,
     "authenticode": {
       "cli_signed": true,
+      "python_worker_signed": true,
       "daemon_signed": true,
       "driver_signed": true,
       "publisher": "ADH",
@@ -256,8 +289,7 @@ AUMID provided
   "ipc": {
     "pipe_name": "\\\\.\\pipe\\adh-session-S-1-5-21-...",
     "reachable": true,
-    "acl_user_only": true,
-    "protocol_version": "1"
+    "acl_user_only": true
   },
   "security": {
     "process_integrity": "medium",
@@ -271,7 +303,31 @@ AUMID provided
     "driver_pid": 5678,
     "arch": "x64",
     "windows_version": "11 24H2",
-    "dotnet_runtime": "NativeAOT"
+    "implementation": "rust",
+    "rust_target": "x86_64-pc-windows-msvc",
+    "msvc_runtime": "dynamic"
+  },
+  "python_runtime": {
+    "mode": "embedded",
+    "provider": "python-build-standalone",
+    "version": "3.12.x",
+    "abi": "cp312",
+    "target": "x86_64-pc-windows-msvc",
+    "manifest_valid": true,
+    "upstream_checksum_verified": true,
+    "base_packages_lock_valid": true,
+    "channel_hermetic": true
+  },
+  "python_execution": {
+    "cli_adapter_ready": true,
+    "mcp_adapter_ready": true,
+    "adapter_parity_last_probe": "passed",
+    "execution_trust_model": "host_enforced",
+    "full_python": true,
+    "worker_is_security_sandbox": false,
+    "job_object_lifecycle": true,
+    "environment_switching": false,
+    "worker_ready": true
   },
   "capture": {
     "wgc_available": true,
@@ -289,17 +345,20 @@ AUMID provided
     "send_input_available": true,
     "post_message_available": true,
     "last_probe": "passed"
-  },
-  "next_action": null,
-  "ready": true
+  }
+  }
 }
 ```
 
-必填 Windows 诊断字段：
+canonical 顶层必填字段由 `DoctorReport` 定义。除下面前三个 `install.*` 外，其余列出的 Windows 路径都相对于 `platform_details`：
 
-- `install_identity.install_path`
-- `install_identity.driver_path`
-- `install_identity.authenticode.driver_signed`
+- `install.install_channel`
+- `install.install_root`
+- `install.runtime_id`
+- `platform_details.binary_identity.driver_path`
+- `platform_details.binary_identity.python_worker_path`
+- `platform_details.binary_identity.authenticode.driver_signed`
+- `platform_details.binary_identity.authenticode.python_worker_signed`
 - `session.user_sid`
 - `session.session_id`
 - `session.interactive`
@@ -310,22 +369,36 @@ AUMID provided
 - `capture.last_probe`
 - `accessibility.last_probe`
 - `input.last_probe`
-- `ready`
-- `next_action`
+- `python_runtime.mode`
+- `python_runtime.provider`
+- `python_runtime.abi`
+- `python_runtime.manifest_valid`
+- `python_runtime.upstream_checksum_verified`
+- `python_runtime.channel_hermetic`
+- `python_execution.execution_trust_model`
+- `python_execution.full_python`
+- `python_execution.worker_is_security_sandbox`
+- `python_execution.environment_switching`
+- `python_execution.job_object_lifecycle`
+- `python_execution.worker_ready`
+- `python_execution.cli_adapter_ready`
+- `python_execution.mcp_adapter_ready`
+- `python_execution.adapter_parity_last_probe`
 
-`next_action` 固定枚举：
+`next_action` 为 `null` 或以下固定枚举之一：
 
 ```text
 install_stable_binaries
 start_daemon
 restart_driver
+restart_python_worker
+repair_python_runtime
 run_in_interactive_session
 run_target_at_same_integrity
 restart_adh_as_admin
 repair_pipe_acl
 repair_authenticode
 enable_wgc_runtime
-none
 ```
 
 ## 4. Windows 权限模型
@@ -334,7 +407,7 @@ Windows 不使用 macOS TCC 授权。Windows 权限模型由以下边界组成�
 
 ```text
 signed binaries
-  + stable install path
+  + self-relative stable product root per install channel
   + per-user daemon
   + named pipe ACL
   + process integrity level
@@ -345,12 +418,15 @@ signed binaries
 ### 4.1 release identity
 
 ```text
-Install path:
-  C:\Program Files\ADH
+Product root:
+  <install_root> resolved self-relative from the real adh.exe/runtime launcher
 Executables:
   adh.exe
+  adh-python-worker.exe
   adhd.exe
   adh-windows-driver.exe
+Embedded Python:
+  python-runtime\
 Pipe:
   \\.\pipe\adh-session-{user-sid}
 Logs:
@@ -359,6 +435,8 @@ Data:
   %LOCALAPPDATA%\ADH
 ```
 
+portable ZIP、npm 和未来 MSI 使用相同 sibling layout。ZIP 的 `install_root` 是解压目录，npm 是 package platform runtime root，MSI 才默认是 `C:\Program Files\ADH`。`DoctorReport.install` 必须报告真实 `install_channel`、`install_root` 和 `runtime_id`；cwd、PATH 或 npm shim 位置不得改变 runtime identity。
+
 ### 4.2 dev identity
 
 ```text
@@ -366,14 +444,17 @@ Install path:
   %LOCALAPPDATA%\ADH Dev
 Executables:
   adh.exe
+  adh-python-worker.exe
   adhd.exe
   adh-windows-driver.exe
+Embedded Python:
+  python-runtime\
 Pipe:
   \\.\pipe\adh-dev-session-{user-sid}
 Logs:
-  %LOCALAPPDATA%\ADH Dev\logs
+  <ADH_DATA_ROOT>\logs
 Data:
-  %LOCALAPPDATA%\ADH Dev
+  <ADH_DATA_ROOT>
 ```
 
 ### 4.3 权限边界
@@ -386,6 +467,7 @@ Data:
 | UIAccess | M0-M4 不启用 | M0-M4 不启用 | manifest/signature probe |
 | Interactive desktop | 必须在 `WinSta0\Default` | 必须在 `WinSta0\Default` | desktop probe |
 | RDP session | 支持当前交互 RDP session | 支持当前交互 RDP session | session probe |
+| Agent Python worker | current-user trusted Python；host/OS 决定文件、网络、进程能力；Job Object 仅做生命周期管理 | 同 release，允许额外诊断日志 | trusted runtime + timeout/crash cleanup probe |
 
 ### 4.4 权限命令
 
@@ -469,7 +551,7 @@ observe
   → UIA tree
   → HWND metadata
   → WGC screenshot
-  → DPI coordinate transform
+  → expose screenshot actual pixels; retain DPI transforms as internal metadata
   → merged observation
 ```
 
@@ -503,18 +585,25 @@ observe
 
 ## 7. Windows 日志要求
 
-每个 action log 必须记录上层语义、真实 action path、delivery mode、foreground 变化和安全边界。完整 dispatch 日志字段见 `agent-computer-use-windows-dispatch-design.md`。
+每个 action log 必须记录上层语义、真实 action path、delivery mode、foreground 变化和安全边界。来自 Python cell 的动作还必须记录 `actor=agent_python`、`cell_id`、source span 和 control context。完整 dispatch 日志字段见 `agent-computer-use-windows-dispatch-design.md`。
 
 最小 action log 示例：
 
 ```json
 {
   "platform": "windows",
+  "actor": "agent_python",
+  "entry_adapter": "cli",
+  "execution_mode": "python_cell",
+  "cell_id": "cell_0042",
+  "source_span": {"start_line": 2, "end_line": 2},
+  "control_context": [
+    {"kind": "for", "loop_id": "loop_1", "iteration": 3, "bound": 8}
+  ],
   "tool": "click",
   "semantic_action": "click",
-  "delivery_mode": "background",
-  "path_hint": null,
-  "action_path": "windows.uia.invoke",
+  "delivery_mode": "auto",
+  "action_path": "windows.send_input.foreground_mouse",
   "target": {
     "snapshot_id": "snap_001",
     "element_index": 12,
@@ -536,14 +625,22 @@ observe
   },
   "foreground": {
     "before_hwnd": "0x00011111",
-    "after_hwnd": "0x00011111",
-    "changed": false
+    "after_hwnd": "0x00012345",
+    "changed": true,
+    "verified": true
   },
   "dispatch": {
     "pid": 1234,
-    "attempted_paths": ["windows.uia.invoke"],
-    "rejected_paths": [],
-    "fallback_used": false
+    "attempted_paths": ["windows.uia.invoke", "windows.send_input.foreground_mouse"],
+    "rejected_paths": [
+      {
+        "path": "windows.uia.invoke",
+        "reason": "verification_failed"
+      }
+    ],
+    "fallback_used": true,
+    "fallback_from": "background",
+    "fallback_to": "foreground"
   },
   "result": {
     "status": "ok",
@@ -552,6 +649,8 @@ observe
   }
 }
 ```
+
+public `ScreenInfo.width/height`、元素 bounds 和 point actions 都使用 `image.width/height` 对应的实际截图像素，以窗口截图左上角为 `(0, 0)`。`window_rect_physical`、`logical_to_physical` 等字段仅供平台 metadata、内部 dispatch 转换与 event log 使用。
 
 ## 8. Windows 不进入 M0-M4 的内容
 
