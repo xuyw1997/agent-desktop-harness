@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["adh_version", "platform", "architecture", "minimum_version", "minimum_windows_build", "rust_target", "crt_linkage", "native_dependencies", "arm64"],
+  "properties": {
+    "adh_version": {"type": "string"},
+    "platform": {"const": "windows"},
+    "architecture": {"const": "x86_64"},
+    "minimum_version": {"const": "Windows 11 24H2"},
+    "minimum_windows_build": {"minimum": 26100, "type": "integer"},
+    "rust_target": {"const": "x86_64-pc-windows-msvc"},
+    "crt_linkage": {"const": "static"},
+    "native_dependencies": {"const": "app-local"},
+    "arm64": {
+      "type": "object",
+      "required": ["readiness", "reason"],
+      "properties": {
+        "readiness": {"const": "unavailable"},
+        "reason": {"const": "not_in_windows_alpha"}
+      }
+    }
+  }
+}

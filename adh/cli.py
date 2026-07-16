@@ -271,6 +271,14 @@ def handle_dev_smoke(args: argparse.Namespace, parser: argparse.ArgumentParser) 
                     as_json=True,
                 )
                 return 0
+            if all(case.executor == "runner_probe" for case in runnable):
+                from .smoke_runner import RunnerProbeExecutor
+
+                executor = RunnerProbeExecutor(registry)
+                results = [executor.run(case).model_dump() for case in runnable]
+                ok = all(bool(result["ok"]) for result in results)
+                emit({"ok": ok, "status": "passed" if ok else "failed", "cases": results}, as_json=True)
+                return 0 if ok else 1
             emit(
                 {
                     "ok": False,

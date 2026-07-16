@@ -1,0 +1,17 @@
+{
+  "lock_version": 1,
+  "python": "3.12",
+  "provisional": true,
+  "packages": [
+    {"name": "jinja2", "version": "3.1.6", "sha256": []},
+    {"name": "jsonschema", "version": "4.24.0", "sha256": []},
+    {"name": "pydantic", "version": "2.11.7", "sha256": []},
+    {"name": "rich", "version": "14.0.0", "sha256": []},
+    {"name": "robotframework", "version": "7.3.2", "sha256": []},
+    {"name": "typer", "version": "0.16.0", "sha256": []}
+  ],
+  "readiness": {
+    "state": "unavailable",
+    "reason": "base_package_hashes_not_locked"
+  }
+}

@@ -1,0 +1,271 @@
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Any, TypeAlias
+
+import sys
+
+from adh.ipc.windows_client import NamedPipeTransport, WindowsPipeClient
+from adh.ipc.windows_locator import resolve_dev_endpoint
+
+from ._generated_capabilities import READY_METHODS, UNAVAILABLE_METHODS
+from .errors import ADHActionError, ADHError, ErrorInfo
+from .models import (
+    ActionResult,
+    AppRef,
+    ElementRef,
+    JSONValue,
+    LaunchResult,
+    Observation,
+    Point,
+    VerificationResult,
+    WindowId,
+    WindowRef,
+)
+from .protocol import app_ref, observation, window_ref
+
+PointLike: TypeAlias = Point | tuple[float, float]
+
+
+def _object(value: JSONValue, context: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ADHError(ErrorInfo(
+            code="protocol_error", message=f"{context} response was not an object.",
+            recovery="restart_daemon", retryable=True, details={},
+        ))
+    return value
+
+
+class Computer:
+    """Transport-neutral synchronous Computer SDK client."""
+
+    def __init__(self, client: WindowsPipeClient, session_id: str | None = None):
+        self._client = client
+        self.session_id = session_id
+
+    @classmethod
+    def connect(cls, *, session_id: str | None = None) -> "Computer":
+        if sys.platform != "win32":
+            raise ADHError(ErrorInfo(
+                code="platform_not_supported",
+                message="The Stage 2 named-pipe client is only available on Windows.",
+                recovery=None,
+                retryable=False,
+                details={},
+            ))
+        try:
+            endpoint = resolve_dev_endpoint()
+            client = WindowsPipeClient(NamedPipeTransport(endpoint.pipe_name), endpoint.identity)
+            if session_id is None:
+                result = _object(client.request("session.create"), "session.create")
+                session_id = str(result["session_id"])
+            else:
+                client.request("session.attach", {"session_id": session_id})
+            return cls(client, session_id)
+        except ADHError:
+            raise
+        except (OSError, KeyError, ValueError) as exc:
+            raise ADHError(ErrorInfo(
+                code="daemon_unavailable",
+                message=str(exc),
+                recovery="install_or_start_daemon",
+                retryable=True,
+                details={},
+            )) from exc
+
+    @classmethod
+    def _from_client(cls, client: WindowsPipeClient) -> "Computer":
+        """Construct a client for contract tests without a Stage 2 daemon."""
+        return cls(client)
+
+    def _unavailable(self, method: str, *, action: bool = False) -> None:
+        reason = UNAVAILABLE_METHODS.get(method, "not_ready")
+        info = ErrorInfo(
+            code="unsupported_action" if action else "platform_not_supported",
+            message=f"{method} is unavailable on Windows: {reason}.",
+            recovery=None,
+            retryable=False,
+            details={"method": method, "reason": reason},
+        )
+        if action:
+            raise ADHActionError(info)
+        raise ADHError(info)
+
+    def _call(self, method: str, params: dict[str, JSONValue] | None = None) -> JSONValue:
+        return self._client.request(f"computer.{method}", params)
+
+    def list_apps(self) -> list[AppRef]:
+        self._unavailable("list_apps")
+
+    def list_windows(self, app: AppRef | str | None = None) -> list[WindowRef]:
+        result = self._call("list_windows", {"app": app.id if isinstance(app, AppRef) else app})
+        if not isinstance(result, list):
+            raise ADHError(ErrorInfo("protocol_error", "list_windows result must be an array.", "restart_daemon", True, {}))
+        return [window_ref(_object(item, "window")) for item in result]
+
+    def get_window(
+        self,
+        window: WindowRef | WindowId | None = None,
+        *,
+        app: AppRef | str | None = None,
+        title_contains: str | None = None,
+        pid: int | None = None,
+    ) -> WindowRef:
+        if window is None and app is None and title_contains is None and pid is None:
+            raise ValueError("at least one window query condition is required")
+        window_value: JSONValue
+        if isinstance(window, WindowRef):
+            window_value = window.model_dump()
+        else:
+            window_value = window
+        result = self._call("get_window", {
+            "window": window_value,
+            "app": app.id if isinstance(app, AppRef) else app,
+            "title_contains": title_contains,
+            "pid": pid,
+        })
+        return window_ref(_object(result, "get_window"))
+
+    def launch_app(
+        self,
+        app: AppRef | str | None = None,
+        *,
+        bundle_id: str | None = None,
+        aumid: str | None = None,
+        args: Sequence[str] | None = None,
+        wait_for_window: float = 10.0,
+    ) -> LaunchResult:
+        identities = sum(value is not None for value in (app, bundle_id, aumid))
+        if identities != 1:
+            raise ValueError("exactly one of app, bundle_id, or aumid is required")
+        if bundle_id is not None:
+            raise ADHError(ErrorInfo("platform_not_supported", "bundle_id is macOS-only.", None, False, {}))
+        if wait_for_window < 0:
+            raise ValueError("wait_for_window cannot be negative")
+        result = _object(self._call("launch_app", {
+            "app": app.id if isinstance(app, AppRef) else app,
+            "aumid": aumid,
+            "args": list(args) if args is not None else None,
+            "wait_for_window": wait_for_window,
+        }), "launch_app")
+        return LaunchResult(
+            app=app_ref(_object(result["app"], "launch_app.app")),
+            started=bool(result["started"]),
+            windows=tuple(window_ref(_object(item, "launch_app.window")) for item in result.get("windows", [])),
+        )
+
+    def focus_window(self, window: WindowRef) -> ActionResult:
+        del window
+        self._unavailable("focus_window", action=True)
+
+    def observe(
+        self,
+        window: WindowRef,
+        *,
+        include_screenshot: bool = True,
+        include_tree: bool = True,
+        include_actions: bool = False,
+    ) -> Observation:
+        if include_actions:
+            raise ADHError(ErrorInfo(
+                "platform_not_supported", "observe(include_actions=True) is not ready on Windows.",
+                None, False, {"option": "observe.include_actions"},
+            ))
+        result = self._call("observe", {
+            "window": window.model_dump(), "include_screenshot": include_screenshot,
+            "include_tree": include_tree, "include_actions": include_actions,
+        })
+        return observation(_object(result, "observe"))
+
+    @staticmethod
+    def _point(value: PointLike | None) -> dict[str, JSONValue] | None:
+        if value is None:
+            return None
+        if isinstance(value, Point):
+            return value.model_dump()
+        if len(value) != 2:
+            raise ValueError("point tuple must contain exactly two values")
+        return {"x": float(value[0]), "y": float(value[1])}
+
+    @staticmethod
+    def _element(value: ElementRef | None) -> dict[str, JSONValue] | None:
+        if value is None:
+            return None
+        if not isinstance(value, ElementRef):
+            raise TypeError("element must be an ElementRef")
+        return value.model_dump()
+
+    @staticmethod
+    def _action_options(delivery: str, verify: str | None = None) -> None:
+        if delivery not in ("auto", "foreground"):
+            code = "background_unavailable" if delivery == "background" else "invalid_argument"
+            raise ADHActionError(ErrorInfo(code, f"delivery={delivery!r} is unavailable.", None, False, {"delivery": delivery}))
+        if verify not in (None, "auto", "none"):
+            raise ADHActionError(ErrorInfo(
+                "platform_not_supported", f"verify={verify!r} is unavailable.", None, False, {"verify": verify},
+            ))
+
+    def _action(self, method: str, params: dict[str, JSONValue]) -> ActionResult:
+        result = _object(self._call(method, params), method)
+        if result.get("ok") is not True:
+            raise ADHError(ErrorInfo("protocol_error", "Successful action response must contain ok=true.", "restart_daemon", True, {}))
+        return ActionResult(ok=True)
+
+    def click(self, window: WindowRef, *, element: ElementRef | None = None, at: PointLike | None = None,
+              delivery: str = "auto", verify: str = "auto") -> ActionResult:
+        if (element is None) == (at is None):
+            raise ValueError("exactly one of element or at is required")
+        self._action_options(delivery, verify)
+        return self._action("click", {"window": window.model_dump(), "element": self._element(element),
+                                      "at": self._point(at), "delivery": delivery, "verify": verify})
+
+    def double_click(self, window: WindowRef, **kwargs: Any) -> ActionResult:
+        del window, kwargs
+        self._unavailable("double_click", action=True)
+
+    def perform_secondary(self, window: WindowRef, **kwargs: Any) -> ActionResult:
+        del window, kwargs
+        self._unavailable("perform_secondary", action=True)
+
+    def type_text(self, window: WindowRef, text: str, *, element: ElementRef | None = None,
+                  delivery: str = "auto", verify: str = "auto") -> ActionResult:
+        self._action_options(delivery, verify)
+        return self._action("type_text", {"window": window.model_dump(), "text": text,
+                                          "element": self._element(element), "delivery": delivery, "verify": verify})
+
+    def set_value(self, window: WindowRef, value: str, **kwargs: Any) -> ActionResult:
+        del window, value, kwargs
+        self._unavailable("set_value", action=True)
+
+    def press_key(self, window: WindowRef, key: str | None = None, *, keys: Sequence[str] | None = None,
+                  delivery: str = "auto", verify: str = "auto") -> ActionResult:
+        if (key is None) == (keys is None):
+            raise ValueError("exactly one of key or keys is required")
+        self._action_options(delivery, verify)
+        return self._action("press_key", {"window": window.model_dump(), "key": key,
+                                          "keys": list(keys) if keys is not None else None,
+                                          "delivery": delivery, "verify": verify})
+
+    def scroll(self, window: WindowRef, *, dy: float = 0, dx: float = 0, element: ElementRef | None = None,
+               at: PointLike | None = None, delivery: str = "auto") -> ActionResult:
+        if dy == 0 and dx == 0:
+            raise ValueError("scroll requires non-zero dx or dy")
+        if element is not None and at is not None:
+            raise ValueError("element and at are mutually exclusive")
+        self._action_options(delivery)
+        return self._action("scroll", {"window": window.model_dump(), "dy": dy, "dx": dx,
+                                       "element": self._element(element), "at": self._point(at), "delivery": delivery})
+
+    def drag(self, window: WindowRef, **kwargs: Any) -> ActionResult:
+        del window, kwargs
+        self._unavailable("drag", action=True)
+
+    def verify(self, window: WindowRef, condition: Mapping[str, JSONValue]) -> VerificationResult:
+        del window, condition
+        self._unavailable("verify")
+
+
+assert READY_METHODS == frozenset({
+    "connect", "list_windows", "get_window", "launch_app", "observe",
+    "click", "type_text", "press_key", "scroll",
+}), "generated Windows readiness inventory drifted from the public Computer surface"

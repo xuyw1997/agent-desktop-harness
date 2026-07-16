@@ -1,0 +1,107 @@
+{
+  "adh_version": "0.1.0",
+  "platform": "windows",
+  "mode": "dev",
+  "ready": false,
+  "issues": [
+    {
+      "code": "embedded_runtime_not_staged",
+      "severity": "error",
+      "message": "The embedded Python runtime has not been staged.",
+      "recovery": "repair_python_runtime"
+    }
+  ],
+  "next_action": "repair_python_runtime",
+  "install": {
+    "install_channel": "dev",
+    "install_root": "C:\\Users\\developer\\AppData\\Local\\ADH Dev",
+    "runtime_id": "adh-runtime-sha256-32e4a326b12c32a262e7f153c631d370797569395dfa7ef323e305d04d943505"
+  },
+  "platform_details": {
+    "binary_identity": {
+      "install_path": "C:\\Users\\developer\\AppData\\Local\\ADH Dev",
+      "cli_path": "C:\\Users\\developer\\AppData\\Local\\ADH Dev\\adh.exe",
+      "daemon_path": "C:\\Users\\developer\\AppData\\Local\\ADH Dev\\adhd.exe",
+      "driver_path": "C:\\Users\\developer\\AppData\\Local\\ADH Dev\\adh-windows-driver.exe",
+      "stable_install_location": true,
+      "authenticode": {
+        "cli_signed": false,
+        "daemon_signed": false,
+        "driver_signed": false,
+        "dev_unsigned_allowed": true
+      }
+    },
+    "session": {
+      "user_sid": "S-1-5-21-100",
+      "session_id": 1,
+      "interactive": true,
+      "desktop": "WinSta0\\Default",
+      "rdp": false
+    },
+    "ipc": {
+      "pipe_name": "\\\\.\\pipe\\adh-dev-session-S-1-5-21-100-1",
+      "reachable": true,
+      "acl_user_only": true
+    },
+    "runtime": {
+      "daemon_pid": 1234,
+      "driver_pid": 5678,
+      "arch": "x64",
+      "implementation": "rust",
+      "rust_target": "x86_64-pc-windows-msvc",
+      "msvc_runtime": "static"
+    },
+    "python_runtime": {
+      "mode": "unavailable",
+      "provider": "python-build-standalone",
+      "abi": "cp312",
+      "target": "x86_64-pc-windows-msvc",
+      "manifest_valid": true,
+      "channel_hermetic": true,
+      "readiness": "embedded_runtime_not_staged"
+    },
+    "python_execution": {
+      "cli_adapter_ready": false,
+      "mcp_adapter_ready": false,
+      "worker_ready": false,
+      "full_python": false,
+      "environment_switching": false
+    },
+    "public_api": {
+      "ready_methods": [
+        "connect",
+        "list_windows",
+        "get_window",
+        "launch_app",
+        "observe",
+        "click",
+        "type_text",
+        "press_key",
+        "scroll"
+      ],
+      "unavailable_methods": {
+        "list_apps": "not_in_windows_first_usable",
+        "focus_window": "not_in_windows_first_usable",
+        "double_click": "not_in_windows_first_usable",
+        "perform_secondary": "not_in_windows_first_usable",
+        "set_value": "not_in_windows_first_usable",
+        "drag": "not_in_windows_first_usable",
+        "verify": "not_in_windows_first_usable"
+      },
+      "ready_options": {
+        "action.delivery": ["auto", "foreground"],
+        "action.verify": ["auto", "none"],
+        "click.target": ["element", "point"],
+        "type_text.target": ["element", "window"],
+        "press_key.input": ["key", "keys"],
+        "scroll.target": ["element", "point", "window_center"]
+      },
+      "unavailable_options": {
+        "observe.include_actions": "not_in_windows_first_usable",
+        "action.delivery.background": "not_in_windows_first_usable",
+        "action.verify.tree": "not_in_windows_first_usable",
+        "action.verify.screenshot": "not_in_windows_first_usable"
+      }
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "id": "cmd_000001",
+  "adh_version": "0.1.0",
+  "runtime_id": "adh-runtime-sha256-32e4a326b12c32a262e7f153c631d370797569395dfa7ef323e305d04d943505",
+  "method": "computer.observe",
+  "params": {
+    "window": {"app": "notepad.exe", "id": 5678, "title": "Untitled - Notepad", "pid": 1234},
+    "include_screenshot": true,
+    "include_tree": true,
+    "include_actions": false
+  }
+}

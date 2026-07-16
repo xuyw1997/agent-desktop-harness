@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["lock_version", "python", "provisional", "packages", "readiness"],
+  "properties": {
+    "lock_version": {"const": 1},
+    "python": {"const": "3.12"},
+    "provisional": {"type": "boolean"},
+    "packages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "version", "sha256"],
+        "properties": {
+          "name": {"type": "string", "pattern": "^[a-z0-9-]+$"},
+          "version": {"type": "string", "minLength": 1},
+          "sha256": {"type": "array", "items": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "uniqueItems": true}
+        }
+      }
+    },
+    "readiness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "reason"],
+      "properties": {
+        "state": {"enum": ["unavailable", "ready"]},
+        "reason": {"type": ["string", "null"]}
+      }
+    }
+  }
+}

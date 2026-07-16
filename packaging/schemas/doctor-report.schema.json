@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "adh_version",
+    "platform",
+    "mode",
+    "ready",
+    "issues",
+    "next_action",
+    "install",
+    "platform_details"
+  ],
+  "properties": {
+    "adh_version": {"type": "string", "minLength": 1},
+    "platform": {"enum": ["windows", "macos"]},
+    "mode": {"enum": ["dev", "release"]},
+    "ready": {"type": "boolean"},
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "severity", "message", "recovery"],
+        "properties": {
+          "code": {"type": "string", "minLength": 1},
+          "severity": {"enum": ["info", "warning", "error"]},
+          "message": {"type": "string", "minLength": 1},
+          "recovery": {"type": ["string", "null"]}
+        },
+        "additionalProperties": false
+      }
+    },
+    "next_action": {"type": ["string", "null"]},
+    "install": {
+      "type": "object",
+      "required": ["install_channel", "install_root", "runtime_id"],
+      "properties": {
+        "install_channel": {
+          "enum": [
+            "windows_zip",
+            "windows_npm",
+            "windows_msi",
+            "macos_app",
+            "homebrew_cask",
+            "macos_npm",
+            "dev"
+          ]
+        },
+        "install_root": {"type": "string", "minLength": 1},
+        "runtime_id": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    },
+    "platform_details": {"type": "object"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"ready": {"const": true}}},
+      "then": {
+        "properties": {
+          "issues": {
+            "not": {
+              "contains": {
+                "type": "object",
+                "properties": {"severity": {"const": "error"}},
+                "required": ["severity"]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {"properties": {"ready": {"const": false}}},
+      "then": {
+        "properties": {
+          "issues": {
+            "contains": {
+              "type": "object",
+              "properties": {"severity": {"const": "error"}},
+              "required": ["severity"]
+            }
+          }
+        }
+      }
+    }
+  ],
+  "additionalProperties": false
+}

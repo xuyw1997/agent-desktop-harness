@@ -1,0 +1,39 @@
+[workspace]
+members = [
+  "crates/adh-cli",
+  "crates/adh-daemon",
+  "crates/adh-protocol",
+  "crates/adh-windows-driver",
+  "crates/adh-windows-bindings",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.150"
+adh-protocol = { path = "crates/adh-protocol" }
+adh-windows-bindings = { path = "crates/adh-windows-bindings" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.metadata.adh.windows]
+target = "x86_64-pc-windows-msvc"
+minimum_version = "Windows 11 24H2"
+minimum_build = 26100
+crt_linkage = "static"
+native_dependencies = "app-local"
+arm64 = "unavailable"
+
+[profile.release]
+debug = 1
+strip = "none"

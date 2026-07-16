@@ -1,0 +1,40 @@
+{
+  "session_id": "s_001",
+  "snapshot_id": "snap_000123",
+  "platform": "windows",
+  "window": {"app": "notepad.exe", "id": 5678, "title": "Untitled - Notepad", "pid": 1234},
+  "screen": {
+    "coordinate_space": "window_screenshot",
+    "width": 900,
+    "height": 700,
+    "scale": 1.5,
+    "window_origin": {"x": 100.0, "y": 80.0}
+  },
+  "tree": "Window: Untitled - Notepad\n[1] text Text editor",
+  "elements": [
+    {
+      "element_index": 1,
+      "role": "text",
+      "name": "Text editor",
+      "value": "",
+      "bounds": {"x": 20.0, "y": 40.0, "width": 800.0, "height": 600.0},
+      "states": ["enabled", "visible"],
+      "actions": []
+    }
+  ],
+  "element_count": 1,
+  "raw_node_count": 842,
+  "text_truncated": true,
+  "artifacts": [
+    {
+      "id": "img_000123",
+      "kind": "image",
+      "media_type": "image/png",
+      "path": "sessions/s_001/snapshots/snap_000123/screenshot.png",
+      "size_bytes": 123456,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "redacted": false,
+      "truncated": false
+    }
+  ]
+}

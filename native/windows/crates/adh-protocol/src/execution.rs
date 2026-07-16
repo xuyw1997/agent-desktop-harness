@@ -1,0 +1,119 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{ArtifactRef, ErrorInfo};
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EntryAdapter {
+    #[default]
+    Cli,
+    Mcp,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultMode {
+    #[default]
+    LastExpression,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CellStatus {
+    Ok,
+    Error,
+    Timeout,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloseSessionStatus {
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ResetStatus {
+    Reset,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct StartSessionRequest {
+    #[serde(default)]
+    pub entry_adapter: EntryAdapter,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CloseSessionResult {
+    pub session_id: String,
+    pub status: CloseSessionStatus,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ResetResult {
+    pub session_id: String,
+    pub status: ResetStatus,
+    pub worker_generation: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CellRequest {
+    pub code: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default = "default_timeout_ms")]
+    pub timeout_ms: u64,
+    #[serde(default)]
+    pub result_mode: ResultMode,
+    #[serde(default)]
+    pub entry_adapter: EntryAdapter,
+}
+
+const fn default_timeout_ms() -> u64 {
+    30_000
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EmitType {
+    Text,
+    Json,
+    Image,
+    Artifact,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct EmitItem {
+    #[serde(rename = "type")]
+    pub item_type: EmitType,
+    pub value: Value,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct CellResult {
+    pub adh_version: String,
+    pub runtime_id: String,
+    pub entry_adapter: EntryAdapter,
+    pub session_id: String,
+    pub worker_generation: u64,
+    pub cell_id: String,
+    pub status: CellStatus,
+    pub completed_action_count: u64,
+    pub has_side_effects: bool,
+    pub partial_effects: bool,
+    pub last_value: Value,
+    #[serde(default)]
+    pub emitted: Vec<EmitItem>,
+    pub stdout: String,
+    pub stderr: String,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+    #[serde(default)]
+    pub child_event_ids: Vec<String>,
+    #[serde(default)]
+    pub artifacts: Vec<ArtifactRef>,
+    pub duration_ms: u64,
+    pub error: Option<ErrorInfo>,
+}

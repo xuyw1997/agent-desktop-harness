@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["lock_version", "provider", "provider_release", "python_version", "python_abi", "target", "architecture", "platform", "artifact", "upstream_sha256", "provisional", "readiness"],
+  "properties": {
+    "lock_version": {"const": 1},
+    "provider": {"const": "python-build-standalone"},
+    "provider_release": {"type": "string", "minLength": 1},
+    "python_version": {"type": "string", "pattern": "^3\\.12(?:\\.|$)"},
+    "python_abi": {"const": "cp312"},
+    "target": {"const": "x86_64-pc-windows-msvc"},
+    "architecture": {"const": "x86_64"},
+    "platform": {"const": "windows"},
+    "artifact": {"type": "string", "minLength": 1},
+    "upstream_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "provisional": {"type": "boolean"},
+    "readiness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "reason"],
+      "properties": {
+        "state": {"enum": ["unavailable", "ready"]},
+        "reason": {"type": ["string", "null"]}
+      }
+    }
+  }
+}

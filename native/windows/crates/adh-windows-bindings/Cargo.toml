@@ -1,0 +1,13 @@
+[package]
+name = "adh-windows-bindings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints.rust]
+# This is the single crate where raw Win32 ABI calls are intentionally centralized.
+unsafe_code = "allow"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

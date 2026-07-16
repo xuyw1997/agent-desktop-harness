@@ -1,0 +1,7 @@
+{
+  "code": "computer.list_windows()",
+  "session_id": "s_001",
+  "timeout_ms": 30000,
+  "result_mode": "last_expression",
+  "entry_adapter": "cli"
+}

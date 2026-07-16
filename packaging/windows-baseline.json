@@ -1,0 +1,14 @@
+{
+  "adh_version": "0.1.0",
+  "platform": "windows",
+  "architecture": "x86_64",
+  "rust_target": "x86_64-pc-windows-msvc",
+  "minimum_version": "Windows 11 24H2",
+  "minimum_windows_build": 26100,
+  "crt_linkage": "static",
+  "native_dependencies": "app-local",
+  "arm64": {
+    "readiness": "unavailable",
+    "reason": "not_in_windows_alpha"
+  }
+}

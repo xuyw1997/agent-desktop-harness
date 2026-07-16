@@ -1,0 +1,17 @@
+{
+  "lock_version": 1,
+  "provider": "python-build-standalone",
+  "provider_release": "stage5-pending",
+  "python_version": "3.12",
+  "python_abi": "cp312",
+  "target": "x86_64-pc-windows-msvc",
+  "architecture": "x86_64",
+  "platform": "windows",
+  "artifact": "stage5-pending",
+  "upstream_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "provisional": true,
+  "readiness": {
+    "state": "unavailable",
+    "reason": "embedded_runtime_not_staged"
+  }
+}

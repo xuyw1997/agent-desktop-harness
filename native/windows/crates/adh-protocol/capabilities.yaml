@@ -1,0 +1,38 @@
+{
+  "adh_version": "0.1.0",
+  "platform": "windows",
+  "methods": [
+    {"name": "connect", "readiness": "ready", "capability": "session.connect"},
+    {"name": "list_apps", "readiness": "unavailable", "reason": "not_in_windows_first_usable"},
+    {"name": "list_windows", "readiness": "ready", "capability": "windows.windows.list"},
+    {"name": "get_window", "readiness": "ready", "capability": "windows.windows.get"},
+    {"name": "launch_app", "readiness": "ready", "capability": "windows.launch_app"},
+    {"name": "focus_window", "readiness": "unavailable", "reason": "not_in_windows_first_usable"},
+    {"name": "observe", "readiness": "ready", "capability": "windows.observe"},
+    {"name": "click", "readiness": "ready", "capability": "windows.click"},
+    {"name": "double_click", "readiness": "unavailable", "reason": "not_in_windows_first_usable"},
+    {"name": "perform_secondary", "readiness": "unavailable", "reason": "not_in_windows_first_usable"},
+    {"name": "type_text", "readiness": "ready", "capability": "windows.type_text"},
+    {"name": "set_value", "readiness": "unavailable", "reason": "not_in_windows_first_usable"},
+    {"name": "press_key", "readiness": "ready", "capability": "windows.key_press"},
+    {"name": "scroll", "readiness": "ready", "capability": "windows.scroll"},
+    {"name": "drag", "readiness": "unavailable", "reason": "not_in_windows_first_usable"},
+    {"name": "verify", "readiness": "unavailable", "reason": "not_in_windows_first_usable"}
+  ],
+  "options": {
+    "ready": {
+      "action.delivery": ["auto", "foreground"],
+      "action.verify": ["auto", "none"],
+      "click.target": ["element", "point"],
+      "type_text.target": ["element", "window"],
+      "press_key.input": ["key", "keys"],
+      "scroll.target": ["element", "point", "window_center"]
+    },
+    "unavailable": {
+      "observe.include_actions": "not_in_windows_first_usable",
+      "action.delivery.background": "not_in_windows_first_usable",
+      "action.verify.tree": "not_in_windows_first_usable",
+      "action.verify.screenshot": "not_in_windows_first_usable"
+    }
+  }
+}

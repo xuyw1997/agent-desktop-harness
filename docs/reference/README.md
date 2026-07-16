@@ -6,6 +6,8 @@
   - `adh.sdk.Computer`、Python execution session、`CellRequest` / `CellResult`、MCP execution tools、错误码和 adapter 映射。
 - `doctor-report-api.md`
   - 跨平台 `DoctorReport`、安装身份、issues、`next_action` 和 `platform_details`。
+- `windows-stage2-dev.md`
+  - Windows Stage 2 原生 daemon/driver、dev pipe identity、生命周期与诊断路径。
 - `event-log-api.md`
   - canonical event envelope、Python cell/action/Robot events、artifact references 和 RPA consumer contract。
 - `robot-library-api.md`

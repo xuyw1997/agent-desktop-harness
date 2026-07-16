@@ -1,0 +1,22 @@
+{
+  "adh_version": "0.1.0",
+  "runtime_id": "adh-runtime-sha256-32e4a326b12c32a262e7f153c631d370797569395dfa7ef323e305d04d943505",
+  "entry_adapter": "cli",
+  "session_id": "s_001",
+  "worker_generation": 1,
+  "cell_id": "cell_000001",
+  "status": "ok",
+  "completed_action_count": 0,
+  "has_side_effects": false,
+  "partial_effects": false,
+  "last_value": [],
+  "emitted": [],
+  "stdout": "",
+  "stderr": "",
+  "stdout_truncated": false,
+  "stderr_truncated": false,
+  "child_event_ids": [],
+  "artifacts": [],
+  "duration_ms": 12,
+  "error": null
+}

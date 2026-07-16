@@ -1,0 +1,14 @@
+{
+  "id": "cmd_000001",
+  "adh_version": "0.1.0",
+  "runtime_id": "adh-runtime-sha256-32e4a326b12c32a262e7f153c631d370797569395dfa7ef323e305d04d943505",
+  "ok": false,
+  "result": null,
+  "error": {
+    "code": "stale_element",
+    "message": "Element 5 no longer matches the snapshot.",
+    "recovery": "observe",
+    "retryable": true,
+    "details": {"snapshot_id": "snap_000123", "element_index": 5}
+  }
+}

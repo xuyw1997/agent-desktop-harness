@@ -1,0 +1,20 @@
+[package]
+name = "adh-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+adh-daemon = { path = "../adh-daemon" }
+adh-protocol.workspace = true
+adh-windows-bindings.workspace = true
+serde_json.workspace = true
+
+[[bin]]
+name = "adh"
+path = "src/main.rs"
+test = false
+
+[lints]
+workspace = true

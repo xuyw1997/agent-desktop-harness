@@ -22,9 +22,16 @@ coverage/
 # Swift/build output
 .build/
 .build-cache/
+target/
 
 # Python output
 __pycache__/
 *.py[cod]
 .venv/
 venv/
+.pytest_cache/
+.test-deps/
+.tools/
+.rustup-home/
+.cargo-home/
+.vs-buildtools/

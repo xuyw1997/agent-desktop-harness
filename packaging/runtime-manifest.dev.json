@@ -1,0 +1,25 @@
+{
+  "adh_version": "0.1.0",
+  "artifact": "stage5-pending",
+  "base_packages_lock_sha256": "3f5d718053b9f7f01bd065717fac471a5cfd6056d41a397c6ac8fbc739881b7d",
+  "channel_hermetic": true,
+  "execution_trust_model": "host_enforced",
+  "identity_inputs": {
+    "adh_version": "0.1.0",
+    "architecture": "x86_64",
+    "base_packages_lock_sha256": "3f5d718053b9f7f01bd065717fac471a5cfd6056d41a397c6ac8fbc739881b7d",
+    "platform": "windows",
+    "provider_artifact_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "provider": "python-build-standalone",
+  "provider_release": "stage5-pending",
+  "python_abi": "cp312",
+  "python_version": "3.12",
+  "readiness": {
+    "reason": "embedded_runtime_not_staged",
+    "state": "unavailable"
+  },
+  "runtime_id": "adh-runtime-sha256-32e4a326b12c32a262e7f153c631d370797569395dfa7ef323e305d04d943505",
+  "target": "x86_64-pc-windows-msvc",
+  "upstream_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}
