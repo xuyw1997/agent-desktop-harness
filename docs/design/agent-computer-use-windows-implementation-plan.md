@@ -1,0 +1,449 @@
+# ADH Windows Implementation Plan
+
+状态：Windows M2/M3 唯一规范性实施计划
+
+日期：2026-07-15
+
+本文把 Windows 设计转成可执行工程 backlog，定义阶段依赖、代码归属、测试、产物和完成标准。Windows 平台、runtime、dispatch、Python execution 与 release 文档继续定义各自技术 contract；本文件是实施顺序和阶段 gate 的唯一事实源。其他文档不得维护第二套编号实施步骤。
+
+公共 API、DTO、错误码或 schema 与本文冲突时，以下 reference 优先：
+
+- [`computer-sdk-api.md`](../reference/computer-sdk-api.md)
+- [`doctor-report-api.md`](../reference/doctor-report-api.md)
+- [`event-log-api.md`](../reference/event-log-api.md)
+- [`robot-library-api.md`](../reference/robot-library-api.md)
+
+backlog 中列出的代码位置是规范性目标路径；目录尚不存在时，由对应 backlog task 创建，不得用长期临时路径替代后再把临时布局当作 contract。
+
+## 1. 目标与边界
+
+Stage 1–6 完成 Windows M2 Python code-first first usable；Stage 7 完成 Windows x64 packaging alpha。最终用户入口固定为：
+
+```text
+CLI: adh python
+MCP: start_session / run_python / reset_python / close_session
+```
+
+CLI 与 MCP 是对等 adapter，共同调用 `PythonExecutionService`，不得互相启动、调用或解析对方 transport。桌面操作只通过 Python cell 内的 `computer.*` 进入 daemon；不实现 `adh click`、`adh observe`、`adh type-text` 等单动作 CLI。
+
+短期计划不包含：
+
+- Robot keyword parity 和 Robot smoke；只保留直接复用 `adh.sdk.Computer` 的接口边界。
+- S2 smoke、approval、用户 cancellation。
+- ARM64、MSI、winget、MSIX。
+- LocalSystem service、kernel driver、UIAccess helper、跨用户 session、secure desktop。
+- OCR、完整 MSAA fallback 和 RPA generator。
+- in-product updater、原位 upgrade orchestration 和自动 rollback；alpha 只支持停止进程后的完整 uninstall + reinstall。
+
+## 2. 依赖图与执行规则
+
+```mermaid
+flowchart LR
+    S1["Stage 1<br/>合同与构建基础"] --> S2["Stage 2<br/>Daemon 与 Doctor"]
+    S2 --> S3["Stage 3<br/>Observe 纵向闭环"]
+    S3 --> S4["Stage 4<br/>Action 纵向闭环"]
+    S1 --> S5A["Stage 5A<br/>Runtime 与 Worker staging"]
+    S2 --> S5B["Stage 5B<br/>Daemon/Install integration"]
+    S5A --> S5B
+    S4 --> S6["Stage 6<br/>Execution Service + CLI/MCP"]
+    S5B --> S6
+    S6 --> S7["Stage 7<br/>Packaging Alpha"]
+```
+
+执行规则：
+
+1. Stage 1 是所有工作的前置 gate。
+2. Stage 2–4 是 native/SDK 纵向链，必须按顺序完成。
+3. Stage 5A（locks、runtime staging、worker module/launcher、environment）可在 Stage 1 后与 Stage 2–4 并行；Stage 5B（daemon supervisor、capability、Doctor 和完整 dev install）必须等待 Stage 2 与 Stage 5A。
+4. Stage 6 必须等待 Stage 4 和 Stage 5B 同时完成。
+5. Stage 7 只消费 Stage 6 已通过的完整 runtime，不在 packaging job 中补实现或重编译组件。
+6. “完成代码”不等于 task 完成；对应测试、诊断、文档和 stage exit gate 必须在同一变更中通过。
+7. API/schema 变化必须同步更新 Rust/Python DTO、contract fixture、reference、capability registry 和 `adh_version`。
+
+## 3. 阶段总览
+
+| Stage | 目标 | 主要产物 | Exit gate |
+|---|---|---|---|
+| 1 | 固定 Rust/Python 共享合同、execution DTO 与构建骨架 | Cargo workspace、protocol、SDK/Cell DTO、capability codegen、Windows baseline | Rust/Python contract fixtures 完全一致 |
+| 2 | 建立 native CLI bootstrap、当前用户 daemon、session skeleton、driver supervision 与 Doctor | `adh.exe`、最小 `adhd.exe`、session registry、driver status | `S0-02` readiness 通过 |
+| 3 | 打通 target management 与真实 Notepad observe | launch/list/get window、HWND/UIA、截图、snapshot/artifact | direct SDK target/observe integration 通过 |
+| 4 | 打通 ElementRef click/type、press-key、scroll 与 Calculator | UIA action、foreground SendInput、异常、action payload | direct SDK first-usable action integration 通过 |
+| 5 | 建立固定 trusted Python runtime、daemon session/worker core 与完整 dev install | pinned CPython、worker EXE、Job Object、session binding | runtime/worker/install contract 与 `S1-06` 前置验证通过 |
+| 6 | 交付共享 Execution Service、CLI/MCP 和 smoke runner | session cell facade、CLI、四个 MCP tools、fixture runner | Windows 适用的 8 个 canonical smoke 全部通过 |
+| 7 | 交付可发布 x64 ZIP/npm artifacts | canonical signed payload、分层 manifests、SBOM、checksums、private symbols | 干净 Windows VM release gate 通过 |
+
+## 4. Stage 1：合同与构建基础
+
+### 4.1 目标
+
+建立可以独立编译、测试和生成 API inventory 的 Windows workspace。此阶段不调用 UIA/WGC/SendInput，不启动 agent Python。
+
+### 4.2 Backlog
+
+| ID | 工作 | 代码位置 | 必须测试 |
+|---|---|---|---|
+| W1.1 | 创建 MSVC x64 Cargo workspace 与 pinned Rust toolchain | `native/windows/Cargo.toml`、`native/windows/rust-toolchain.toml` | `cargo metadata`、workspace build |
+| W1.2 | 定义 request/response envelope、版本身份、错误、Doctor/Observation/ElementRef/ActionResult DTO | `native/windows/crates/adh-protocol/src/` | serde JSON golden fixtures、未知字段/错误输入 |
+| W1.3 | 建立 Win32/COM safe wrapper crate，集中 `unsafe` | `native/windows/crates/adh-windows-bindings/` | handle lifetime、HRESULT/error mapping unit tests |
+| W1.4 | 建立共享 Python SDK DTO 与 protocol codec | `adh/sdk/models.py`、`adh/sdk/protocol.py`、`adh/sdk/computer.py` | Python round-trip、immutability、error mapping |
+| W1.5 | 建立 Windows pipe client interface，但先使用 fake transport | `adh/ipc/windows_client.py` | fake request correlation、timeout、malformed response |
+| W1.6 | 建立 canonical capability registry、9-method + option readiness metadata 和生成器 | `native/windows/crates/adh-protocol/capabilities.yaml`、`tools/codegen/` | registry → Rust/Python/Doctor/docs inventory diff；ready/deferred method 与 option reason 稳定 |
+| W1.7 | 建立跨语言 contract test fixture | `native/windows/tests/protocol_contract/`、`tests/contract/windows_protocol/` | Rust encode → Python decode 及反向完全一致 |
+| W1.8 | 建立 runtime/base-package lock schema 与 runtime identity generator | `packaging/python-runtime.lock.json`、`packaging/python-base-requirements.lock`、`tools/packaging/runtime_manifest.py` | identity 只哈希五个锁定输入；canonical JSON 结果确定且与字段输入顺序无关；无 manifest 自引用；未 stage runtime 时 readiness 明确为 unavailable |
+| W1.9 | 定义 `CellRequest` / `CellResult` / session lifecycle DTO 与 worker framing codec | `adh-protocol`、`adh/sdk/models.py`、`adh/python_runtime/protocol.py`、contract fixtures | Rust/Python semantic round-trip；只使用 `session_id`，无第二执行身份或每-cell动作计数参数；`session_busy`/`session_not_found` 稳定 |
+| W1.10 | 固定 Windows/CRT alpha baseline | Rust target config、release metadata schema | Windows 11 x64 24H2/build 26100；app-local native dependency closure；ARM64 unavailable |
+
+### 4.3 产物
+
+```text
+native/windows/ target x86_64-pc-windows-msvc 可编译
+adh.sdk DTO 可在开发 Python 3.12 中导入
+capability registry 可重复生成 Rust/Python identifiers
+adh_version + runtime_id exact-match validator
+```
+
+### 4.4 Exit gate
+
+- `cargo fmt`、`cargo clippy --all-targets -- -D warnings`、`cargo test --workspace` 通过。
+- Python SDK unit/contract tests 通过。
+- Rust/Python 对相同 fixtures 解析后的 JSON 语义值完全一致；除非另有 canonical JSON 规范，不要求 key order 或字节序列一致。
+- `version_mismatch` 与 `runtime_identity_mismatch` 在任何桌面调用前拒绝执行。
+- capability inventory 无手写数量，生成结果无 drift。
+- runtime/base-package locks 能生成稳定 dev `runtime_id`；是否已 stage embedded runtime 由独立 readiness 字段表达。
+
+## 5. Stage 2：Daemon、Driver Skeleton 与 Doctor
+
+### 5.1 目标
+
+在当前交互用户 session 中建立稳定 dev identity，使 CLI 可以发现 daemon、验证 pipe ACL、监督 driver 并返回 canonical `DoctorReport`。
+
+### 5.2 Backlog
+
+| ID | 工作 | 代码位置 | 必须测试 |
+|---|---|---|---|
+| W2.1 | 实现 Windows launcher/self-relative install root discovery 与 native bootstrap command router | `native/windows/crates/adh-cli/` | cwd/PATH/symlink-shim 不改变 sibling runtime 定位；doctor/install/start/stop/status 不依赖 Python |
+| W2.2 | 实现当前用户 daemon host 与 request router | `native/windows/crates/adh-daemon/src/daemon_host.rs`、`pipe_server.rs` | request correlation、并发 client、graceful shutdown |
+| W2.3 | 实现包含 user SID + Windows Terminal Session ID 的 dev/release pipe identity 与 ACL | `pipe_security.rs`、`session_locator.rs` | 当前 user/session 可连接；其他用户/session 拒绝；console/RDP 双 session 不串线 |
+| W2.4 | 实现 driver supervisor 和最小 driver `status` | `driver_supervisor.rs`、`adh-windows-driver/src/` | crash/restart、版本不匹配、ready timeout |
+| W2.5 | 实现 daemon-owned data root、event/artifact path allocation skeleton | `event_log_writer.rs`、`artifact_store.rs` | 所有可写路径位于 `<ADH_DATA_ROOT>`，禁止写 install root |
+| W2.6 | 接入真实 Windows client/platform adapter | `adh/ipc/windows_client.py`、`adh/platforms/windows.py` | daemon unavailable、timeout、identity mismatch |
+| W2.7 | 实现 canonical Windows DoctorReport、public API readiness 和 native dev lifecycle commands | daemon `doctor_command.rs`、native `adh.exe` | native-only 为 `ready=false` + `embedded_runtime_not_staged` + `repair_python_runtime`；restart/repair dry-run |
+| W2.8 | 实现 dev build/install/start/stop 的最小闭环 | native `adh.exe`、`scripts/dev/windows/` | 显式 stop 后清空并完整安装 `%LOCALAPPDATA%\ADH Dev` native payload、进程启动、pipe probe；运行中拒绝覆盖；无系统 Python |
+| W2.9 | 实现 registry 的最小 `runner_probe` executor | `adh/smoke_runner.py`、现有 `adh/smoke_registry.py` | `fixture=none`、timeout、cleanup、machine-readable result、`S0-02` |
+| W2.10 | 实现 daemon unified session registry 与 top-level execution lease skeleton | daemon `session_registry.rs`、protocol | create/attach/close、SDK/Robot 顶层调用原子 acquire/release、busy 立即失败且不排队、daemon restart 后 `session_not_found`；暂不启动 Python worker |
+| W2.11 | 建立 native dev diagnostics 与 crash evidence | Rust build config、daemon diagnostics、`<ADH_DATA_ROOT>` | `adh.exe`/`adhd.exe`/`adh-windows-driver.exe` PDB mapping、Rust backtrace、minidump、debug/release identity |
+
+### 5.3 产物
+
+```text
+%LOCALAPPDATA%\ADH Dev\adh.exe
+%LOCALAPPDATA%\ADH Dev\adhd.exe
+%LOCALAPPDATA%\ADH Dev\adh-windows-driver.exe
+\\.\pipe\adh-dev-session-{user-sid}-{terminal-session-id}
+adh dev doctor --json
+```
+
+Stage 2 必须让 DoctorReport 报告 `ready=false`、`python_runtime.mode=unavailable`、error issue `embedded_runtime_not_staged` 和 `next_action="repair_python_runtime"`，且不得广告 `adh python` / MCP `run_python` ready。`S0-02` 只证明 native daemon/driver/pipe readiness，不代表产品 M2 ready。
+
+### 5.4 Exit gate
+
+- `adh dev install-windows --user` 能在旧进程已停止后完整安装并启动 daemon/driver skeleton；进程仍运行时明确拒绝覆盖。
+- `adh dev doctor --json` 符合 `DoctorReport` reference。
+- daemon/driver/CLI 的 `adh_version` 与 provisional dev `runtime_id` 一致。
+- named pipe ACL、同 SID 双 Terminal Session、driver crash/restart 和非交互 session tests 通过。
+- canonical `S0-02` 在 Windows 上通过。
+
+## 6. Stage 3：Observe 纵向闭环
+
+### 6.1 目标
+
+通过 direct SDK developer harness 打通 `Computer.list_windows()`、`get_window()`、`launch_app()` 与 `observe()`，对真实 Notepad 返回 UIA tree、截图和 daemon-owned snapshot/artifact。
+
+Stage 3–4 的 direct SDK harness 可以由开发 Python 3.12 运行，但它只用于 SDK/native integration test，不是 agent execution channel，也不得因此把 `adh python` 或 MCP `run_python` 报告为 ready。
+
+### 6.2 Backlog
+
+| ID | 工作 | 代码位置 | 必须测试 |
+|---|---|---|---|
+| W3.1 | 枚举窗口并实现 `list_windows/get_window` 唯一解析，规范 HWND/PID/title/class/DWM bounds | driver `windowing/`、`adh/sdk/computer.py` | 隐藏/最小化/关闭窗口、重复标题、zero/ambiguous match |
+| W3.2 | 初始化 COM/UIA，walk tree 并 normalize element records | driver `uia/client.rs`、`tree_walker.rs`、`normalizer.rs` | Notepad fixture、空树、超大树、COM failure |
+| W3.3 | 实现 WGC window capture 与 PrintWindow fallback | driver `capture/` | 实际 image dimensions、黑屏/空图诊断、fallback reason |
+| W3.4 | 统一公开坐标为窗口截图实际像素，左上角为原点 | `coordinate_mapper.rs`、SDK geometry DTO | 100%/150% DPI、负 virtual-screen origin |
+| W3.5 | 实现 daemon snapshot store 和 artifact persistence | daemon `snapshot_store.rs`、`artifact_store.rs` | include flags、atomic write、session isolation、fake-clock snapshot TTL 30m/每 session 128/LRU，以及独立 artifact retention 30d |
+| W3.6 | 实现 `WindowRef`、`Observation`、`ElementRef` 映射 | `adh/sdk/computer.py`、`models.py` | compact observation、完整 snapshot 中的延迟 ElementRef |
+| W3.7 | 建立真实 Notepad observe integration fixture | `native/windows/tests/fixtures/`、`tests/integration/windows/` | tree-only、screenshot-only、两者都关闭/开启 |
+| W3.8 | 实现 first-usable `launch_app` | driver `windowing/aumid_resolver.rs`、launch module、`adh/sdk/computer.py` | executable name/path、canonical id、AUMID、args 不经 shell、wait timeout |
+| W3.9 | 实现 `observe`、`snapshot.evicted`、`artifact.created/deleted` events | daemon `event_log_writer.rs`、`snapshot_store.rs`、`artifact_store.rs` | ordering、artifact refs、ttl/lru reason、fake-clock 30d deletion、snapshot eviction 不提前删除 artifact、redaction、crash durability |
+
+### 6.3 关键 contract
+
+- `include_tree` / `include_screenshot` 精确控制采集与 artifact 创建。
+- `Observation.element(index)` 只创建绑定当前 snapshot 的 `ElementRef`，不要求 index 出现在 compact view。
+- daemon 保存完整 snapshot；native UIA handle 不进入 protocol。
+- active snapshot 默认 TTL 30 分钟、每 desktop session 最多 128 个并按 LRU 淘汰；accepted action 在完成前 pin snapshot。artifact retention 独立默认 30 天。该正式 contract 使用 deterministic unit/integration tests，不恢复已删除的 S2 smoke。
+
+### 6.4 Exit gate
+
+- direct SDK harness 能 `launch_app`、`list_windows/get_window` 唯一定位 Notepad，并完成四种 observe flag 组合。
+- screenshot dimensions、public bounds 和 event metadata 的坐标转换一致。
+- tree/screenshot artifact 由 daemon 分配并写入 `<ADH_DATA_ROOT>`。
+- driver crash、capture failure、UIA failure 返回结构化错误，不伪造成功。
+- `S1-01` 所需能力已实现；canonical case 延至 Stage 6 通过 trusted cell runner 执行。
+
+## 7. Stage 4：Action 纵向闭环
+
+### 7.1 目标
+
+通过 direct SDK developer harness 完成 ElementRef 驱动的 Notepad click/type、press-key、scroll 与 Calculator click loop；每个动作独立经过验证、dispatch 和 action event payload contract。
+
+### 7.2 Backlog
+
+| ID | 工作 | 代码位置 | 必须测试 |
+|---|---|---|---|
+| W4.1 | 根据 snapshot store 解析 ElementRef、检查 stale/relocate 并在 accepted action 期间 pin | driver `uia/element_resolver.rs`、daemon `snapshot_store.rs` | `missing_snapshot`、`unknown_element_index`、`stale_element`、并发 eviction 不影响 pinned action |
+| W4.2 | 实现 UIA InvokePattern 与 ValuePattern rung | driver `uia/action_dispatcher.rs`、`pattern_reader.rs` | Calculator invoke、Notepad value、unsupported pattern |
+| W4.3 | 实现 foreground SendInput、key sequence mapper 和可靠输入释放 | driver `input/send_input_input.rs`、`key_sequence_mapper.rs` | press-key/chord/sequence、鼠标坐标、foreground verification、异常/timeout 后按键鼠标释放 |
+| W4.4 | 实现 first-usable dispatch planner、policy gate 与 action event payload | `dispatch_planner.rs`、daemon `policy_gate.rs`、`event_log_writer.rs` | UIA semantic → foreground fallback、attempted/rejected/final path、deny reason、post-observe verify |
+| W4.5 | 实现 SDK action mapping 与异常语义 | `adh/sdk/computer.py`、`adh/sdk/errors.py` | 成功仅 `ActionResult(ok=True)`；失败抛 `ADHActionError` |
+| W4.6 | 建立 Notepad/Calculator direct SDK integration | `tests/integration/windows/` | 输入文本、计算 1+2、快捷键、失败后不执行后续语义步骤 |
+| W4.7 | 实现 first-usable scroll | driver UIA ScrollPattern + `input/send_input_input.rs`、SDK `scroll` | element/point/window-center target、有界 Python loop、正负 dx/dy、zero 拒绝 |
+| W4.8 | 强制 9-method readiness 与 deferred API unavailable errors | daemon router、generated SDK/Doctor metadata | ready method 可调用；deferred method/`include_actions=True` 稳定失败且不产生伪 success |
+
+### 7.3 关键 contract
+
+- action 不接受裸 `element_index`；必须传 `ElementRef`。
+- v1 `ActionResult` 只公开成功；rejection/fallback/foreground 细节留在 event log。
+- action 失败抛异常，只有调用方显式 `try/except ADHActionError` 才继续。
+- `delivery_mode=auto` 优先可靠 UIA semantic path，必要时进行受审计 foreground SendInput fallback；PostMessage 不进入 first-usable critical path。
+- 一次 Python cell 不是事务；已完成动作不因后续失败回滚。
+
+### 7.4 Exit gate
+
+- direct SDK Notepad click/type/new-observe 闭环通过。
+- direct SDK Calculator 有界循环得到结果 `3`。
+- direct SDK `press_key` shortcut 与有界循环 `scroll` 通过，并验证输入状态释放。
+- stale/missing/unsupported/verification failure error mapping 通过。
+- Stage 4 只验证 action event payload contract；canonical `python.cell.*` parent-child ordering 在 Stage 6 接入真实 cell parent 后 gate。
+- `S1-02`、`S1-03`、`S1-04` 所需能力已实现；canonical cases 延至 Stage 6 执行。
+
+## 8. Stage 5：Embedded Python Runtime 与 Trusted Worker
+
+### 8.1 目标
+
+建立 release-locked CPython 3.12 environment 和 daemon-supervised trusted worker。worker 是可终止的生命周期边界，不是安全 sandbox。
+
+### 8.2 Backlog
+
+Stage 5 拆成两个可独立验收的工作包：`5A` 只依赖 Stage 1，负责 runtime/worker payload，并用 fake daemon harness 验证 Stage 1 execution DTO；`5B` 同时依赖 Stage 2 和 `5A`，负责 daemon unified session/worker core、identity、Doctor 与完整 dev install。
+
+| ID | 工作 | 代码位置 | 必须测试 |
+|---|---|---|---|
+| W5.1 (5A) | 填充并验证 Stage 1 定义的 CPython provider/version/checksum 和 base packages locks | `packaging/python-runtime.lock.json`、`packaging/python-base-requirements.lock` | hash、`pyproject.toml` 范围一致性、无遗漏/多余 direct dependency |
+| W5.2 (5A) | 实现 Windows x64 runtime staging | `scripts/runtime/stage-python-runtime.ps1`、`dist/runtime-staging/windows/x64/` | interpreter/ABI/stdlib/native extension/import smoke |
+| W5.3 (5A) | 使用 Stage 1 DTO 实现 worker entry、专用 inherited control handles 与预置 bindings | `adh/python_runtime/worker.py`、`bindings.py`、fake daemon harness | 单 in-flight；control 与用户 stdio 物理隔离；raw `os.write`/继承 stdio 子进程不能破坏 framing；EOF/framing、serialization |
+| W5.4 (5B) | 在 Stage 2 session registry/lease 上实现 authoritative session→worker、cell lease、generation、reset/close 和 Job Object | daemon `python_session.rs`、`python_worker_supervisor.rs` | 每 session 一个 worker；cell 持有 lease，只有匹配 capability/cell correlation 的 child call 可重入；外部调用 `session_busy` 且不排队；cleanup/restart |
+| W5.5 (5B) | 实现独立 capability pipe issuance/revocation | daemon `python_capability.rs`、worker `adh/python_runtime/bindings.py` | 随机、stale 及跨 session/generation/cell token 必须拒绝；cell end/worker exit 撤销；locator 不接受 env/argv/config override；不承诺 token 对当前 trusted worker 保密 |
+| W5.6 (5A) | 实现固定 environment resolver | `adh/python_runtime/environment.py` | 忽略 venv、user site、外部 `PYTHONPATH`；拒绝环境切换 |
+| W5.7 (5A) | 实现 runtime manifest、notices 与 runtime identity 生成器 | `tools/packaging/runtime_manifest.py` | 五个锁定输入的 canonical hash 确定性、字段顺序无关、无 manifest 自引用、可复现输出 |
+| W5.8 (5A) | 构建真实 `adh-python-worker.exe` thin launcher | `native/windows/crates/adh-python-worker-launcher/` | `CreateProcessW` 启动 sibling `python.exe -I`/固定 module；专用 control handles 与用户 stdio 分离且 control 不传给子进程；exit/Job Object；runtime identity 固定；worker PDB mapping 与 Python traceback path |
+| W5.9 (5B) | 实现 `adh.exe` 到 embedded Python adapter 的固定桥接 | CLI native launcher、embedded `adh` package | `CreateProcessW`、argv/stdin/stdout/stderr、exit code、Ctrl-C、Unicode、cwd；不加载 `python312.dll` 或调用系统 Python |
+| W5.10 (5B) | 完整 dev install 与 Stage 5 readiness probe | native `adh dev install-windows --user`、Doctor | 安装四个 EXE/runtime/manifest，worker/session probe；已有 ADH-owned process 未停止时拒绝覆盖；中间态整体 `ready=false` + `python_execution_service_not_staged` |
+
+### 8.3 Runtime 布局
+
+```text
+<stage_root>\
+  adh.exe
+  adhd.exe
+  adh-windows-driver.exe
+  adh-python-worker.exe
+  python-runtime\
+    python.exe
+    python312.dll
+    DLLs\
+    Lib\
+    base-packages\
+    runtime-manifest.json
+    THIRD_PARTY_NOTICES.txt
+```
+
+base runtime 运行时只读；pycache、temp、session artifact 和 Robot output 必须写入 `<ADH_DATA_ROOT>`。
+
+### 8.4 Exit gate
+
+- embedded runtime 不依赖系统 Python、PATH、cwd 或激活 venv。
+- worker 能运行完整 trusted Python，并明确报告 `worker_is_security_sandbox=false`。
+- `adh.exe` 和 `adh-python-worker.exe` 都只能按自身真实位置解析 sibling runtime；系统 Python、PATH、cwd、venv 和外部 `PYTHONPATH` 不得改变产品 runtime identity。
+- timeout/crash/host-exit/reset 能终止 worker 后代并撤销 `computer.*` capability。
+- CLI/daemon/driver/worker/runtime manifest 报告同一 `adh_version + runtime_id`。
+- daemon 已拥有统一 session/worker core：每 session 最多一个 worker，同 session 不排队 cell，running 时返回 `session_busy`。
+- Stage 5 Doctor 可以证明 runtime/worker/session core ready，但产品整体保持 `ready=false`，直到 Stage 6 adapter/conformance 完成。
+- `%LOCALAPPDATA%\ADH Dev` 的完整 dev install 可重复执行；若旧进程仍在运行则明确拒绝，不做隐式覆盖。
+- `S1-06` 的 runtime assertions 可通过 worker integration harness；canonical runner 在 Stage 6 接入。
+
+## 9. Stage 6：Python Execution Service、CLI/MCP 与 Canonical Smoke
+
+### 9.1 目标
+
+将 Stage 4 的桌面能力与 Stage 5 的 trusted worker/session core 汇合，交付 transport-neutral Execution Service facade、CLI/MCP 对等 adapter、persistent session 和真实 smoke runner。
+
+### 9.2 Backlog
+
+| ID | 工作 | 代码位置 | 必须测试 |
+|---|---|---|---|
+| W6.1 | 用 Stage 1 DTO 实现 transport-neutral `PythonExecutionService` facade | `adh/python_runtime/execution_service.py` | success/error/timeout、partial effects、last value、emit；facade 不持有 authoritative session state |
+| W6.2 | 实现 compiler/instrumentation/serializer | `cell_compiler.py`、`serializer.py` | source span、last expression、bounded output、artifact serialization |
+| W6.3 | 集成 Stage 5B session core 与 Execution Service lifecycle API | daemon `python_session.rs`、Python `worker_manager.py` facade | `start/run/reset/close` 只使用 `session_id`；每 session 一个 worker；busy 请求立即失败、不排队；daemon restart/orphan cleanup |
+| W6.4 | 实现 CLI adapter | `adh/cli.py` | code/file/REPL、stdout/stderr/exit-code mapping |
+| W6.5 | 实现 `adh mcp`、`adh install mcp` 与 MCP 四工具 adapter | `adh/mcp/`、CLI registration | schema、connection default session、structuredContent mapping、client config |
+| W6.6 | 扩展 Stage 2 runner，加入 `python_cell`、`adapter_parity`、real-app fixture/cleanup orchestration | `adh/smoke_runner.py`、`tests/smoke/` | platform/tier filter、timeout、cleanup、machine-readable result |
+| W6.7 | 实现 CLI/MCP parity harness | `tests/contract/python_adapters/` | success、Python error、`ADHActionError`、timeout、emit、artifact、stdout truncation；canonical fields exact、shape fields 等价、adapter-specific fields 分离 |
+| W6.8 | 删除/隔离 legacy 单动作入口和旧 hard-coded smoke | CLI/MCP registration、legacy modules | 默认 help/tool inventory 不出现单动作 API |
+| W6.9 | 锁定 unified session execution lease contract | `tests/contract/python_sessions/` | cell child capability 可重入；worker-vs-SDK、worker-vs-Robot、SDK-vs-SDK、第二 cell/reset/close 均 `session_busy` 且从未排队；不同 session 隔离 |
+| W6.10 | 完成 canonical Python cell event chain | daemon `event_log_writer.rs`、execution facade | `python.cell.start` 早于 child action，end/error/timeout 晚于 child；flush durability、source/value redaction |
+| W6.11 | 生成 method + option first-usable readiness 并锁定 deferred 行为 | capability registry、Doctor/API inventory | 9 个 ready method；`delivery/verify/target` option matrix；deferred method/option 返回规范错误 |
+| W6.12 | 建立 Windows M2 event conformance suite | `tests/contract/event_log/windows_m2/` | identity、cell/action/observe 分类与 ordering、partial effects、policy、timeout、artifact、redaction/durability、unknown field/kind |
+
+### 9.3 Session contract
+
+- 不存在独立 execution context；`session_id` 同时标识桌面状态、event/artifact、唯一 worker 和 Python globals。
+- `adhd.exe` 是 session registry、worker mapping、top-level execution lease 和 generation 的唯一事实源；`PythonExecutionService` 只是 transport-neutral facade。
+- cell 在整个执行期间持有 lease，只有匹配当前 capability、`cell_id` 与 correlation 的 child `computer.*` 可受控重入；外部 SDK/Robot 或其他 lifecycle/cell 请求立即 `session_busy`。
+- `start_session` 创建 session 与唯一 worker；显式 session 不设自动 TTL，只由 `close_session` 或 daemon shutdown 清理。
+- 同一 session 同一时刻最多执行一个 cell；不建立 queue，running 时新 cell/reset/close 返回 `session_busy`。
+- `reset_python` 重建该 session 的 worker，不清除 session identity、event/artifact 或副作用。
+- `close_session` 只关闭 idle session；daemon restart 后旧 id 返回 `session_not_found`。
+- v1 不提供用户 cancellation；内部 timeout/crash/host-exit cleanup 仍必须工作。
+
+### 9.4 Exit gate
+
+以下命令必须使用同一个 embedded runtime 和 Execution Service：
+
+```powershell
+adh python --code "computer.observe(computer.get_window(app='Notepad'))"
+adh dev run_python --file tests/smoke/scripts/S1-03.py
+adh dev smoke run --tier S0 --platform windows
+adh dev smoke run --tier S1 --platform windows
+```
+
+MCP 默认 tool inventory 必须且只能包含：
+
+```text
+start_session
+run_python
+reset_python
+close_session
+```
+
+Windows 适用的 canonical smoke 必须全部通过：`S0-01`、`S0-02`、`S1-01`、`S1-02`、`S1-03`、`S1-04`、`S1-06`、`S1-07`。`S0-03` 是 macOS-only，不进入 Windows gate。
+
+`DoctorReport.ready` 必须为 `true`，且 CLI、daemon、driver、worker、runtime manifest 各自独立报告完全一致的 `adh_version + runtime_id`；不得由单一 manifest 值伪装多组件探测。
+
+first-usable public surface 固定为 `connect`、`list_windows`、`get_window`、`launch_app`、`observe`、`click`、`type_text`、`press_key`、`scroll`。ready options 固定为 `delivery=auto|foreground`、`verify=auto|none` 及 reference 中的 target forms；`delivery=background`、显式 `verify=tree|screenshot`、`list_apps`、`focus_window`、`double_click`、`perform_secondary`、`set_value`、`drag`、`verify` 与 `observe(include_actions=True)` 保持明确 unavailable。
+
+`S1-07` 必须是成功路径：CLI/MCP 均为 `status=ok`、`error=null`、至少一个 completed child action、`has_side_effects=true`、`partial_effects=false`，且 child event ids 能在各自 canonical log 中解析。每个 case 必须产生 machine-readable result、canonical event log、artifact references、cleanup result、`adh_version` 和 `runtime_id`。event conformance 使用 Windows M2 profile，只 gate identity、cell/action/observe 分类与 ordering、partial effects、policy deny、timeout、artifact、redaction/durability 和 unknown-field handling；Robot/RPA events 不进入 M2。至此完成 Windows M2 first usable。
+
+## 10. Stage 7：Windows x64 Packaging Alpha
+
+### 10.1 目标
+
+从 Stage 6 已验证的源码和 locks 只构建一次 canonical x64 payload，完成签名、分层 manifest、静态验证、ZIP/npm 渠道封装和干净 Windows VM live gate。
+
+### 10.2 Backlog
+
+| ID | 工作 | 代码位置 | 必须测试 |
+|---|---|---|---|
+| W7.1 | 实现唯一 Windows release payload builder | `scripts/release/build-windows.ps1` | fresh checkout reproducibility、Windows 11 24H2/build 26100 x64、app-local dependency closure、ARM64 unavailable metadata |
+| W7.2 | 签名四个 exe并 timestamp | `scripts/release/sign-windows.ps1` | 缺证书/签名/publisher/timestamp 必须失败 |
+| W7.3 | 静态验证 signed payload identity 与 runtime layout | `scripts/release/verify-windows.ps1` | signature、PE identity、manifest、ABI、locks、各 EXE version probe、no system Python；不伪造 live `ready=true` |
+| W7.4 | 从唯一 canonical signed payload 生成 ZIP 与 npm staging | `scripts/release/package-windows.ps1` | payload file hashes byte-for-byte reuse、channel checksum、无 ARM64 placeholder |
+| W7.5 | npm launcher self-relative 发现 sibling runtime | `packaging/npm/bin/`、`packaging/npm/dist/windows/x64/` | global shim、随机 cwd、PATH/venv 不改变 identity |
+| W7.6 | 生成 SBOM、THIRD_PARTY_NOTICES 和 release metadata | packaging scripts | payload coverage、lock/checksum traceability |
+| W7.7 | 建立 Windows build/sign/payload-manifest/static-verify/package CI | `.github/workflows/` | canonical signed payload artifact 只生成一次；ZIP/npm 下游 download + reverify，不重编译 |
+| W7.8 | 建立固定拓扑的 clean Windows interactive VM E2E | CI/VM scripts | 支持的最低 Windows build、交互且未锁屏、固定 locale/DPI/display、无 Rust/系统 Python、8 个 Windows smoke |
+| W7.9 | 为四个 EXE 写入并验证 PE version resource | Rust build/resource config、verify script | file/product version、architecture、publisher 与 manifest 一致 |
+| W7.10 | 执行一次真实 npm package lifecycle 并保留 tested `.tgz` | npm staging/publish scripts | pinned Node/npm major、`npm pack` 一次、temp prefix global install、随机 cwd、stop/uninstall；prefix 无 package/shim，保留 `<ADH_DATA_ROOT>` |
+| W7.11 | 在最低支持系统 gate Windows/CRT baseline | runtime/release metadata、CI matrix | Windows 11 24H2/build 26100 clean VM、无 VC Redist 前置依赖、app-local closure 完整 |
+| W7.12 | 验证安装 payload 运行时不可变 | clean VM assertions | pycache/temp/session/Robot output 仅写 `<ADH_DATA_ROOT>`，install root hash 不变 |
+| W7.13 | 验证按渠道区分的完整卸载/重装边界 | ZIP/npm lifecycle tests | ZIP：新/空目录→run→`adh stop`→删除目录；npm/dev install：running 时拒绝受支持的覆盖/卸载；完整 reinstall；无 updater/rollback |
+| W7.14 | 生成分层 manifests 与最终 checksums | packaging scripts | runtime identity 只哈希五个锁定输入且无自引用；签名前 runtime manifest 不含 ADH EXE hash；签名后 payload manifest 覆盖除自身外的最终文件；ZIP/TGZ checksum 覆盖 manifest 并最后生成 |
+| W7.15 | 生成并上传私有 symbols artifact | Rust release build、CI | 四个 EXE PDB/minidump build identity 可映射；ZIP/npm 不含 PDB |
+| W7.16 | 建立 packaged first-usable conformance | `tests/contract/windows_first_usable/`、clean VM | 真实调用 9 个 ready method；逐项验证 deferred methods/options 错误、Doctor inventory 与 package path 一致 |
+
+### 10.3 Release pipeline
+
+```text
+build payload + runtime-manifest
+  → sign four ADH EXEs
+  → generate payload-manifest + static verify
+  → upload canonical signed payload + private symbols artifact
+  → GitHub ZIP job / npm staging job 下载同一 payload
+  → ZIP checksum / npm pack once + TGZ checksum
+  → clean interactive Windows VM install + live Doctor/conformance/smoke
+  → publish the exact tested ZIP/TGZ
+```
+
+下游 job 不得重新编译 Windows binaries。渠道封装只允许把 canonical payload 原样放入 ZIP 或 npm package；payload 内文件 hash 必须完全一致。Alpha 不生成 ARM64 artifact、placeholder directory 或伪装成 ARM64 的 x64 payload。第三方 `python.exe`/DLL/PYD 不使用 ADH 证书重签，但必须由 pinned upstream checksum、payload manifest 和 SBOM 覆盖。
+
+### 10.4 Exit gate
+
+- GitHub Release ZIP 与 npm package 消费同一 canonical signed x64 payload；npm publish 使用 clean VM 实际测试过的同一个 `.tgz`。
+- 四个 exe 签名、publisher、timestamp、file/product version 一致。
+- ZIP/npm 不依赖系统 Python；随机 cwd 与 npm global shim 可工作。
+- live release-mode DoctorReport `ready=true`、packaged first-usable conformance、CLI/MCP parity 和 Windows 适用的 8 个 canonical smoke 在干净 VM 通过。
+- checksums、manifest、SBOM、notices 覆盖完整 native/Python payload。
+- clean VM 验证 supported minimum Windows build、固定 `en-US` locale/DPI/display、交互且未锁屏；S1 real-app fixture 的可见文本属于该固定 fixture contract，后续再用 automation id/control type 消除 locale 依赖。
+- install root 在运行后 hash 不变；cache/temp/session/Robot output 只写 `<ADH_DATA_ROOT>`。
+- ZIP 渠道不宣称阻止 Explorer/PowerShell 强制删除，只支持新/空目录解压、`adh stop`、删除目录和完整重新解压；npm/dev install 在受支持的命令路径中检查 running process。alpha 不包含 updater、原位 upgrade orchestration 或自动 rollback。
+- 至此完成 Windows M3 packaging alpha。
+
+## 11. Canonical Smoke 映射
+
+[`tests/smoke/cases.yaml`](../../tests/smoke/cases.yaml) 是唯一 case inventory；本表只映射首次具备执行条件的 stage，不重新定义 case 内容。
+
+| Case | Windows | 首次完整执行 stage | 阻塞 gate |
+|---|---:|---:|---|
+| S0-01 Runtime and DoctorReport identity | yes | 6 | M2、M3 |
+| S0-02 Windows daemon and driver readiness | yes | 2 | Stage 2、M2、M3 |
+| S0-03 macOS signed app and TCC readiness | no | N/A | 不进入 Windows gate |
+| S1-01 Observe requested artifacts | yes | 6；能力在 Stage 3 完成 | M2、M3 |
+| S1-02 ElementRef click and type loop | yes | 6；能力在 Stage 4 完成 | M2、M3 |
+| S1-03 Windows Notepad closed loop | yes | 6；能力在 Stage 4 完成 | M2、M3 |
+| S1-04 Windows Calculator bounded loop | yes | 6；能力在 Stage 4 完成 | M2、M3 |
+| S1-06 Trusted Python runtime capabilities | yes | 6；worker 在 Stage 5 完成 | M2、M3 |
+| S1-07 CLI and MCP CellResult parity | yes | 6 | M2、M3 |
+
+case 增删或平台范围变化只修改 registry、case resources 和 smoke 设计生成视图；本文通过 CI 检查引用，不复制断言。
+
+## 12. 每个 Pull Request 的完成定义
+
+进入本计划的 Windows PR 必须：
+
+1. 标注对应 backlog ID，例如 `W3.2`。
+2. 不跨越未完成的 stage gate 引入 public ready capability。
+3. 同时提交实现、unit/contract/integration test、诊断字段和必要文档。
+4. 不修改与任务无关的现有用户 worktree 变更。
+5. 通过适用的本地 gate：
+
+```powershell
+cargo fmt --manifest-path native/windows/Cargo.toml --check
+cargo clippy --manifest-path native/windows/Cargo.toml --workspace --all-targets -- -D warnings
+cargo test --manifest-path native/windows/Cargo.toml --workspace
+python -m pytest
+adh dev smoke validate
+adh dev smoke docs --check
+```
+
+6. protocol/API 变更附 Rust/Python golden fixture 和 API inventory diff。
+7. action 行为变更附 canonical child event assertion；不得只断言 CLI 文本。
+8. runtime/package 变更附 manifest、lock、checksum 和 clean-environment evidence。
+
+## 13. 进度记录规则
+
+本文定义计划，不手工维护百分比。进度以 backlog ID 和 stage exit gate 为单位：
+
+```text
+not_started → in_progress → implemented → gate_passed
+```
+
+只有 exit gate 全部通过，stage 才能标记 `gate_passed`。实现存在但依赖 stub、host Python、手工启动、缺少 fixture 或跳过 canonical smoke 时，只能标记 `implemented`，不能进入下一 milestone。

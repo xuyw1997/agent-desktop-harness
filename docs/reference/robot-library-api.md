@@ -16,7 +16,7 @@ adh rpa run tasks/invoice.robot --vars input.json
 
 runner 从 `adh.exe` sibling install root 解析 embedded runtime，并验证 `adh_version + runtime_id`。不接受 `--python`、`--venv`、workspace overlay、user site 或外部 `PYTHONPATH`。
 
-Robot library 直接复用 `adh.sdk.Computer` 并连接 daemon，不经过 Python Execution Service，不创建 cell context/worker：
+Robot library 直接复用 `adh.sdk.Computer` 并连接 daemon，不经过 Python Execution Service，也不创建 agent cell worker：
 
 ```text
 Robot runner → ADHLibrary → Computer SDK → daemon → platform driver

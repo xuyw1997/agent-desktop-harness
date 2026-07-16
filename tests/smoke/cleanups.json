@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "cleanups": {
+    "none": {
+      "callback": "noop",
+      "idempotent": true
+    },
+    "close_without_save": {
+      "callback": "close_fixture_without_saving",
+      "idempotent": true
+    },
+    "close_fixture_app": {
+      "callback": "close_fixture_app",
+      "idempotent": true
+    },
+    "remove_case_artifacts": {
+      "callback": "remove_case_owned_scratch",
+      "idempotent": true
+    }
+  }
+}

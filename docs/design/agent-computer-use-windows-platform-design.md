@@ -43,7 +43,7 @@ adhd.exe
              ├─ UIA / MSAA
              ├─ HWND / Win32
              ├─ WGC / PrintWindow
-             └─ SendInput / PostMessage
+             └─ SendInput / PostMessage（PostMessage 不进入 first-usable critical path）
 
 adh.exe Python CLI / Robot library
         ↓ shared Python SDK + named pipe
@@ -83,7 +83,7 @@ Windows platform capabilities 以 `native/windows/crates/adh-protocol/capabiliti
 
 | 工具 | 用途 | 运行位置 | 主要底层 API |
 |---|---|---|---|
-| `windows.click` | 点击元素或坐标 | driver | UIA Invoke / SendInput / PostMessage |
+| `windows.click` | 点击元素或坐标 | driver | first usable：UIA Invoke / foreground SendInput；PostMessage 延后 |
 | `windows.double_click` | 双击元素或坐标 | driver | SendInput |
 | `windows.type_text` | 输入文本 | driver | UIA ValuePattern / SendInput |
 | `windows.key_press` | 按键组合 | driver | SendInput |
@@ -302,7 +302,7 @@ AUMID provided
     "daemon_pid": 1234,
     "driver_pid": 5678,
     "arch": "x64",
-    "windows_version": "11 24H2",
+    "windows_version": "11 24H2 (build 26100)",
     "implementation": "rust",
     "rust_target": "x86_64-pc-windows-msvc",
     "msvc_runtime": "dynamic"
@@ -428,7 +428,7 @@ Executables:
 Embedded Python:
   python-runtime\
 Pipe:
-  \\.\pipe\adh-session-{user-sid}
+  \\.\pipe\adh-session-{user-sid}-{terminal-session-id}
 Logs:
   %LOCALAPPDATA%\ADH\logs
 Data:
@@ -450,7 +450,7 @@ Executables:
 Embedded Python:
   python-runtime\
 Pipe:
-  \\.\pipe\adh-dev-session-{user-sid}
+  \\.\pipe\adh-dev-session-{user-sid}-{terminal-session-id}
 Logs:
   <ADH_DATA_ROOT>\logs
 Data:
@@ -499,7 +499,7 @@ Windows dev / release 的 doctor、repair、smoke 和签名 gate 见 `agent-comp
 ```text
 adh.exe
   → find or start adhd.exe for current user session
-  → connect \\.\pipe\adh-session-{user-sid}
+  → connect \\.\pipe\adh-session-{user-sid}-{terminal-session-id}
   → adhd.exe verifies caller user SID
   → adhd.exe starts adh-windows-driver.exe
   → driver returns ready status
@@ -521,7 +521,7 @@ release 启动失败时的处理：
 ```text
 adh dev ...
   → find %LOCALAPPDATA%\ADH Dev\adhd.exe
-  → connect \\.\pipe\adh-dev-session-{user-sid}
+  → connect \\.\pipe\adh-dev-session-{user-sid}-{terminal-session-id}
   → start dev driver if needed
 ```
 

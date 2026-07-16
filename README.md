@@ -6,7 +6,7 @@ The project focuses on a cross-platform CLI/MCP architecture for controlling rea
 
 ## Current Status
 
-This repository contains design/research documents and a macOS development MVP CLI. The Windows Rust daemon/driver and the shared Python code-first CLI/MCP execution service are currently design-stage work.
+This repository contains design/research documents, a macOS development MVP CLI, and a machine-readable cross-platform smoke registry with concrete Python code-first case scripts. The Windows Rust daemon/driver and the shared Python code-first CLI/MCP execution service are currently design-stage work, so registry discovery/validation works now while real code-first case execution remains gated on that runtime.
 
 ## Design Docs
 
@@ -22,6 +22,7 @@ Core design topics:
 - Canonical event log API: `docs/reference/event-log-api.md`
 - Robot Framework library API: `docs/reference/robot-library-api.md`
 - macOS architecture: `docs/design/agent-computer-use-macos-platform-design.md`
+- Normative Windows implementation plan: `docs/design/agent-computer-use-windows-implementation-plan.md`
 - Windows architecture: `docs/design/agent-computer-use-windows-platform-design.md`
 - Windows Python code-first CLI/MCP execution: `docs/design/agent-computer-use-windows-python-execution-design.md`
 - Python runtime and cross-channel packaging: `docs/design/agent-computer-use-python-runtime-packaging-design.md`

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import platform
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -116,12 +117,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--platform", default="macos", dest="platform_name")
     p.add_argument("--json", action="store_true", dest="json_output")
     smoke_sub.add_parser("all")
+    p = smoke_sub.add_parser("list")
+    p.add_argument("--platform", choices=["windows", "macos"])
+    p.add_argument("--tier", choices=["S0", "S1", "s0", "s1"])
+    p.add_argument("--registry", type=Path)
+    p = smoke_sub.add_parser("validate")
+    p.add_argument("--registry", type=Path)
+    p = smoke_sub.add_parser("docs")
+    p.add_argument("--check", action="store_true", required=True)
+    p.add_argument("--registry", type=Path)
     p = smoke_sub.add_parser("run")
-    p.add_argument("case_id")
+    p.add_argument("case_id", nargs="?")
+    p.add_argument("--platform", choices=["windows", "macos"])
+    p.add_argument("--tier", choices=["S0", "S1", "s0", "s1"])
+    p.add_argument("--registry", type=Path)
 
-    release_smoke = sub.add_parser("smoke")
-    release_sub = release_smoke.add_subparsers(dest="release_smoke_command")
-    release_sub.add_parser("s2")
     return parser
 
 
@@ -231,6 +241,51 @@ def handle_rpa(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int
 
 
 def handle_dev_smoke(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    from .smoke_registry import SmokeRegistry, SmokeRegistryError
+
+    if args.smoke_command in {"list", "validate", "docs", "run"}:
+        try:
+            registry = SmokeRegistry.load(getattr(args, "registry", None))
+            if args.smoke_command == "list":
+                cases = registry.list(platform=args.platform, tier=args.tier)
+                emit({"ok": True, "count": len(cases), "cases": [case.model_dump() for case in cases]}, as_json=True)
+                return 0
+            if args.smoke_command == "validate":
+                emit({"ok": True, "registry": str(registry.path), "count": len(registry.cases)}, as_json=True)
+                return 0
+            if args.smoke_command == "docs":
+                issues = registry.check_design_inventory()
+                emit({"ok": not issues, "issues": issues}, as_json=True)
+                return 0 if not issues else 1
+            if args.case_id:
+                cases = [registry.get(args.case_id)]
+            elif args.platform or args.tier:
+                cases = registry.list(platform=args.platform, tier=args.tier)
+            else:
+                raise SmokeRegistryError("run requires a case_id or --platform/--tier filter")
+            platform_name = "windows" if sys.platform == "win32" else "macos" if sys.platform == "darwin" else None
+            runnable = [case for case in cases if platform_name in case.platform]
+            if not runnable:
+                emit(
+                    {"ok": True, "status": "skipped", "cases": [case.model_dump() for case in cases], "platform": platform_name},
+                    as_json=True,
+                )
+                return 0
+            emit(
+                {
+                    "ok": False,
+                    "status": "unavailable",
+                    "error": "python_execution_service_not_implemented",
+                    "cases": [case.model_dump() for case in runnable],
+                    "next_actions": [f"adh dev run_python --file {case.script}" for case in runnable],
+                },
+                as_json=True,
+            )
+            return 2
+        except SmokeRegistryError as exc:
+            emit({"ok": False, "error": "invalid_smoke_registry", "message": str(exc)}, as_json=True)
+            return 2
+
     from .smoke import SmokeRunner, summarize
 
     runner = SmokeRunner()
@@ -250,10 +305,6 @@ def handle_dev_smoke(args: argparse.Namespace, parser: argparse.ArgumentParser) 
         result = {"ok": s0["ok"], "s0": s0, "s1": s1}
         emit(result, as_json=True)
         return 0 if s0["ok"] else 1
-    if args.smoke_command == "run":
-        result = runner.run_case(args.case_id)
-        emit(result.model_dump(), as_json=True)
-        return 1 if args.case_id.startswith("S0") and not result.ok else 0
     parser.error("missing smoke command")
     return 2
 
@@ -266,7 +317,4 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(0)
     if args.command == "dev":
         raise SystemExit(handle_dev(args, parser))
-    if args.command == "smoke" and args.release_smoke_command == "s2":
-        emit({"ok": False, "error": "S2 release smoke is outside the macOS MVP implementation."}, as_json=True)
-        raise SystemExit(1)
     parser.print_help()

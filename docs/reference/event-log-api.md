@@ -26,7 +26,6 @@ RPA generator 只能消费本文定义的 canonical JSONL。CLI 文本、stdout�
   "kind": "action.end",
   "actor": "agent_python",
   "entry_adapter": "cli",
-  "context_id": "ctx_01",
   "cell_id": "cell_42",
   "parent_event_id": "evt_000040",
   "payload": {},
@@ -39,12 +38,11 @@ RPA generator 只能消费本文定义的 canonical JSONL。CLI 文本、stdout�
 | `adh_version` | string | exact ADH release version |
 | `runtime_id` | string | exact installed runtime identity |
 | `event_id` | string | session 内唯一、不可复用 |
-| `session_id` | string | desktop session identity |
+| `session_id` | string | unified desktop/Python execution session identity |
 | `timestamp` | RFC 3339 string | UTC、毫秒精度 |
 | `kind` | enum string | 本文注册的 event kind |
 | `actor` | enum string | `agent_python`, `robot`, `system`, `user` |
 | `entry_adapter` | enum/null | `cli`, `mcp`, `robot`, `internal` |
-| `context_id` | string/null | Python context；Robot/direct system event 为 null |
 | `cell_id` | string/null | Python cell identity |
 | `parent_event_id` | string/null | action child event 指向 cell/Robot keyword parent |
 | `payload` | object | kind-specific DTO |
@@ -88,8 +86,7 @@ python.worker.reset
   "worker_generation": 3,
   "source_hash": "sha256:...",
   "source_summary": "for-loop: computer.scroll",
-  "timeout_ms": 30000,
-  "max_actions": 100
+  "timeout_ms": 30000
 }
 ```
 
@@ -116,7 +113,7 @@ v1 没有 `cancelled` cell status/event，也没有 approval event。
 
 ## 5. Action child events
 
-每个 `computer.*` 调用产生 `action.start`，并以 `action.end` 或 `action.error` 结束。它们是 RPA generator 的主要事实源。
+只有有副作用的 Computer method（包括 `launch_app`、`click`、`type_text`、`press_key`、`scroll`）产生 `action.start`，并以 `action.end` 或 `action.error` 结束。discovery method 不伪装成 action；`observe` 使用第 6 节独立事件。action events 是 RPA generator 的主要事实源。
 
 ```json
 {
@@ -188,7 +185,7 @@ robot.generate
 robot.validate
 ```
 
-Robot keyword event 使用 `actor=robot`、`entry_adapter=robot`，`context_id/cell_id=null`。调用 Computer SDK 的 keyword 将 action events 作为 child events，并通过 `parent_event_id` 关联 keyword event。
+Robot keyword event 使用 `actor=robot`、`entry_adapter=robot`、`cell_id=null`。调用 Computer SDK 的 keyword 将 action events 作为 child events，并通过 `parent_event_id` 关联 keyword event。
 
 ## 9. Ordering and durability
 
@@ -200,4 +197,10 @@ Robot keyword event 使用 `actor=robot`、`entry_adapter=robot`，`context_id/c
 
 ## 10. Conformance
 
-Contract tests至少覆盖：exact identity、cell/action parent-child、partial effects、policy deny、timeout、Robot keyword mapping、artifact reference、unknown-field handling，以及 RPA generator 拒绝非 canonical 输入。
+Conformance 按 milestone profile 执行，不得用尚未进入该 milestone 的 consumer 阻塞前置交付：
+
+- Windows M2/M3 profile：exact identity、cell/action parent-child 与 ordering、partial effects、policy deny、timeout、artifact reference、source/value redaction、crash durability、unknown-field handling。
+- Robot profile：在 Robot library 进入对应 milestone 后，增加 Robot keyword mapping。
+- RPA profile：在 generator 进入对应 milestone 后，增加 generator 拒绝非 canonical 输入。
+
+因此 Robot/RPA event tests 不进入 Windows first-usable M2 gate，但 schema 仍保留为后续规范定义。

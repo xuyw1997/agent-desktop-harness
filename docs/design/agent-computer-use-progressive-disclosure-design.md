@@ -65,7 +65,7 @@ for _ in range(8):
 - 裸 `element_index` 不能直接传给 action。
 - 动作失败抛 `ADHActionError`，未捕获时停止后续语句；agent 可用 `try/except` 明确继续。
 - cell 失败或 timeout 可能已有 partial effects，重试前必须重新 observe。
-- v1 不提供用户 cancellation；`close_session` 只关闭 idle context，busy 时返回 `context_busy`。
+- v1 不提供用户 cancellation；每个 session 最多一个 worker且不排队 cell，`close_session` 只关闭 idle session，busy 时返回 `session_busy`。
 
 ## 4. Observe 与 artifact 披露
 

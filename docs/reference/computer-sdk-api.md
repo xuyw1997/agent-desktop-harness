@@ -139,12 +139,16 @@ class LaunchResult:
 
 @dataclass(frozen=True)
 class SessionInfo:
-    id: str
+    session_id: str
     platform: Platform
+    worker_generation: int | None
+    status: Literal["ready"]
     started_at: str
 ```
 
 `SessionInfo.started_at` 使用 UTC RFC 3339 时间字符串。
+
+`worker_generation=None` 表示该 session 由 Robot/direct Computer SDK 使用且尚未启动 agent Python worker；`start_session` 创建的 execution session 必须返回非空 generation。一个 session 在任一时刻最多一个 worker。
 
 `AppRef.id` 是 `list_apps()` 返回的 canonical identifier。Windows 可以映射到 executable/AUMID identity；macOS 可以映射到 bundle identity。`WindowRef` 不包含 HWND、AXUIElement handle 或 screen-space window bounds；窗口在桌面上的 logical/physical bounds 只能作为平台 metadata/diagnostics。需要可操作坐标时先 `observe`，使用其 screenshot pixel space。
 
@@ -381,6 +385,49 @@ class Computer(Protocol):
 
     def verify(self, window: WindowRef, condition: Condition) -> VerificationResult: ...
 ```
+
+### 4.1 Windows first-usable readiness
+
+Windows alpha 保留上述完整 Python 类型表面，但只把以下 9 个方法标记为 ready；readiness 随当前 `adh_version` 整体发布，不引入独立 profile version 或 `contract_version`：
+
+```text
+connect
+list_windows
+get_window
+launch_app
+observe
+click
+type_text
+press_key
+scroll
+```
+
+首版 Windows 语义：
+
+- `launch_app` 支持明确 executable name/path、canonical app id、Windows `aumid` 和不经 shell 解释的 `args`；不要求完整 installed-app inventory。
+- `observe` 完整支持 `include_tree/include_screenshot`；`include_actions=True` 尚未 ready。
+- `click` 支持 `ElementRef` 和窗口截图实际像素坐标。
+- `type_text` 优先 UIA ValuePattern，必要时使用受审计 foreground keyboard。
+- `press_key` 支持单键、chord 和 key sequence；Windows first usable 不承诺 background keyboard injection。
+- `scroll` 支持 UIA ScrollPattern 或 foreground wheel，可在一个 Python cell 中用有界循环调用。
+- `delivery="auto"` 优先可靠 UIA semantic path，必要时进入受审计 foreground SendInput；`delivery="foreground"` 强制受审计 foreground path。
+- `delivery="background"` 尚未 ready，稳定抛 `background_unavailable`；首版不以 PostMessage background path 作为 ready 条件。
+- action 的 `verify="auto"` 与 `verify="none"` ready；显式 `verify="tree"` / `"screenshot"` 尚未 ready，返回 `platform_not_supported`。`auto` 可以在内部选择已实现的 UIA 或 screenshot verification，不承诺调用方指定 verification backend。
+- `click` ready forms 为 element 或 point；`type_text` ready forms 为 element 或当前窗口目标；`press_key` ready forms 为单键/chord `key` 或 sequence `keys`；`scroll` ready forms 为 element、point 或默认窗口中心。
+
+以下方法在 Windows alpha 暂不 ready：
+
+```text
+list_apps
+focus_window
+double_click
+perform_secondary
+set_value
+drag
+verify
+```
+
+它们不得以 no-op/stub 返回成功。非动作方法返回 `platform_not_supported`；动作方法抛 `ADHActionError(code="unsupported_action")`。`observe(include_actions=True)`、`delivery="background"` 和显式 `verify="tree"/"screenshot"` 按上述稳定错误失败。daemon 的 capability registry 同时生成 method 与 option readiness metadata；调用方不得根据 CLI help、方法是否存在或一次偶然成功来推断 readiness。
 
 ## 5. 应用、窗口与观察 API
 
@@ -664,8 +711,7 @@ DTO 不得包含 live native handle、Python object repr、未声明二进制数
 | `window_ambiguous` | 窗口匹配多个候选 | 增加查询条件 |
 | `launch_failed` | 应用启动失败 | 检查 identity/path/权限 |
 | `session_not_found` | 指定 ADH session 不存在 | 创建新 session |
-| `context_not_found` | 指定 Python execution context 不存在或已关闭 | `start_session` |
-| `context_busy` | context 有 running/queued cell，不能 reset/close | 等待 idle 或新建 session |
+| `session_busy` | session 已有一个 running cell，不能接受新 cell、reset 或 close | 等待当前 cell 结束或新建 session |
 | `version_mismatch` | 组件 `adh_version` 不完全一致 | upgrade/reinstall 全部组件 |
 | `runtime_identity_mismatch` | 组件 `runtime_id` 不完全一致 | repair/reinstall 完整 runtime |
 | `missing_snapshot` | ElementRef 的 snapshot 不存在 | `observe` |
@@ -685,10 +731,9 @@ DTO 不得包含 live native handle、Python object repr、未声明二进制数
 | `capture_unavailable` | 窗口不能截图 | 检查权限/恢复窗口 |
 | `observation_failed` | observation 失败 | 重新取得窗口并重试一次 |
 | `timeout` | cell 或动作超时 | 检查 partial effects |
-| `action_budget_exceeded` | cell 达到 max_actions | 拆分 cell |
 | `daemon_unavailable` | adhd 不可连接 | doctor/restart |
 | `driver_unavailable` | platform driver 不可连接 | doctor/repair |
-| `worker_crashed` | Python worker 异常退出 | reset context |
+| `worker_crashed` | Python worker 异常退出 | reset session |
 | `serialization_failed` | 结果不能安全序列化 | emit 可序列化 DTO |
 | `platform_not_supported` | 当前平台不支持参数/能力 | 使用平台支持项 |
 
@@ -696,38 +741,34 @@ DTO 不得包含 live native handle、Python object repr、未声明二进制数
 
 ## 9. Python Execution Service
 
-Python execution context 与桌面 ADH session 是两个不同的身份域：
+ADH 只使用一个统一的 session 身份域，不再定义独立 Python execution context：
 
-- `context_id` 标识一个类似 Jupyter kernel session 的 Python context、worker、globals 和串行 cell queue；
-- `desktop_session_id` 标识 daemon 中保存 observation、artifact 和 action event 的桌面 session；
-- 一个 context 创建时绑定一个 desktop session，生命周期内不得切换；
-- 一个 context 只拥有一个 worker，同一 context 的 cell 按到达顺序串行执行，不并行修改 globals；
-- 不同 context 可以并行，由各自 worker、budget 和 timeout 管理；
-- `reset_python` 只在指定 context idle 时重建 worker；`close_session` 只在 idle 时释放 context 和 worker。二者都不取消 running/queued cell。
+- `session_id` 同时标识 observation、snapshot、artifact、action event、Python worker 和持久 globals；
+- 每个 session 最多一个 `adh-python-worker.exe`，worker 只拥有该 session 的 globals/interpreter；
+- `adhd.exe` 是 session registry、session → worker mapping、worker generation、top-level execution lease 和 lifecycle 的唯一事实源；
+- `PythonExecutionService` 是 transport-neutral facade/client，不在 adapter 内保存另一套 session 状态；
+- 同一 session 同一时刻最多持有一个 top-level execution lease，不提供 FIFO queue；
+- 不同 session 可以各自在独立 worker 中执行；
+- `reset_python` 和 `close_session` 只允许作用于 idle session，不取消 running cell。
+
+Top-level execution lease 是统一互斥边界：`run_python` 在整个 cell 生命周期内持有 lease；该 cell 的 `computer.*` child call 只有携带 daemon 发放的 capability、`cell_id` 和 correlation id 时才允许在 lease 内受控重入。外部 Computer SDK/Robot 调用、第二个 cell、reset 和 close 在 lease 已占用时立即返回 `session_busy`。Direct SDK/Robot 的每个顶层 Computer call 也只在该次调用期间短暂持有同一 lease，结束后立即释放；任何路径都不排队。
+
+显式创建的 session 不设自动 TTL，只在 `close_session` 或 daemon shutdown 时关闭。daemon restart 后旧 `session_id` 返回 `session_not_found`，并清理 orphan worker/descendants。MCP connection 可以拥有一个 default session；CLI `--code/--file` 使用一次性 session，CLI REPL 在 REPL 生命周期内使用一个 persistent session。
 
 ### 9.1 Session lifecycle DTO
 
 ```python
 @dataclass(frozen=True)
 class StartSessionRequest:
-    desktop_session_id: str | None = None
     entry_adapter: Literal["cli", "mcp"] = "cli"
 
 @dataclass(frozen=True)
-class PythonSessionInfo:
-    context_id: str
-    desktop_session_id: str
-    worker_generation: int
-    status: Literal["ready"]
-    started_at: str
-
-@dataclass(frozen=True)
 class CloseSessionResult:
-    context_id: str
+    session_id: str
     status: Literal["closed"]
 ```
 
-`start_session()` 创建 context、启动 ADH 自带 runtime 的 worker，并创建或绑定一个 desktop session。v1 不提供用户 cancellation：当 context 正在执行或仍有 queued cell 时，`close_session()` 返回 `context_busy`；只允许关闭 idle context。关闭成功后终止 worker/descendants、清空 Python globals，但不删除 desktop session、event log、artifact，也不回滚任何副作用。timeout、进程崩溃和宿主进程退出仍触发内部强制清理，但不是用户可调用的 cancel contract。
+`start_session()` 创建唯一 session identity，并启动 ADH 自带 runtime 的 worker。v1 不提供用户 cancellation：session 正在执行 cell 时，`close_session()` 返回 `session_busy`。关闭成功后终止 worker/descendants、清空 active snapshot store 和 Python globals；已写入 event log/artifact retention store 的记录仍按 retention policy 保留，且不回滚任何副作用。
 
 ### 9.2 `CellRequest`
 
@@ -735,14 +776,13 @@ class CloseSessionResult:
 @dataclass(frozen=True)
 class CellRequest:
     code: str
-    context_id: str | None = None
+    session_id: str | None = None
     timeout_ms: int = 30_000
-    max_actions: int = 100
     result_mode: ResultMode = "last_expression"
     entry_adapter: Literal["cli", "mcp"] = "cli"
 ```
 
-`code` 必填；`timeout_ms` 和 `max_actions` 必须大于零；server 可以降低 budget。相同 `context_id` 复用 globals 和 worker generation，并通过该 context 已绑定的 desktop session 调用 `computer.*`。MCP 的 `context_id=None` 使用 connection-scoped default context，并在第一次调用时按 `start_session` 语义惰性创建；需要多个独立状态或显式释放资源的 agent 应调用 `start_session` / `close_session`。
+`code` 必填，`timeout_ms` 必须大于零。相同 `session_id` 复用 globals、worker generation、snapshot/artifact/event state；无法原子取得 session execution lease 时立即返回 `session_busy`，不得排队。MCP 的 `session_id=None` 使用 connection-scoped default session，并在第一次调用时按 `start_session` 语义惰性创建。
 
 ### 9.3 `CellResult`
 
@@ -757,10 +797,9 @@ class CellResult:
     adh_version: str
     runtime_id: str
     entry_adapter: Literal["cli", "mcp"]
-    context_id: str
+    session_id: str
     worker_generation: int
     cell_id: str
-    desktop_session_id: str
     status: CellStatus
     completed_action_count: int
     has_side_effects: bool
@@ -778,7 +817,7 @@ class CellResult:
 
 @dataclass(frozen=True)
 class ResetResult:
-    context_id: str
+    session_id: str
     status: Literal["reset"]
     worker_generation: int
 ```
@@ -786,7 +825,7 @@ class ResetResult:
 - `has_side_effects=True`：至少一个桌面动作开始执行。
 - `partial_effects=True`：cell 失败或超时，但此前至少一个动作已完成。
 - 成功完成全部动作时 `partial_effects=False`。
-- `completed_action_count` 只统计有 completed child event 的 `computer.*` 动作。
+- `completed_action_count` 只统计有 completed `action.end` child event 的有副作用方法；discovery 与 `observe` 不计入。
 - `last_value` 是最后 expression 的安全 JSON 序列化。
 - partial effects 后必须重新 observe，不能自动重跑整个 cell。
 - 未被 Python `try/except` 捕获的 `ADHActionError` 令 `status="error"`，并把异常的 `ErrorInfo` 写入 `CellResult.error`；已经完成的动作决定 `has_side_effects` 和 `partial_effects`。
@@ -803,14 +842,12 @@ MCP 默认只广告四个 execution tools。桌面操作仍通过 `run_python` �
 ```json
 {
   "type": "object",
-  "properties": {
-    "desktop_session_id": {"type": ["string", "null"]}
-  },
+  "properties": {},
   "additionalProperties": false
 }
 ```
 
-返回 `PythonSessionInfo`。未指定 `desktop_session_id` 时创建或复用 adapter 的当前 desktop session，但新建独立 Python context。
+返回统一 `SessionInfo`。一个 session 同时承载桌面状态与唯一 Python worker，不再维护第二套 execution-session DTO。
 
 ### 10.2 `run_python`
 
@@ -821,9 +858,8 @@ MCP 默认只广告四个 execution tools。桌面操作仍通过 `run_python` �
   "type": "object",
   "properties": {
     "code": {"type": "string", "minLength": 1},
-    "context_id": {"type": ["string", "null"]},
+    "session_id": {"type": ["string", "null"]},
     "timeout_ms": {"type": "integer", "minimum": 1, "default": 30000},
-    "max_actions": {"type": "integer", "minimum": 1, "default": 100},
     "result_mode": {
       "type": "string",
       "enum": ["last_expression", "none"],
@@ -849,17 +885,17 @@ MCP 默认只广告四个 execution tools。桌面操作仍通过 `run_python` �
 {
   "type": "object",
   "properties": {
-    "context_id": {"type": ["string", "null"]}
+    "session_id": {"type": ["string", "null"]}
   },
   "additionalProperties": false
 }
 ```
 
-`context_id=null` 表示当前 MCP connection 的默认 context。返回：
+`session_id=null` 表示当前 MCP connection 的默认 session。返回：
 
 ```json
 {
-  "context_id": "ctx_01",
+  "session_id": "s_001",
   "status": "reset",
   "worker_generation": 4
 }
@@ -867,7 +903,7 @@ MCP 默认只广告四个 execution tools。桌面操作仍通过 `run_python` �
 
 返回 JSON 是 `ResetResult` 的序列化形式。
 
-reset 只允许在 context idle 时执行；存在 running/queued cell 时返回 `context_busy`。成功时终止旧 worker/descendants并清空 globals 和输出 buffer，但不清空 session、event log 或 artifacts，不回滚桌面或普通 Python 副作用。旧 `WindowRef`、`Observation` 和 `ElementRef` 不保证跨 generation 有效。
+reset 只允许在 session idle 时执行；存在 running cell 时返回 `session_busy`。成功时终止旧 worker/descendants并清空 globals 和输出 buffer，但保留 session identity、event log 和 retained artifacts，不回滚桌面或普通 Python 副作用。旧 `WindowRef`、`Observation` 和 `ElementRef` 不保证跨 generation 有效。
 
 ### 10.4 `close_session`
 
@@ -877,13 +913,13 @@ reset 只允许在 context idle 时执行；存在 running/queued cell 时返回
 {
   "type": "object",
   "properties": {
-    "context_id": {"type": ["string", "null"]}
+    "session_id": {"type": ["string", "null"]}
   },
   "additionalProperties": false
 }
 ```
 
-`context_id=null` 表示当前 MCP connection 的 default context。返回 `CloseSessionResult`。关闭后再次使用同一个显式 `context_id` 返回 `context_not_found`；default context 可以在下一次 `run_python` 时重新惰性创建。
+`session_id=null` 表示当前 MCP connection 的 default session。返回 `CloseSessionResult`。关闭后再次使用同一个显式 `session_id` 返回 `session_not_found`；default session 可以在下一次 `run_python` 时重新惰性创建。
 
 ## 11. CLI、MCP 与 Robot 映射
 

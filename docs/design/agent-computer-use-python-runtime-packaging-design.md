@@ -113,7 +113,7 @@ MCP run_python ─────┘
 “共享 runtime”表示共享同一版本和文件层，不表示所有组件运行在同一进程：
 
 - CLI/MCP frontend 可以是不同进程。
-- 每个 persistent execution context 可以有独立 worker。
+- 每个 persistent ADH session 最多一个独立 worker；不定义额外 execution context。
 - Robot task 可以由独立 runner 进程执行。
 - Windows daemon/driver 与 macOS `ADH.app` native backend 不嵌入 CPython 执行 agent code。
 
@@ -140,7 +140,7 @@ ADH/
     THIRD_PARTY_NOTICES.txt
 ```
 
-`adh.exe`、MCP adapter、worker 和 Robot runner 通过 install root 定位 `python-runtime`，不根据 cwd 猜测路径。
+Windows 的 `adh.exe` 与 `adh-python-worker.exe` 使用 `CreateProcessW` 启动真实 install root 下固定 sibling `python-runtime\python.exe` 和固定 module；不在 Rust launcher 内加载 `python312.dll`。launcher 使用隔离环境，转发 stdio、Unicode argv、exit code 与 console control，并把 Python child 放入对应 Job Object。MCP adapter、worker 和 Robot runner 都通过 install root 定位 `python-runtime`，不根据 cwd、PATH、venv 或系统 Python 猜测路径。
 
 ### 3.2 macOS
 
@@ -180,7 +180,7 @@ RPA generator
 runtime manifest / license / SBOM metadata
 ```
 
-正式 runtime 不在安装后原地执行 `pip install`。升级 base layer 只能通过 ADH upgrade/reinstall，以保证签名、checksum 和 SBOM 仍然成立。
+正式 runtime 不在安装后原地执行 `pip install`。base layer 变化只能发布并安装一个新的完整 ADH artifact，以保证签名、checksum 和 SBOM 仍然成立；不得单独替换 Python DLL 或 package。
 
 base runtime 在运行时不可修改：不得把 `__pycache__`、pip cache、temp、session artifact 或 Robot output 写回 install root。所有可写内容统一进入 `<ADH_DATA_ROOT>`：macOS/Linux 为 `~/.adh`，Windows 为 `%LOCALAPPDATA%\ADH`。
 
@@ -226,7 +226,7 @@ ctypes
 保留独立 worker 的原因：
 
 - persistent globals；
-- CLI/MCP context 隔离；
+- CLI/MCP session/worker 隔离；
 - timeout 与故障清理；
 - crash recovery；
 - stdout/stderr/result capture；
@@ -242,7 +242,7 @@ agent host / Codex / enterprise sandbox
   → 决定 Python 可访问的文件、网络、进程和系统资源
 
 ADH Python Execution Service
-  → 提供代码执行、context、timeout、结果和事件关联
+  → 提供代码执行、session、timeout、结果和事件关联
 
 computer.* / daemon policy
   → 只约束并审计经 ADH Computer SDK 发出的桌面动作
@@ -276,7 +276,7 @@ MCP per-server interpreter/environment override
 
 worker 启动时使用隔离配置：忽略激活的 venv、global user site 和外部 `PYTHONPATH`，并验证 executable、ABI、runtime manifest、base package lock 与当前 ADH release 一致。这里限制的是环境身份和可复现性，不限制 trusted Python 对文件、网络、subprocess、ctypes 或 workspace 外路径的正常访问。
 
-需要新增第三方包时，必须更新 `python-base-requirements.lock` 并发布新的 ADH artifact；不能在已安装 runtime 上原地 `pip install`。context/session 只隔离 globals 和 worker 生命周期，不创建或选择另一套 Python 环境。
+需要新增第三方包时，必须更新 `python-base-requirements.lock` 并发布新的 ADH artifact；不能在已安装 runtime 上原地 `pip install`。session 只隔离 globals 和 worker 生命周期，不创建或选择另一套 Python 环境。
 
 `pyproject.toml` 声明产品依赖的兼容版本范围以及 dev/test extras；`packaging/python-base-requirements.lock` 锁定产品 runtime 的全部精确版本与 hashes。CI 从二者生成 dependency inventory 并验证：每个 direct dependency 位于声明范围内、lock 无遗漏/多余 direct dependency、release bundle 与 lock 完全一致。
 
@@ -302,7 +302,11 @@ worker 启动时使用隔离配置：忽略激活的 venv、global user site 和
 }
 ```
 
-manifest 是 `doctor`、release gate、SBOM 和 bug report 的共同事实来源。
+`runtime_id` 只由 `adh_version`、platform、architecture、pinned Python provider artifact SHA-256 和 base package lock SHA-256 这五个锁定输入的 canonical JSON SHA-256 派生。canonical JSON 使用 UTF-8、字段名升序、无空白；生成结果再写入 `runtime-manifest.json`。`runtime_id` 不得依赖 manifest 自身的 checksum、payload manifest 或 ZIP/TGZ checksum，因此不存在自引用。
+
+`runtime-manifest.json` 是 Python provider、ABI、locks、runtime identity、Doctor 和 SBOM 的事实来源；它在 ADH binaries 签名前生成，不包含 ADH EXE 的最终文件 hash。
+
+Windows 签名完成后另生成 `payload-manifest.json`，覆盖 canonical payload 中除 manifest 自身之外每个最终文件的 path/size/sha256，并关联 `runtime_id`、四个 PE version/build identities 和 upstream runtime checksum。渠道 ZIP/npm 只能封装该 payload，不能改变 payload 内文件；外层 ZIP/TGZ checksum 覆盖 manifest 文件本身，渠道 archive checksum 不进入 runtime identity。
 
 ## 8. Build 与供应链
 
@@ -318,7 +322,9 @@ Release CI 顺序：
 7. Remove build-only caches and credentials.
 8. Generate runtime manifest, THIRD_PARTY_NOTICES and SBOM entries.
 9. Run import/stdlib/native-extension smoke.
-10. Sign/package platform artifacts.
+10. Sign/notarize ADH-owned platform binaries.
+11. Generate final payload manifest over signed bytes.
+12. Package channel archives, generate their checksums, run packaged gates, and publish the exact tested artifacts.
 ```
 
 CI 不允许使用“最新”URL或未固定 checksum。下载失败时 release 必须失败，不能退回 runner 上的系统 Python。
@@ -346,7 +352,7 @@ packaging/python-base-requirements.lock
 
 正式文档不能把 pipx/uv 的成功当成 ZIP/npm/Cask runtime gate 的替代。
 
-## 10. 更新、漏洞与回滚
+## 10. 安全更新发布与完整重装
 
 Python patch、OpenSSL、SQLite、libffi 或 base package 出现安全更新时：
 
@@ -354,17 +360,22 @@ Python patch、OpenSSL、SQLite、libffi 或 base package 出现安全更新时�
 update runtime lock
   → build all platform/arch variants
   → run CLI/MCP parity
-  → run Robot/RPA smoke
-  → regenerate SBOM/checksums
-  → sign/notarize
-  → publish as ADH patch release
+  → run each channel's applicable canonical gates
+  → generate runtime manifest + SBOM
+  → sign/notarize ADH-owned binaries
+  → generate final payload manifest
+  → package ZIP/TGZ and generate channel checksums
+  → run packaged clean-environment gates
+  → publish the exact tested artifacts as ADH patch release
 ```
 
 Computer API、Python execution、daemon protocol 与 DoctorReport 不维护独立 contract version；所有组件必须与 manifest 中的 `adh_version` 和 `runtime_id` 完全一致，否则拒绝执行。
 
-升级前 updater 必须停止全部 ADH-owned processes，包括 CLI worker、MCP server、Robot runner、daemon 和 driver。若无法在有界时间内确认全部停止，升级直接失败，不覆盖任何文件。
+Windows alpha 不包含 in-product updater、原位 upgrade orchestration 或自动 rollback。支持的版本变更流程是停止全部 ADH-owned processes，完整卸载旧 payload，再安装新的完整 ZIP/npm artifact。ADH 管理的 dev install 和 npm lifecycle 发现 daemon、driver、worker、MCP server 或 CLI session 仍在运行时必须拒绝并给出停止命令；不得自动终止进程后继续覆盖。
 
-安装路径在升级前后保持不变。updater 在同一 install root 的受控临时 staging 中完成下载、checksum、manifest、签名与 runtime identity 校验；校验通过后才替换完整 payload。替换失败时恢复旧 payload，并再次验证旧 `adh_version + runtime_id`。回滚只能恢复一个完整、已签名、manifest 匹配的旧 ADH artifact，不能单独替换 `python312.dll`、base package 或 macOS runtime library。
+Windows ZIP 是 unmanaged portable 渠道，contract 只要求解压到新的或已清空的 install root、运行、执行 `adh stop`，再由用户删除整个目录；ADH 不声称能阻止 Explorer/PowerShell 强制删除运行中的 ZIP 目录。npm alpha 只保证完整 uninstall 后再 install，不承诺 `npm update` 期间保持服务可用。安装失败时报告失败并保持 `ready=false`，不执行自动 rollback。用户若要回到旧版本，必须重新安装一个完整、已签名且 manifest 匹配的旧 artifact；这被视为手工 reinstall，不是产品 rollback 功能。
+
+Windows manifest 分层固定为：签名前生成的 `runtime-manifest.json` 只描述 Python provider/ABI/locks/runtime identity，不记录会被 Authenticode 改写的 ADH EXE hash；四个 ADH EXE 签名后生成 `payload-manifest.json`，覆盖最终 payload 全部文件 hash；ZIP/TGZ checksum 最后生成。第三方 `python.exe`、DLL、PYD 不使用 ADH 证书重签，但必须由 pinned upstream checksum、payload manifest 和 SBOM 覆盖。
 
 ## 11. Doctor 与诊断
 
@@ -425,7 +436,7 @@ pipx/uv/source 未 stage embedded runtime 时只报告 developer tooling，不�
 - trusted worker 能执行 import、workspace 文件、subprocess 和 loop；
 - timeout/crash/host-exit 能终止 worker 及其后代进程并释放输入状态；
 - base runtime 运行时保持不可修改，pycache/temp/Robot output 均位于 `<ADH_DATA_ROOT>`；
-- upgrade 在 ADH-owned process 无法停止时拒绝，并验证 staging replacement/rollback；
+- Windows ZIP 执行新/空目录→run→`adh stop`→删除目录；npm/dev managed lifecycle 在 ADH-owned process 仍运行时拒绝受支持的 uninstall/overwrite；完整 reinstall 后重新验证 manifest 和 exact identity；
 - 激活的 venv、user site 和外部 `PYTHONPATH` 不改变 worker runtime/package identity；
 - ZIP/npm/Cask/DMG 不依赖系统 Python；
 - SBOM、notice、checksum 和签名覆盖 runtime payload。
@@ -443,11 +454,13 @@ pipx/uv/source 未 stage embedded runtime 时只报告 developer tooling，不�
 7. 加入忽略 venv/user site/`PYTHONPATH` 的固定环境 gate。
 8. 更新 npm/ZIP/Cask/DMG package gate。
 9. 把 pipx/uv 明确标记为 developer tooling，并在未 stage embedded runtime 时禁用 agent execution。
-10. 加入 Python runtime patch update/rollback runbook。
+10. 加入 Python runtime patch release + full reinstall runbook；Windows alpha 明确不提供 updater/rollback。
 
 ## 14. 不做的事
 
 M0-M4 不做：
+
+- in-product updater、自动原位升级和自动 rollback；
 
 - 把 CPython runtime 打进普通 pure-Python wheel；
 - 在正式包中回退到系统 Python；

@@ -46,7 +46,7 @@ reset_python
 close_session
 ```
 
-CLI 对应入口是 `adh python`，MCP 对应入口是 `start_session` / `run_python` / `reset_python` / `close_session`。它们调用同一个 `PythonExecutionService`，使用同一个 cell compiler、worker manager、固定 ADH runtime、budget、timeout 和 cell result schema。CLI 不通过 MCP，MCP 也不通过 CLI。
+CLI 对应入口是 `adh python`，MCP 对应入口是 `start_session` / `run_python` / `reset_python` / `close_session`。它们调用同一个 `PythonExecutionService`，使用同一个 cell compiler、worker manager、固定 ADH runtime、timeout 和 cell result schema。CLI 不通过 MCP，MCP 也不通过 CLI。
 
 `reset_python` 是 MCP 的故障恢复和清空 globals 工具；CLI REPL 提供等价的 reset 命令。target management、observe 和 action 全部通过 cell 内的 `computer.*` 完成。
 
@@ -98,32 +98,33 @@ has_side_effects=true|false
 
 文档和 skill 不得把 Python cell 描述成 transaction。
 
-### 2.3 Execution context 生命周期
+### 2.3 Session 与 worker 生命周期
 
-Python execution context 参考 Jupyter kernel session，但不复用桌面 ADH session 的身份：
+ADH 不定义独立 execution context。`session_id` 同时标识桌面状态、事件、artifact、唯一 worker 和 Python globals：
 
 ```text
-context_id
-  → Python worker + globals + cell queue + worker_generation
-
-desktop_session_id
+session_id
+  → daemon-owned session registry + top-level execution lease + worker mapping + worker_generation
   → observations + snapshots + artifacts + action events
+
+adh-python-worker.exe
+  → 该 session 的 Python globals + interpreter state
 ```
 
-一个 context 在 `start_session` 时绑定一个 desktop session，生命周期内不得换绑。每个 context 只拥有一个 worker，同一 context 的 cells 按到达顺序串行执行；不同 context 才允许并行。持久性由 entry adapter 决定：
+`adhd.exe` 是 session/worker lifecycle 与 top-level execution lease 的权威 owner；`PythonExecutionService` 是 CLI/MCP 共用的 transport-neutral facade。同一 session 不设置 queue：cell 持有 lease 时，只允许携带当前 cell capability/correlation 的 `computer.*` child call 重入；外部 SDK/Robot 和后续 `run_python/reset/close` 立即返回 `session_busy`。Direct SDK/Robot 顶层调用在单次请求期间短暂持有同一 lease。不同 session 可以独立执行。session 形态：
 
 ```text
 adh python --code / --file
-  → 单次 execution context，结束后 worker 退出
+  → 一次性 session，结束后关闭 worker
 
 adh python
-  → REPL execution context，globals 在 REPL 生命周期内保留
+  → REPL session，globals 在 REPL 生命周期内保留
 
 MCP run_python
-  → connection-scoped default context，或由 start_session 显式创建的 context
+  → connection-scoped default session，或由 start_session 显式创建的 session
 ```
 
-三种形态由同一个 `PythonExecutionService` 创建 context。允许下面的对象在持久 context 内跨 cell 存活：
+显式 session 不设自动 TTL，只由 `close_session` 或 daemon shutdown 清理；daemon restart 后旧 id 返回 `session_not_found`。MCP default session 在连接关闭时释放，CLI REPL session 在 REPL 退出时释放。允许下面的对象在 persistent session 内跨 cell 存活：
 
 ```python
 window
@@ -133,12 +134,12 @@ state
 
 agent 生命周期方法：
 
-- `start_session(desktop_session_id=None)`：创建 context 和 worker，返回独立 `context_id`；
-- `reset_python(context_id)`：仅在 context idle 时保留绑定、重建 worker 并清空 globals；busy 时返回 `context_busy`；
-- `close_session(context_id)`：仅在 context idle 时终止 worker/descendants 并释放 context；busy 时返回 `context_busy`；
-- `run_python(context_id=None, ...)`：未给 context 时使用 connection default context，并按 start 语义惰性创建。
+- `start_session()`：创建 session 和唯一 worker，返回 `session_id`；
+- `reset_python(session_id)`：仅在 session idle 时保留 session identity、重建 worker并清空 globals；busy 时返回 `session_busy`；
+- `close_session(session_id)`：仅在 session idle 时终止 worker/descendants并关闭 session；busy 时返回 `session_busy`；
+- `run_python(session_id=None, ...)`：未给 id 时使用 connection default session，并按 start 语义惰性创建。
 
-close/reset 都不删除 desktop session、event log 或 artifacts，也不回滚已经发生的桌面或普通 Python 副作用。
+close/reset 都不回滚已经发生的桌面或普通 Python 副作用。reset 保留 event log 与 retained artifacts；close 清空 active snapshot store，但 retained event/artifact 仍按 retention policy 保存。
 
 但 `WindowRef`、`Observation`、`ElementRef` 都只是可重验证的数据对象：
 
@@ -151,8 +152,9 @@ close/reset 都不删除 desktop session、event log 或 artifacts，也不回�
 
 ```text
 CLI adh python ─┐
-                ├→ Python Execution Service → trusted worker + Computer binding
+                ├→ PythonExecutionService facade → adhd session protocol
 MCP run_python ─┘
+                                           └→ trusted worker + Computer binding
 
 Robot library ──────→ Computer SDK → daemon
 ```
@@ -309,9 +311,9 @@ while True:
 from adh.sdk import ADHActionError
 
 try:
-    computer.click(window, element=state.element(12), verify="tree")
+    computer.click(window, element=state.element(12), verify="auto")
 except ADHActionError as exc:
-    state = computer.observe(window, include_actions=True)
+    state = computer.observe(window, include_actions=False)
     emit({"error": exc.info, "state": state})
 ```
 
@@ -326,9 +328,8 @@ CLI 和 MCP adapter 都把输入归一化成：
 ```python
 CellRequest(
     code: str,
-    context_id: str | None,
+    session_id: str | None,
     timeout_ms: int,
-    max_actions: int,
     result_mode: str,
     entry_adapter: Literal["cli", "mcp"],
 )
@@ -346,14 +347,14 @@ PythonExecutionService.execute_cell(request) -> CellResult
 
 ```bash
 adh python
-adh python --code "computer.list_apps()"
+adh python --code "computer.list_windows()"
 adh python --file workflow.py
-adh python --desktop-session s_001 --file workflow.py
-adh python session start --desktop-session s_001
-adh python session close <context_id>
+adh python --session s_001 --file workflow.py
+adh python session start
+adh python session close <session_id>
 ```
 
-`--code` / `--file` 默认使用与 MCP 相同的 trusted worker。它们允许完整 Python，包括 import、文件、网络、subprocess 和 ctypes；是否成功由 agent host/OS 权限决定。REPL 的 reset 命令调用 `PythonExecutionService.reset_context()`。
+`--code` / `--file` 默认使用与 MCP 相同的 trusted worker。它们允许完整 Python，包括 import、文件、网络、subprocess 和 ctypes；是否成功由 agent host/OS 权限决定。REPL 的 reset 命令调用 `PythonExecutionService.reset_session()`。
 
 ### 4.3 MCP `run_python`
 
@@ -363,14 +364,11 @@ adh python session close <context_id>
 {
   "code": "for _ in range(8):\n    computer.scroll(window, dy=720)",
   "timeout_ms": 30000,
-  "max_actions": 100,
   "result_mode": "last_expression"
 }
 ```
 
-`timeout_ms` 和 `max_actions` 是请求上限，不是调用方绕过服务端限制的授权。服务端可降低它们。
-
-多 cell agent workflow 应先调用 `start_session` 并把返回的 `context_id` 传给每次 `run_python`；简单单 context workflow 可以省略，由 MCP connection 惰性持有 default context。相同 context 上的并发调用进入 FIFO queue，不并行修改 globals。
+`timeout_ms` 是请求上限。多 cell agent workflow 可以先调用 `start_session` 并把返回的 `session_id` 传给每次 `run_python`；简单 workflow 可以省略，由 MCP connection 惰性持有 default session。同一 session 不接受并发或排队 cell，busy 时立即返回 `session_busy`。
 
 返回：
 
@@ -383,10 +381,9 @@ adh python session close <context_id>
     "adh_version": "0.1.0",
     "runtime_id": "adh-python-cp312-win-x64-0.1.0",
     "entry_adapter": "mcp",
-    "context_id": "ctx_01",
+    "session_id": "s_001",
     "worker_generation": 1,
     "cell_id": "cell_0042",
-    "desktop_session_id": "s_001",
     "status": "ok",
     "completed_action_count": 8,
     "has_side_effects": true,
@@ -409,11 +406,11 @@ adh python session close <context_id>
 
 ### 4.4 MCP session lifecycle
 
-`start_session` 创建类似 Jupyter kernel 的 persistent context，返回 `context_id`、`desktop_session_id` 和初始 `worker_generation`。
+`start_session` 创建同时承载桌面状态与 Python globals 的 persistent session，返回 `session_id` 和初始 `worker_generation`。
 
 `reset_python`：
 
-- 只在 context idle 时终止当前 worker；running/queued 时返回 `context_busy`；
+- 只在 session idle 时终止当前 worker；running 时返回 `session_busy`；
 - 清空 globals 和 stdout；
 - 启动新的 trusted worker；
 - 不清空 ADH session、event log 或桌面副作用；
@@ -421,7 +418,7 @@ adh python session close <context_id>
 
 worker 崩溃、超时或违反资源限制后必须自动 reset。旧 `WindowRef` / `Observation` 不跨 generation 自动恢复；agent 应重新获取 window 并 observe。
 
-`close_session` 只关闭 idle context，并终止其 worker 与后代进程。context 存在 running 或 queued cell 时返回 `context_busy`，不得终止或丢弃它们；v1 不提供用户 cancellation。关闭后的显式 `context_id` 不会自动复活；再次执行必须先 `start_session`。timeout、worker crash 和 MCP host 进程退出仍可触发内部强制 cleanup，但不构成用户可调用的 cancel contract。
+`close_session` 只关闭 idle session，并终止其 worker 与后代进程。session 存在 running cell 时返回 `session_busy`；v1 不提供用户 cancellation。关闭后的 `session_id` 不会自动复活；再次执行必须先 `start_session`。timeout、worker crash 和 MCP host 进程退出仍可触发内部强制 cleanup，但不构成用户可调用的 cancel contract。
 
 ## 5. Runtime 与进程隔离
 
@@ -429,17 +426,18 @@ Windows 增加共享 execution service 和一个逻辑 worker 进程：
 
 ```text
 CLI Adapter ─┐
-             ├→ PythonExecutionService → WorkerManager
-MCP Adapter ─┘                  ↓ daemon client
-                            adhd.exe
-                              ├─ supervises adh-python-worker.exe
-                              │       └─ private capability calls → adhd.exe
-                              └─ supervises adh-windows-driver.exe
+             ├→ PythonExecutionService facade → daemon session client
+MCP Adapter ─┘                              ↓
+                                        adhd.exe
+                                          ├─ owns session registry/execution lease/generation
+                                          ├─ supervises adh-python-worker.exe
+                                          │       └─ private capability calls → adhd.exe
+                                          └─ supervises adh-windows-driver.exe
 ```
 
 `adh-python-worker.exe` 是产品打包名。开发期允许由同一 embedded Python distribution 以内部入口启动，但 release artifact 必须把它作为可检查、可签名、可单独终止的进程身份。
 
-Python 侧 `WorkerManager` 是 daemon worker protocol 的 client/orchestrator；真正创建 Job Object/process group、进程和 `computer.*` capability 的是 `adhd.exe`。worker 使用当前用户 token。CLI/MCP 共用 Python execution orchestration，同时不会把 Windows 进程生命周期逻辑复制到两个 frontend。
+Python 侧 `WorkerManager` 是 daemon session/worker protocol 的 client facade；真正拥有 session registry、top-level execution lease、worker generation，并创建 Job Object/process group、进程和 `computer.*` capability 的是 `adhd.exe`。worker 使用当前用户 token。CLI/MCP 共用 Python execution facade，同时不会把 Windows 状态和进程生命周期逻辑复制到两个 frontend。
 
 Robot 不启动 cell worker：
 
@@ -642,25 +640,11 @@ release package 增加同等 artifact，并要求：
 }
 ```
 
-## 11. 迁移顺序
+## 11. Implementation Plan
 
-Windows first usable 按以下顺序加入 code-first：
+Windows Python code-first 的阶段依赖、backlog ID、module/test 映射和完成标准统一见 [`agent-computer-use-windows-implementation-plan.md`](agent-computer-use-windows-implementation-plan.md)。该文件是实施顺序的唯一事实源；本文只维护 execution contract。
 
-1. 先稳定 `adh.sdk.Computer` DTO 和 named pipe client。
-2. 用 Python cell contract tests 证明 SDK 不丢 action path / policy 字段；不实现单动作 CLI。
-3. Robot `ADHLibrary` 直接复用同一个 SDK adapter，contract 见 `docs/reference/robot-library-api.md`。
-4. 按 `agent-computer-use-python-runtime-packaging-design.md` 打包 pinned CPython 3.12 base runtime。
-5. 定义 transport-neutral `CellRequest` / `CellResult` 和 `PythonExecutionService`。
-6. 实现单次、无持久 globals 的 trusted worker，同时打通 `adh python --code` 与 MCP `run_python` → `computer.observe`。
-7. 加入独立 `context_id`、串行 cell queue、持久 globals、last expression、`emit`、CLI REPL reset，以及 MCP `start_session` / `reset_python` / `close_session`。
-8. 加入完整 import/file/network/subprocess、固定 environment identity、timeout、故障清理和 partial-effect response smoke。
-9. 加入 source span / control context instrumentation，以及 `entry_adapter` 日志字段。
-10. CLI 把 CellResult 映射为 stdout/stderr/exit code；MCP 映射为 content/structuredContent，并做 contract parity test。
-11. MCP 默认只广告 `start_session` / `run_python` / `reset_python` / `close_session`；CLI 把 `adh python` 作为主要入口。
-12. 删除 legacy/single-action CLI 与 MCP action tools；诊断统一通过 `adh dev run_python` 或诊断脚本。
-13. RPA generator 使用 `computer.*` child action events + control context 生成 Robot 候选控制流。
-
-完成第 1 到第 8 步，并通过 CLI/MCP parity 与 trusted runtime smoke 后，才算 Python code-first 的 Windows M2 最小闭环。控制流 instrumentation 和 RPA 抽象进入 M4 RPA generator alpha。
+本文件的 DTO/codec 在 Stage 1 固定；runtime/environment/worker 与 daemon session/worker core 对应 Stage 5，Execution Service facade、CLI/MCP adapter 和 canonical smoke 对应 Stage 6。Robot keyword parity 与 RPA generator 不进入当前短期 Windows gate。
 
 ## 12. 明确不做
 

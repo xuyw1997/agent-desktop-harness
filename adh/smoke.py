@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,7 +36,6 @@ class SmokeRunner:
             ("S1-02", "combo key", self.s1_combo_key),
             ("S1-03", "click button / invoke control", self.s1_calculator),
             ("S1-04", "stale element after UI change", self.s1_stale),
-            ("S1-05", "artifact search for large tree", self.s1_artifact_search),
             ("S1-06", "policy block with real sensitive app", self.s1_policy_block),
             ("S1-07", "RPA draft from real session log", self.s1_rpa),
         ]
@@ -55,7 +53,6 @@ class SmokeRunner:
             "S1-02": ("combo key", self.s1_combo_key),
             "S1-03": ("click button / invoke control", self.s1_calculator),
             "S1-04": ("stale element after UI change", self.s1_stale),
-            "S1-05": ("artifact search for large tree", self.s1_artifact_search),
             "S1-06": ("policy block with real sensitive app", self.s1_policy_block),
             "S1-07": ("RPA draft from real session log", self.s1_rpa),
         }
@@ -216,24 +213,6 @@ class SmokeRunner:
             name="stale element after UI change",
             ok=ok,
             details=f"first={first.snapshot_id} latest={second.snapshot_id} error={result.error}",
-        )
-
-    def s1_artifact_search(self) -> SmokeCaseResult:
-        self.backend.launch("System Settings")
-        obs = self.backend.observe("System Settings", max_lines=20)
-        tree = obs.artifacts.get("tree", "")
-        rg = shutil.which("rg")
-        found = False
-        if rg and tree:
-            proc = subprocess.run([rg, "-n", "Privacy|Accessibility|Display|隐私|辅助|显示|显示器", tree], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            found = proc.returncode == 0
-        ok = obs.truncated and bool(tree) and Path(tree).exists() and bool(rg) and found
-        return SmokeCaseResult(
-            id="S1-05",
-            name="artifact search for large tree",
-            ok=ok,
-            details=f"truncated={obs.truncated} rg={bool(rg)} search_found={found}",
-            artifacts=obs.artifacts,
         )
 
     def s1_policy_block(self) -> SmokeCaseResult:

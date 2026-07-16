@@ -205,7 +205,7 @@ agent-computer-use-windows-python-execution-design.md
                 │ code cells                    │ semantic calls
 ┌───────────────▼────────────────────┐           │
 │       Python Execution Service     │           │
-│ trusted worker / runtime / context │           │
+│ trusted worker / runtime / session │           │
 │ timeout / result serialization     │           │
 └───────────────┬────────────────────┘           │
                 └───────────────┬────────────────┘
@@ -469,8 +469,8 @@ adh describe <tool>
 adh install mcp --client codex|claude|cursor
 adh python                              # persistent trusted REPL
 adh python --file workflow.py
-adh python --code "computer.list_apps()"
-adh python --desktop-session s_001 --file workflow.py
+adh python --code "computer.list_windows()"
+adh python --session s_001 --file workflow.py
 ```
 
 `adh python` 是 CLI 的核心 code-first trusted Python 入口，不只是开发/debug 命令：
@@ -479,7 +479,7 @@ adh python --desktop-session s_001 --file workflow.py
 - `--code` 执行一个 trusted cell，执行完退出。
 - `--file` 按同一 trusted cell contract 执行文件。
 - import、文件、网络、subprocess、ctypes 等能力由 agent host/OS 权限决定，ADH 不做 Python sandbox。
-- `--desktop-session` 只绑定已有 ADH desktop session；Python globals 属于独立 `context_id`，不能从 desktop session log 猜测或恢复 Python object。
+- `--session` 连接已有统一 ADH session；该 session 最多一个 worker，Python globals、desktop state、event 和 artifact 共用同一个 `session_id`。
 - CLI adapter 调用 `PythonExecutionService.execute_cell()`；不得启动 MCP server 或走 `tools/call`。
 
 所有 `adh python`、MCP 和发布版 Robot/RPA execution 都只使用 ADH 自带的固定 Python/runtime environment。开发者可以在 host Python 中 import `adh.sdk` 做 SDK 单元测试，但该环境不能作为 agent execution worker，也不能广告 `run_python` capability。
@@ -489,7 +489,7 @@ adh python --desktop-session s_001 --file workflow.py
 CLI 不提供 `adh observe`、`adh click`、`adh type-text`、`adh scroll`、`adh screenshot`、`adh apps list` 等单动作命令，也不为开发模式维护第二套 `adh dev <action>` 命令。观察、目标选择、截图和动作统一通过 `adh python` 中的 `computer.*` API 组合：
 
 ```bash
-adh python --code 'apps = computer.list_apps(); emit(apps)'
+adh python --code 'windows = computer.list_windows(); emit(windows)'
 adh python --file workflows/invoice.py
 adh dev run_python --file tests/smoke/scripts/S1-03.py
 ```
@@ -540,7 +540,7 @@ reset_python
 close_session
 ```
 
-MCP adapter 把 `run_python` 映射到和 `adh python` 完全相同的 `PythonExecutionService.execute_cell()`。`start_session` 创建独立 `context_id`，`close_session` 显式释放；每个 context 一个 worker，同一 context 的 cell 串行执行。Python context 与 desktop session 使用不同 id，context 创建时绑定 desktop session。worker 预置 `computer`、`session` 和 `emit`，不要求 import。MCP 不启动 CLI subprocess，CLI 也不连接 MCP server。
+MCP adapter 把 `run_python` 映射到和 `adh python` 完全相同的 `PythonExecutionService.execute_cell()`。`start_session` 创建统一 `session_id`，`close_session` 显式释放；每个 session 最多一个 worker，同一 session 同时只接受一个 cell，busy 时返回 `session_busy`，不排队。worker 预置 `computer`、`session` 和 `emit`，不要求 import。MCP 不启动 CLI subprocess，CLI 也不连接 MCP server。
 
 ```python
 window = computer.get_window(app="Notepad")
@@ -550,7 +550,7 @@ computer.type_text(window, "hello", element=state.element(3))
 computer.observe(window)
 ```
 
-`reset_python` 只重建指定 context 的 idle worker、清空 globals，不回滚桌面副作用，也不清空 desktop session/event log。`close_session` 只关闭 idle context；若仍有 running/queued cell，返回 `context_busy`。v1 不提供用户 cancellation。普通任务不应频繁 reset。
+`reset_python` 只重建指定 idle session 的 worker、清空 globals，不回滚桌面副作用，也不清空 event log。`close_session` 只关闭 idle session；若仍有 running cell，返回 `session_busy`。v1 不提供用户 cancellation。普通任务不应频繁 reset。
 
 CLI 与 MCP 的等价关系：
 
@@ -1005,6 +1005,8 @@ agent host security/modal dialogs
 
 ### 12.2 Background-only Mode
 
+该模式是完整 dispatch contract 的后续能力；Windows first-usable alpha 将 `delivery="background"` 标记为 unavailable，不把本节作为 M2 ready 条件。
+
 显式请求：
 
 ```text
@@ -1063,8 +1065,6 @@ python_execution:
   enabled: true
   trust_model: host_enforced
   default_timeout_ms: 30000
-  max_actions_per_cell: 100
-  max_observations_per_cell: 20
   persist_globals: true
   full_python: true
   environment_switching: false
@@ -1191,18 +1191,20 @@ agent-desktop-harness/
 
 ### M2: Windows first usable
 
+规范性阶段依赖、backlog ID、代码/测试映射与 exit gate 见 `agent-computer-use-windows-implementation-plan.md`；本节只定义 milestone scope，不维护第二套实施顺序。
+
 - trusted persistent Python worker
 - pinned python-build-standalone CPython 3.12 runtime
 - shared Python Execution Service
 - CLI `adh python` + MCP `start_session` / `run_python` / `reset_python` / `close_session`
-- shared `adh.sdk.Computer` for worker, CLI and Robot adapters
-- list windows
-- UIA tree + screenshot
-- UIA Invoke/ValuePattern
-- PostMessage basic click/type
+- `adhd.exe` authoritative unified session/worker registry；Execution Service 仅作为 CLI/MCP 共用 facade，同一 session 不排队 cell
+- first-usable Computer API：`connect`、`list_windows`、`get_window`、`launch_app`、`observe`、`click`、`type_text`、`press_key`、`scroll`
+- UIA tree + requested screenshot/tree artifacts
+- UIA semantic action + foreground SendInput fallback
 - foreground SendInput auto fallback with auditable action path
 - DPI/window coordinate mapping
-- Robot library parity at shared layer
+- `list_apps`、`focus_window`、`double_click`、`perform_secondary`、`set_value`、`drag`、`verify` 和 `observe(include_actions=True)` 明确 unavailable
+- PostMessage、Robot library 与 RPA generator 不进入 M2 critical path
 
 ### M3: Packaging alpha
 
@@ -1211,6 +1213,7 @@ agent-desktop-harness/
 - Homebrew Cask draft with sha256 validation
 - macOS signing/notarization dry run
 - `adh install mcp --client codex|claude|cursor`
+- Windows alpha 只支持停止全部 ADH-owned processes 后完整 uninstall + reinstall，不包含 updater、原位 upgrade orchestration 或自动 rollback
 
 ### M4: RPA generator alpha
 

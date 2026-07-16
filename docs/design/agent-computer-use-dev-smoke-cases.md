@@ -19,11 +19,14 @@
 tests/smoke/cases.yaml
 ```
 
+仓库中的 bootstrap registry 使用 JSON-compatible YAML 1.2 子集，因此在 pinned third-party packages 尚未 stage 时也能用 Python 标准库验证；它仍是合法 YAML。fixture 和 cleanup 分别注册在同目录的 `fixtures.json` 与 `cleanups.json`。
+
 每个 case 必须包含：
 
 ```yaml
 cases:
   - id: S1-03
+    name: Windows Notepad closed loop
     tier: S1
     platform: [windows]
     capabilities: [windows.observe, windows.action.click, windows.action.type_text]
@@ -31,6 +34,8 @@ cases:
     script: tests/smoke/scripts/S1-03.py
     timeout: 60s
     cleanup: close_without_save
+    executor: python_cell
+    description: Exercise UIA observation and text input in Notepad.
 ```
 
 字段语义：
@@ -38,13 +43,17 @@ cases:
 | 字段 | contract |
 |---|---|
 | `id` | 全局唯一、稳定；禁止复用已删除 id |
-| `tier` | `S0` 环境、`S1` 核心闭环、`S2` fallback/边界 |
+| `name` | 稳定的人类可读短名称 |
+| `tier` | 短期 registry 仅使用 `S0` 环境和 `S1` 核心闭环 |
 | `platform` | `macos`、`windows` 或二者 |
 | `capabilities` | 来自 protocol capability registry；runner 在执行前检查 |
 | `fixture` | 受控目标 app/数据集 identity |
 | `script` | 通过 Python Execution Service 执行的 case script |
 | `timeout` | case 总 timeout，不是用户 cancellation API |
 | `cleanup` | registry 中已注册的幂等 cleanup strategy |
+| `executor` | `python_cell/runner_probe/adapter_parity` |
+| `description` | 用例目标和通过意图，不作为机器断言来源 |
+| `resources` | 可选的 Robot task、fixture data 等额外输入；registry validator 必须验证路径 |
 
 CI 校验 YAML schema、id 唯一性、capability 存在性、script/fixture/cleanup 可解析性。Markdown 表格由 `adh dev smoke docs --check` 生成并在 drift 时失败。
 
@@ -52,6 +61,8 @@ CI 校验 YAML schema、id 唯一性、capability 存在性、script/fixture/cle
 
 ```bash
 adh dev smoke list --platform windows
+adh dev smoke validate
+adh dev smoke docs --check
 adh dev smoke run S1-03
 adh dev smoke run --tier S1 --platform windows
 adh dev smoke run --registry tests/smoke/cases.yaml
@@ -59,6 +70,8 @@ adh dev run_python --file tests/smoke/scripts/S1-03.py
 ```
 
 `adh dev smoke run` 是 registry orchestration 命令，不是桌面动作命令。runner 负责 doctor preflight、fixture、session、timeout、cleanup、result collection；实际桌面动作仍在 script 的 `computer.*` 调用中。
+
+当前设计阶段已实现 registry 的 `list/validate/docs --check` 和 case resolution。真实 `run` 在共享 Python Execution Service/fixture runner 落地前明确返回 `python_execution_service_not_implemented`，不得回退到同 ID 的旧 macOS hard-coded case。
 
 不允许：
 
@@ -98,21 +111,15 @@ emit({"before": before.snapshot_id, "after": after.snapshot_id})
 | S1-02 | S1 | all | platform editor | ElementRef click/type/verify closed loop |
 | S1-03 | S1 | windows | Notepad | UIA + screenshot + text input |
 | S1-04 | S1 | windows | Calculator | bounded Python loop and semantic actions |
-| S1-05 | S1 | all | platform editor | stale/missing snapshot recovery |
 | S1-06 | S1 | all | platform editor | trusted Python import/file/subprocess capabilities |
 | S1-07 | S1 | all | platform editor | CLI/MCP CellResult parity |
-| S1-08 | S1 | all | platform editor | Robot direct SDK parity |
-| S2-01 | S2 | windows | fallback fixture | background failure → foreground automatic fallback |
-| S2-02 | S2 | windows | elevated fixture | UIPI policy denial |
-| S2-03 | S2 | all | hanging script | timeout and descendant cleanup |
-| S2-04 | S2 | all | snapshot fixture | 30m TTL / 128 LRU / action pin behavior |
 
 ## 6. Required assertions
 
 ### S0-01 identity
 
-- `DoctorReport.adh_version` 等于 CLI/daemon/driver/worker 版本。
-- `install.runtime_id` 等于 runtime manifest identity。
+- `DoctorReport.ready=true` 且不存在 error issue；CLI、daemon、driver、worker、runtime manifest 必须分别探测并报告相同 `adh_version + runtime_id`，不得把同一个 manifest 值复制成五份证据。
+- `install.runtime_id` 等于 runtime manifest identity；runner 通过 `ADH_SMOKE_COMPONENT_IDENTITIES` 提供五个独立 component probes。
 - 任一不一致时执行被拒绝，错误为 `version_mismatch` 或 `runtime_identity_mismatch`。
 - `install_channel`、`install_root`、`runtime_id` 非空，`next_action` 无动作时为 `null`。
 
@@ -123,25 +130,7 @@ emit({"before": before.snapshot_id, "after": after.snapshot_id})
 - `Observation.element(index)` 能引用完整 snapshot 中未出现在 compact view 的元素。
 - 裸 element index 被拒绝。
 - action 失败抛异常；未捕获时不执行后续 Python 语句。
-
-### S1 Robot
-
-- Robot 使用 ADH 固定 Python/Robot runner。
-- keyword 直接进入 Computer SDK，不创建 cell context/worker。
-- `ADHActionError` 映射为 Robot keyword failure。
-- Robot event 符合 `docs/reference/event-log-api.md`。
-
-### S2 timeout cleanup
-
-v1 不暴露用户 cancellation。case 只验证服务端 timeout、worker crash 和 host-exit cleanup：已按下的键/鼠标按钮被释放，worker descendants 被 Job Object 清理，CellResult 如实报告 partial effects。
-
-### S2 snapshot retention
-
-- active snapshot 默认 TTL 30 分钟。
-- 每 session 上限 128，超限 LRU eviction。
-- action 执行期间 snapshot 被 pin。
-- eviction 后 ElementRef 返回 `missing_snapshot`。
-- artifact 独立保留默认 30 天。
+- `S1-07` 是成功路径：CLI/MCP 都必须 `status=ok`、至少完成一个预期动作、无 error/partial effects，且所有 child event ids 能在各自 canonical event log 中解析；两个 adapter 同时失败不得算 parity 通过。
 
 ## 7. Artifact 与数据目录
 
