@@ -2,11 +2,14 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use adh_protocol::VersionIdentity;
+use adh_protocol::{ErrorInfo, RequestEnvelope, ResponseEnvelope, VersionIdentity};
+use adh_windows_bindings::NamedPipeClient;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{DataRoot, InstallLayout};
 
@@ -14,12 +17,14 @@ use crate::{DataRoot, InstallLayout};
 use std::os::windows::process::CommandExt;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DriverStatus {
     pub adh_version: String,
     pub runtime_id: String,
     pub pid: u32,
+    pub pipe_name: String,
     pub ready: bool,
     pub implementation: String,
 }
@@ -27,9 +32,11 @@ pub struct DriverStatus {
 pub struct DriverSupervisor {
     driver_path: PathBuf,
     status_path: PathBuf,
+    pipe_name: String,
     data_root: DataRoot,
     identity: VersionIdentity,
     child: Option<Child>,
+    next_request_id: AtomicU64,
 }
 
 impl DriverSupervisor {
@@ -39,15 +46,18 @@ impl DriverSupervisor {
         data_root: DataRoot,
         identity: VersionIdentity,
         terminal_session_id: u32,
+        pipe_name: String,
     ) -> Self {
         Self {
             driver_path: layout.driver_path(),
             status_path: data_root
                 .sessions()
                 .join(format!("driver-{terminal_session_id}.json")),
+            pipe_name,
             data_root,
             identity,
             child: None,
+            next_request_id: AtomicU64::new(1),
         }
     }
 
@@ -66,6 +76,8 @@ impl DriverSupervisor {
             .arg("serve")
             .arg("--status-file")
             .arg(&self.status_path)
+            .arg("--pipe-name")
+            .arg(&self.pipe_name)
             .arg("--data-root")
             .arg(self.data_root.root())
             .arg("--adh-version")
@@ -132,6 +144,55 @@ impl DriverSupervisor {
         Ok(())
     }
 
+    pub fn request(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, ErrorInfo> {
+        self.ensure_running(timeout).map_err(driver_unavailable)?;
+        let sequence = self.next_request_id.fetch_add(1, Ordering::Relaxed);
+        let id = format!("driver_{}_{sequence:08}", std::process::id());
+        let request = RequestEnvelope {
+            id: id.clone(),
+            adh_version: self.identity.adh_version.clone(),
+            runtime_id: self.identity.runtime_id.clone(),
+            method: method.to_owned(),
+            params,
+        };
+        let payload = serde_json::to_vec(&request).map_err(serialization_failed)?;
+        let timeout_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+        let connection =
+            NamedPipeClient::connect(&self.pipe_name, timeout_ms).map_err(driver_unavailable)?;
+        connection
+            .write_frame(&payload)
+            .map_err(driver_unavailable)?;
+        let payload = connection
+            .read_frame(MAX_FRAME_BYTES)
+            .map_err(driver_unavailable)?;
+        let response: ResponseEnvelope =
+            serde_json::from_slice(&payload).map_err(serialization_failed)?;
+        if response.id != id {
+            return Err(protocol_error("driver response correlation id mismatch"));
+        }
+        let peer = VersionIdentity {
+            adh_version: response.adh_version.clone(),
+            runtime_id: response.runtime_id.clone(),
+        };
+        self.identity
+            .validate_peer(&peer)
+            .map_err(|error| protocol_error(&error.to_string()))?;
+        if response.ok {
+            response
+                .result
+                .ok_or_else(|| protocol_error("successful driver response omitted result"))
+        } else {
+            Err(response
+                .error
+                .unwrap_or_else(|| protocol_error("failed driver response omitted error")))
+        }
+    }
+
     pub fn shutdown(&mut self) -> io::Result<()> {
         if let Some(mut child) = self.child.take() {
             if child.try_wait()?.is_none() {
@@ -148,6 +209,12 @@ impl DriverSupervisor {
         let status: DriverStatus = serde_json::from_slice(&bytes)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         validate_identity(&status, &self.identity)?;
+        if status.pipe_name != self.pipe_name {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "driver pipe name mismatch",
+            ));
+        }
         Ok(status)
     }
 }
@@ -193,6 +260,36 @@ fn validate_identity(status: &DriverStatus, identity: &VersionIdentity) -> io::R
     Ok(())
 }
 
+fn driver_unavailable(error: io::Error) -> ErrorInfo {
+    ErrorInfo {
+        code: "driver_unavailable".into(),
+        message: error.to_string(),
+        recovery: Some("restart_driver".into()),
+        retryable: true,
+        details: Default::default(),
+    }
+}
+
+fn serialization_failed(error: serde_json::Error) -> ErrorInfo {
+    ErrorInfo {
+        code: "serialization_failed".into(),
+        message: error.to_string(),
+        recovery: Some("restart_daemon".into()),
+        retryable: true,
+        details: Default::default(),
+    }
+}
+
+fn protocol_error(message: &str) -> ErrorInfo {
+    ErrorInfo {
+        code: "serialization_failed".into(),
+        message: message.into(),
+        recovery: Some("restart_daemon".into()),
+        retryable: true,
+        details: Default::default(),
+    }
+}
+
 fn log_file(path: PathBuf) -> io::Result<File> {
     OpenOptions::new().create(true).append(true).open(path)
 }
@@ -215,6 +312,7 @@ mod tests {
             adh_version: "0.2.0".into(),
             runtime_id: "runtime-a".into(),
             pid: 1,
+            pipe_name: r"\\.\pipe\adh-driver-test".into(),
             ready: true,
             implementation: "rust".into(),
         };

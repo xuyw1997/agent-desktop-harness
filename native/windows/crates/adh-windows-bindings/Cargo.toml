@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[dependencies]
+windows.workspace = true
+
 [lints.rust]
 # This is the single crate where raw Win32 ABI calls are intentionally centralized.
 unsafe_code = "allow"

@@ -41,6 +41,19 @@ impl SessionIdentity {
     }
 
     #[must_use]
+    pub fn driver_pipe_name(&self, dev: bool) -> String {
+        let prefix = if dev {
+            "adh-driver-dev-session"
+        } else {
+            "adh-driver-session"
+        };
+        format!(
+            r"\\.\pipe\{prefix}-{}-{}",
+            self.user_sid, self.terminal_session_id
+        )
+    }
+
+    #[must_use]
     pub fn mutex_name(&self, dev: bool) -> String {
         let prefix = if dev { "adh-dev-daemon" } else { "adh-daemon" };
         format!(
@@ -104,5 +117,9 @@ mod tests {
     fn release_and_dev_names_do_not_collide() {
         assert_ne!(session(1).pipe_name(true), session(1).pipe_name(false));
         assert_ne!(session(1).mutex_name(true), session(1).mutex_name(false));
+        assert_ne!(
+            session(1).pipe_name(true),
+            session(1).driver_pipe_name(true)
+        );
     }
 }

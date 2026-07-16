@@ -216,6 +216,7 @@ mod tests {
             adh_version: "0.1.0".into(),
             runtime_id: "runtime-a".into(),
             pid: 1,
+            pipe_name: r"\\.\pipe\adh-driver-test".into(),
             ready: true,
             implementation: "rust".into(),
         };
@@ -262,6 +263,7 @@ mod tests {
             adh_version: "0.1.0".into(),
             runtime_id: "runtime-a".into(),
             pid: 456,
+            pipe_name: r"\\.\pipe\adh-driver-test".into(),
             ready: true,
             implementation: "rust".into(),
         };

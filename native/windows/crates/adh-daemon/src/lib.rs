@@ -10,6 +10,7 @@ pub mod pipe_server;
 pub mod request_router;
 pub mod runtime;
 pub mod session_registry;
+pub mod snapshot_store;
 
 pub use client::{ClientError, DaemonClient};
 pub use daemon_host::{DaemonConfig, DaemonHost};

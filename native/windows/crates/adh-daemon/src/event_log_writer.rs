@@ -30,6 +30,7 @@ impl EventLogWriter {
             .open(&self.path)?;
         serde_json::to_writer(&mut file, event).map_err(io::Error::other)?;
         file.write_all(b"\n")?;
-        file.flush()
+        file.flush()?;
+        file.sync_data()
     }
 }

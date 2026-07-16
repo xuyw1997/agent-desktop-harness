@@ -1,0 +1,167 @@
+from __future__ import annotations
+
+from typing import Any
+
+from adh.ipc.windows_client import FakeTransport, WindowsPipeClient
+from adh.sdk import Computer, WindowRef
+from adh.sdk.protocol import VersionIdentity, decode_request, encode_json
+
+
+IDENTITY = VersionIdentity("0.1.0", "runtime-stage3")
+
+
+def response(request: Any, result: Any) -> bytes:
+    return encode_json({
+        "id": request.id,
+        "adh_version": IDENTITY.adh_version,
+        "runtime_id": IDENTITY.runtime_id,
+        "ok": True,
+        "result": result,
+        "error": None,
+    })
+
+
+def window() -> dict[str, object]:
+    return {
+        "app": "notepad.exe",
+        "id": "hwnd:0000000000001234",
+        "title": "Stage 3 - Notepad",
+        "pid": 1234,
+    }
+
+
+def observation(include_screenshot: bool, include_tree: bool) -> dict[str, object]:
+    artifacts: list[dict[str, object]] = []
+    if include_screenshot:
+        artifacts.append({
+            "id": "artifact_image",
+            "kind": "image",
+            "media_type": "image/bmp",
+            "path": r"C:\ADH\artifacts\image.bmp",
+            "size_bytes": 64,
+            "sha256": None,
+            "redacted": False,
+            "truncated": False,
+        })
+    if include_tree:
+        artifacts.append({
+            "id": "artifact_tree",
+            "kind": "tree",
+            "media_type": "application/json",
+            "path": r"C:\ADH\artifacts\tree.json",
+            "size_bytes": 128,
+            "sha256": None,
+            "redacted": False,
+            "truncated": False,
+        })
+    return {
+        "session_id": "session-stage3",
+        "snapshot_id": "snapshot-stage3",
+        "platform": "windows",
+        "window": window(),
+        "screen": {
+            "coordinate_space": "window_screenshot",
+            "width": 800,
+            "height": 600,
+            "scale": 1.5,
+            "window_origin": {"x": -1920.0, "y": 50.0},
+        } if include_screenshot else None,
+        "tree": "[0] window Stage 3 - Notepad\n" if include_tree else None,
+        "elements": [{
+            "element_index": 0,
+            "role": "window",
+            "name": "Stage 3 - Notepad",
+            "value": None,
+            "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0},
+            "states": ["enabled", "visible"],
+            "actions": [],
+        }] if include_tree else [],
+        "element_count": 1 if include_tree else 0,
+        "raw_node_count": 1 if include_tree else 0,
+        "text_truncated": False,
+        "artifacts": artifacts,
+    }
+
+
+def test_stage3_sdk_routes_session_and_normalized_dtos() -> None:
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    def handler(raw: bytes, timeout_ms: int) -> bytes:
+        del timeout_ms
+        request = decode_request(raw)
+        params = dict(request.params)
+        calls.append((request.method, params))
+        assert params["session_id"] == "session-stage3"
+        if request.method == "computer.list_windows":
+            return response(request, [window()])
+        if request.method == "computer.get_window":
+            return response(request, window())
+        if request.method == "computer.launch_app":
+            return response(request, {
+                "app": {
+                    "id": "notepad.exe",
+                    "name": "notepad.exe",
+                    "platform": "windows",
+                    "is_running": True,
+                    "pid": 1234,
+                    "windows": [window()],
+                },
+                "started": True,
+                "windows": [window()],
+            })
+        raise AssertionError(request.method)
+
+    computer = Computer(
+        WindowsPipeClient(FakeTransport(handler), IDENTITY),
+        "session-stage3",
+    )
+    listed = computer.list_windows("notepad")
+    assert listed == [WindowRef(**window())]
+    assert computer.get_window(listed[0]) == listed[0]
+    launched = computer.launch_app(
+        r"C:\Windows\System32\notepad.exe",
+        args=["file with spaces.txt"],
+        wait_for_window=1.25,
+    )
+    assert launched.started is True
+    assert calls[1][1]["window_id"] == "hwnd:0000000000001234"
+    assert calls[2][1]["args"] == ["file with spaces.txt"]
+    assert calls[2][1]["wait_for_window_ms"] == 1250
+
+
+def test_stage3_observe_supports_all_four_artifact_flag_combinations() -> None:
+    requested: list[tuple[bool, bool]] = []
+
+    def handler(raw: bytes, timeout_ms: int) -> bytes:
+        del timeout_ms
+        request = decode_request(raw)
+        screenshot = bool(request.params["include_screenshot"])
+        tree = bool(request.params["include_tree"])
+        assert request.params["session_id"] == "session-stage3"
+        assert request.params["window_id"] == "hwnd:0000000000001234"
+        requested.append((screenshot, tree))
+        return response(request, observation(screenshot, tree))
+
+    computer = Computer(
+        WindowsPipeClient(FakeTransport(handler), IDENTITY),
+        "session-stage3",
+    )
+    target = WindowRef(**window())
+    for screenshot, tree in ((False, False), (False, True), (True, False), (True, True)):
+        observed = computer.observe(
+            target,
+            include_screenshot=screenshot,
+            include_tree=tree,
+        )
+        assert (observed.screen is not None) is screenshot
+        assert (observed.tree is not None) is tree
+        assert any(item.kind == "image" for item in observed.artifacts) is screenshot
+        assert any(item.kind == "tree" for item in observed.artifacts) is tree
+        if screenshot:
+            assert observed.screen is not None
+            assert observed.screen.coordinate_space == "window_screenshot"
+            assert observed.screen.width == 800
+            assert observed.screen.height == 600
+        if tree:
+            assert observed.element(0).snapshot_id == observed.snapshot_id
+    assert requested == [(False, False), (False, True), (True, False), (True, True)]

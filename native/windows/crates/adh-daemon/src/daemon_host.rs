@@ -12,6 +12,7 @@ use crate::event_log_writer::EventLogWriter;
 use crate::pipe_server;
 use crate::request_router::DaemonState;
 use crate::session_registry::SessionRegistry;
+use crate::snapshot_store::SnapshotStore;
 use crate::{DataRoot, InstallLayout, RuntimeManifest};
 
 pub struct DaemonConfig {
@@ -44,11 +45,13 @@ impl DaemonHost {
         let data_root = DataRoot::initialize(self.config.layout.data_root.clone())?;
         let identity = self.config.manifest.identity();
         let pipe_name = session.pipe_name(true);
+        let driver_pipe_name = session.driver_pipe_name(true);
         let mut driver = DriverSupervisor::new(
             &self.config.layout,
             data_root.clone(),
             identity.clone(),
             session.terminal_session_id,
+            driver_pipe_name,
         );
         driver.ensure_running(Duration::from_secs(5))?;
         let pid_path = data_root
@@ -57,7 +60,7 @@ impl DaemonHost {
         fs::write(&pid_path, std::process::id().to_string())?;
         let _pid_guard = PidFileGuard(pid_path);
         let event_log = EventLogWriter::new(data_root.logs().join("events-stage2.jsonl"));
-        let _artifacts = ArtifactStore::new(data_root.clone());
+        let artifacts = ArtifactStore::new(data_root.clone());
         let state = Arc::new(DaemonState {
             identity,
             layout: self.config.layout,
@@ -67,6 +70,8 @@ impl DaemonHost {
             pipe_name,
             driver: Mutex::new(driver),
             sessions: SessionRegistry::new(),
+            artifacts,
+            snapshots: SnapshotStore::new(),
             event_log,
             shutdown: AtomicBool::new(false),
         });

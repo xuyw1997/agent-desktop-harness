@@ -1,21 +1,41 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use adh_windows_bindings::{install_crash_handler, process_is_running};
+use adh_protocol::{
+    AppRef, DriverCapture, DriverGetWindowRequest, DriverLaunchRequest, DriverLaunchResponse,
+    DriverListWindowsRequest, DriverObservation, DriverObserveRequest, DriverTree, DriverWindow,
+    ElementSummary, ErrorInfo, Platform, Rect, RequestEnvelope, ResponseEnvelope, WindowId,
+    WindowRef,
+};
+use adh_windows_bindings::{
+    activate_application, capture_window_to_bmp, current_session_identity, enumerate_windows,
+    initialize_per_monitor_dpi_awareness, install_crash_handler, process_is_running,
+    read_control_tree, resolve_window, NamedPipeServer, WindowInfo,
+};
+use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde_json::{json, Value};
+
+const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Serialize)]
 struct DriverStatus<'a> {
     adh_version: &'a str,
     runtime_id: &'a str,
     pid: u32,
+    pipe_name: &'a str,
     ready: bool,
     implementation: &'static str,
+}
+
+struct DriverState {
+    adh_version: String,
+    runtime_id: String,
 }
 
 fn main() -> ExitCode {
@@ -38,31 +58,490 @@ fn run() -> io::Result<()> {
             "expected the serve command",
         ));
     }
+    initialize_per_monitor_dpi_awareness();
     let data_root = required_path(&options, "--data-root")?;
     install_crash_handler("adh-windows-driver", &data_root.join("crash"));
     let status_path = required_path(&options, "--status-file")?;
-    let adh_version = required(&options, "--adh-version")?;
-    let runtime_id = required(&options, "--runtime-id")?;
+    let pipe_name = required(&options, "--pipe-name")?.to_owned();
+    let adh_version = required(&options, "--adh-version")?.to_owned();
+    let runtime_id = required(&options, "--runtime-id")?.to_owned();
     let parent_pid = required(&options, "--parent-pid")?
         .parse::<u32>()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    let session = current_session_identity()?;
+    if pipe_name != session.driver_pipe_name(true) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "driver pipe name does not match the current user and terminal session",
+        ));
+    }
     write_status(
         &status_path,
         &DriverStatus {
-            adh_version,
-            runtime_id,
+            adh_version: &adh_version,
+            runtime_id: &runtime_id,
             pid: std::process::id(),
+            pipe_name: &pipe_name,
             ready: true,
             implementation: "rust",
         },
     )?;
+    monitor_parent(parent_pid, status_path);
+    let state = DriverState {
+        adh_version,
+        runtime_id,
+    };
     loop {
-        thread::sleep(Duration::from_millis(250));
-        if !process_is_running(parent_pid)? {
-            let _ = fs::remove_file(&status_path);
-            return Ok(());
+        let server = NamedPipeServer::create(&pipe_name, &session.user_sid)?;
+        let connection = server.accept()?;
+        let caller = connection.client_identity()?;
+        if caller.user_sid != session.user_sid
+            || caller.terminal_session_id != session.terminal_session_id
+        {
+            continue;
+        }
+        let payload = match connection.read_frame(MAX_FRAME_BYTES) {
+            Ok(payload) => payload,
+            Err(_) => continue,
+        };
+        let response = match serde_json::from_slice::<RequestEnvelope>(&payload) {
+            Ok(request) => route(&state, request),
+            Err(error) => ResponseEnvelope {
+                id: "malformed".into(),
+                adh_version: state.adh_version.clone(),
+                runtime_id: state.runtime_id.clone(),
+                ok: false,
+                result: None,
+                error: Some(driver_error(
+                    "invalid_argument",
+                    error.to_string(),
+                    None,
+                    false,
+                )),
+            },
+        };
+        let payload = serde_json::to_vec(&response).map_err(io::Error::other)?;
+        connection.write_frame(&payload)?;
+    }
+}
+
+fn route(state: &DriverState, request: RequestEnvelope) -> ResponseEnvelope {
+    let result = if request.adh_version != state.adh_version {
+        Err(driver_error(
+            "version_mismatch",
+            "driver and daemon ADH versions differ",
+            Some("reinstall"),
+            false,
+        ))
+    } else if request.runtime_id != state.runtime_id {
+        Err(driver_error(
+            "runtime_identity_mismatch",
+            "driver and daemon runtime identities differ",
+            Some("reinstall"),
+            false,
+        ))
+    } else {
+        match request.method.as_str() {
+            "driver.status" => Ok(json!({
+                "adh_version": state.adh_version,
+                "runtime_id": state.runtime_id,
+                "pid": std::process::id(),
+                "ready": true,
+                "implementation": "rust"
+            })),
+            "computer.list_windows" => decode::<DriverListWindowsRequest>(&request.params)
+                .and_then(list_windows)
+                .and_then(to_value),
+            "computer.get_window" => decode::<DriverGetWindowRequest>(&request.params)
+                .and_then(get_window)
+                .and_then(to_value),
+            "computer.launch_app" => decode::<DriverLaunchRequest>(&request.params)
+                .and_then(launch_app)
+                .and_then(to_value),
+            "computer.observe" => decode::<DriverObserveRequest>(&request.params)
+                .and_then(observe)
+                .and_then(to_value),
+            _ => Err(driver_error(
+                "invalid_argument",
+                format!("unknown driver method {}", request.method),
+                None,
+                false,
+            )),
+        }
+    };
+    let (ok, result, error) = match result {
+        Ok(value) => (true, Some(value), None),
+        Err(error) => (false, None, Some(error)),
+    };
+    ResponseEnvelope {
+        id: request.id,
+        adh_version: state.adh_version.clone(),
+        runtime_id: state.runtime_id.clone(),
+        ok,
+        result,
+        error,
+    }
+}
+
+fn list_windows(request: DriverListWindowsRequest) -> Result<Vec<DriverWindow>, ErrorInfo> {
+    let mut windows = enumerate_windows()
+        .map_err(|error| platform_error("driver_unavailable", error, "restart_driver"))?;
+    if let Some(app) = request.app {
+        windows.retain(|window| app_matches(window, &app));
+    }
+    Ok(windows.into_iter().map(driver_window).collect())
+}
+
+fn get_window(request: DriverGetWindowRequest) -> Result<DriverWindow, ErrorInfo> {
+    let mut windows = enumerate_windows()
+        .map_err(|error| platform_error("driver_unavailable", error, "restart_driver"))?;
+    if let Some(window_id) = request.window_id {
+        let id = match window_id {
+            WindowId::String(value) => value,
+            WindowId::Integer(_) => {
+                return Err(driver_error(
+                    "window_not_found",
+                    "integer window ids are not valid Windows opaque ids",
+                    Some("list_windows"),
+                    true,
+                ));
+            }
+        };
+        windows.retain(|window| window.id == id);
+    } else {
+        if let Some(app) = request.app {
+            windows.retain(|window| app_matches(window, &app));
+        }
+        if let Some(title) = request.title_contains {
+            let title = title.to_lowercase();
+            windows.retain(|window| window.title.to_lowercase().contains(&title));
+        }
+        if let Some(pid) = request.pid {
+            windows.retain(|window| window.process_id == pid);
         }
     }
+    unique_window(windows)
+}
+
+fn launch_app(request: DriverLaunchRequest) -> Result<DriverLaunchResponse, ErrorInfo> {
+    if request.app.is_some() == request.aumid.is_some() {
+        return Err(driver_error(
+            "invalid_argument",
+            "exactly one of app or aumid is required",
+            None,
+            false,
+        ));
+    }
+    if let Some(app) = request.app {
+        let existing = list_windows(DriverListWindowsRequest {
+            app: Some(app.clone()),
+        })?;
+        if request.args.is_empty() && !existing.is_empty() {
+            let pid = existing.first().and_then(|window| window.window.pid);
+            return Ok(launch_response(app, false, pid, existing));
+        }
+        let existing_ids = existing
+            .iter()
+            .filter_map(|window| match &window.window.id {
+                WindowId::String(id) => Some(id.clone()),
+                WindowId::Integer(_) => None,
+            })
+            .collect::<HashSet<_>>();
+        let child = Command::new(&app)
+            .args(&request.args)
+            .spawn()
+            .map_err(|error| platform_error("launch_failed", error, "check_app_identity"))?;
+        let pid = child.id();
+        let windows = wait_for_windows(request.wait_for_window_ms, |window| {
+            window.process_id == pid
+                || (app_matches(window, &app) && !existing_ids.contains(&window.id))
+        })?;
+        Ok(launch_response(app, true, Some(pid), windows))
+    } else {
+        let aumid = request.aumid.expect("exclusive identity checked");
+        let pid = activate_application(&aumid, &request.args)
+            .map_err(|error| platform_error("launch_failed", error, "check_aumid"))?;
+        let windows = wait_for_windows(request.wait_for_window_ms, |window| {
+            window.process_id == pid
+        })?;
+        Ok(launch_response(aumid, true, Some(pid), windows))
+    }
+}
+
+fn observe(request: DriverObserveRequest) -> Result<DriverObservation, ErrorInfo> {
+    let window = resolve_window(&request.window_id)
+        .map_err(|error| platform_error("window_not_found", error, "get_window"))?;
+    let driver_window = driver_window(window.clone());
+    let tree = if request.include_tree {
+        let hwnd = window.hwnd().ok_or_else(|| {
+            driver_error(
+                "window_not_found",
+                "invalid Windows opaque window id",
+                Some("get_window"),
+                true,
+            )
+        })?;
+        let tree = read_control_tree(hwnd, window.bounds)
+            .map_err(|error| platform_error("observation_failed", error, "observe"))?;
+        let elements = tree
+            .elements
+            .iter()
+            .map(|element| ElementSummary {
+                element_index: element.index,
+                role: element.role.clone(),
+                name: element.name.clone(),
+                value: Value::Null,
+                bounds: element.bounds.map(|bounds| Rect {
+                    x: bounds.x,
+                    y: bounds.y,
+                    width: bounds.width,
+                    height: bounds.height,
+                }),
+                states: [
+                    element.enabled.then_some("enabled".to_owned()),
+                    element.visible.then_some("visible".to_owned()),
+                    element
+                        .keyboard_focusable
+                        .then_some("keyboard_focusable".to_owned()),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+                actions: Vec::new(),
+            })
+            .collect::<Vec<_>>();
+        let full_elements = tree
+            .elements
+            .iter()
+            .map(|element| {
+                json!({
+                    "element_index": element.index,
+                    "parent_index": element.parent_index,
+                    "depth": element.depth,
+                    "role": element.role,
+                    "name": element.name,
+                    "automation_id": element.automation_id,
+                    "class_name": element.class_name,
+                    "bounds": element.bounds.map(|bounds| json!({
+                        "x": bounds.x, "y": bounds.y,
+                        "width": bounds.width, "height": bounds.height
+                    })),
+                    "enabled": element.enabled,
+                    "visible": element.visible,
+                    "keyboard_focusable": element.keyboard_focusable
+                })
+            })
+            .collect::<Vec<_>>();
+        Some(DriverTree {
+            compact_text: tree.compact_text,
+            elements,
+            full_elements: Value::Array(full_elements),
+            raw_node_count: tree.raw_node_count,
+            text_truncated: tree.text_truncated,
+        })
+    } else {
+        None
+    };
+    let capture = if request.include_screenshot {
+        let path = request.screenshot_path.ok_or_else(|| {
+            driver_error(
+                "invalid_argument",
+                "screenshot_path is required when include_screenshot is true",
+                None,
+                false,
+            )
+        })?;
+        let result = capture_window_to_bmp(&request.window_id, Path::new(&path))
+            .map_err(|error| platform_error("capture_unavailable", error, "observe_tree_only"))?;
+        Some(DriverCapture {
+            path,
+            width: result.width,
+            height: result.height,
+            media_type: result.media_type.into(),
+            backend: result.backend.into(),
+            fallback_reason: result.fallback_reason,
+        })
+    } else {
+        None
+    };
+    Ok(DriverObservation {
+        window: driver_window,
+        tree,
+        capture,
+    })
+}
+
+fn wait_for_windows(
+    timeout_ms: u64,
+    matches: impl Fn(&WindowInfo) -> bool,
+) -> Result<Vec<DriverWindow>, ErrorInfo> {
+    if timeout_ms == 0 {
+        return Ok(Vec::new());
+    }
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        let windows = enumerate_windows()
+            .map_err(|error| platform_error("driver_unavailable", error, "restart_driver"))?
+            .into_iter()
+            .filter(&matches)
+            .map(driver_window)
+            .collect::<Vec<_>>();
+        if !windows.is_empty() {
+            return Ok(windows);
+        }
+        if Instant::now() >= deadline {
+            return Ok(Vec::new());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn unique_window(windows: Vec<WindowInfo>) -> Result<DriverWindow, ErrorInfo> {
+    match windows.len() {
+        0 => Err(driver_error(
+            "window_not_found",
+            "No window matched the supplied query.",
+            Some("list_windows"),
+            true,
+        )),
+        1 => Ok(driver_window(
+            windows.into_iter().next().expect("length checked"),
+        )),
+        _ => Err(ErrorInfo {
+            code: "window_ambiguous".into(),
+            message: "Multiple windows matched the supplied query.".into(),
+            recovery: Some("add_window_query_condition".into()),
+            retryable: true,
+            details: [(
+                "candidates".into(),
+                Value::Array(
+                    windows
+                        .iter()
+                        .map(|window| {
+                            json!({
+                                "id": window.id,
+                                "app": window.app_id,
+                                "title": window.title,
+                                "pid": window.process_id
+                            })
+                        })
+                        .collect(),
+                ),
+            )]
+            .into_iter()
+            .collect(),
+        }),
+    }
+}
+
+fn driver_window(window: WindowInfo) -> DriverWindow {
+    DriverWindow {
+        window: WindowRef {
+            app: window.app_id,
+            id: WindowId::String(window.id),
+            title: Some(window.title),
+            pid: Some(window.process_id),
+        },
+        class_name: window.class_name,
+        executable_path: window.executable_path,
+        bounds: Rect {
+            x: f64::from(window.bounds.left),
+            y: f64::from(window.bounds.top),
+            width: f64::from(window.bounds.width()),
+            height: f64::from(window.bounds.height()),
+        },
+        dpi: window.dpi,
+        visible: window.visible,
+        minimized: window.minimized,
+    }
+}
+
+fn launch_response(
+    requested_id: String,
+    started: bool,
+    process_id: Option<u32>,
+    windows: Vec<DriverWindow>,
+) -> DriverLaunchResponse {
+    let canonical_id = windows
+        .first()
+        .map(|window| window.window.app.clone())
+        .unwrap_or(requested_id);
+    let pid = windows
+        .first()
+        .and_then(|window| window.window.pid)
+        .or(process_id);
+    DriverLaunchResponse {
+        app: AppRef {
+            id: canonical_id.clone(),
+            name: canonical_id,
+            platform: Platform::Windows,
+            is_running: pid.is_some(),
+            pid,
+            windows: windows.iter().map(|window| window.window.clone()).collect(),
+        },
+        started,
+        windows,
+    }
+}
+
+fn app_matches(window: &WindowInfo, app: &str) -> bool {
+    let app = app.to_lowercase();
+    window.app_id.eq_ignore_ascii_case(&app)
+        || window
+            .executable_path
+            .as_deref()
+            .is_some_and(|path| path.eq_ignore_ascii_case(&app))
+        || window
+            .executable_path
+            .as_deref()
+            .and_then(|path| Path::new(path).file_stem())
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case(&app))
+}
+
+fn decode<T: DeserializeOwned>(value: &Value) -> Result<T, ErrorInfo> {
+    serde_json::from_value(value.clone())
+        .map_err(|error| driver_error("invalid_argument", error.to_string(), None, false))
+}
+
+fn to_value(value: impl Serialize) -> Result<Value, ErrorInfo> {
+    serde_json::to_value(value).map_err(|error| {
+        driver_error(
+            "serialization_failed",
+            error.to_string(),
+            Some("restart_driver"),
+            true,
+        )
+    })
+}
+
+fn platform_error(code: &str, error: io::Error, recovery: &str) -> ErrorInfo {
+    driver_error(code, error.to_string(), Some(recovery), true)
+}
+
+fn driver_error(
+    code: &str,
+    message: impl Into<String>,
+    recovery: Option<&str>,
+    retryable: bool,
+) -> ErrorInfo {
+    ErrorInfo {
+        code: code.into(),
+        message: message.into(),
+        recovery: recovery.map(str::to_owned),
+        retryable,
+        details: Default::default(),
+    }
+}
+
+fn monitor_parent(parent_pid: u32, status_path: PathBuf) {
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_millis(250));
+        if !process_is_running(parent_pid).unwrap_or(false) {
+            let _ = fs::remove_file(&status_path);
+            std::process::exit(0);
+        }
+    });
 }
 
 fn parse_options(arguments: impl Iterator<Item = String>) -> io::Result<HashMap<String, String>> {
@@ -105,4 +584,55 @@ fn write_status(path: &Path, status: &DriverStatus<'_>) -> io::Result<()> {
     let payload = serde_json::to_vec_pretty(status).map_err(io::Error::other)?;
     fs::write(&temporary, payload)?;
     fs::rename(temporary, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use adh_protocol::DriverGetWindowRequest;
+
+    use super::{app_matches, unique_window};
+    use adh_windows_bindings::{NativeRect, WindowInfo};
+
+    fn window(id: &str, title: &str) -> WindowInfo {
+        WindowInfo {
+            id: id.into(),
+            process_id: 1,
+            title: title.into(),
+            class_name: "Notepad".into(),
+            app_id: "notepad.exe".into(),
+            executable_path: Some(r"C:\Windows\System32\notepad.exe".into()),
+            visible: true,
+            minimized: false,
+            bounds: NativeRect {
+                left: 0,
+                top: 0,
+                right: 800,
+                bottom: 600,
+            },
+            dpi: 96,
+        }
+    }
+
+    #[test]
+    fn app_matching_accepts_name_stem_and_full_path() {
+        let window = window("hwnd:1", "Untitled - Notepad");
+        assert!(app_matches(&window, "notepad.exe"));
+        assert!(app_matches(&window, "notepad"));
+        assert!(app_matches(&window, r"C:\Windows\System32\notepad.exe"));
+    }
+
+    #[test]
+    fn zero_and_ambiguous_window_matches_are_structured() {
+        assert_eq!(
+            unique_window(Vec::new()).unwrap_err().code,
+            "window_not_found"
+        );
+        assert_eq!(
+            unique_window(vec![window("hwnd:1", "A"), window("hwnd:2", "A")])
+                .unwrap_err()
+                .code,
+            "window_ambiguous"
+        );
+        let _ = DriverGetWindowRequest::default();
+    }
 }

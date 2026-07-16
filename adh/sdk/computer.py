@@ -48,7 +48,7 @@ class Computer:
         if sys.platform != "win32":
             raise ADHError(ErrorInfo(
                 code="platform_not_supported",
-                message="The Stage 2 named-pipe client is only available on Windows.",
+                message="The Windows named-pipe client is only available on Windows.",
                 recovery=None,
                 retryable=False,
                 details={},
@@ -92,7 +92,10 @@ class Computer:
         raise ADHError(info)
 
     def _call(self, method: str, params: dict[str, JSONValue] | None = None) -> JSONValue:
-        return self._client.request(f"computer.{method}", params)
+        values = dict(params or {})
+        if self.session_id is not None:
+            values["session_id"] = self.session_id
+        return self._client.request(f"computer.{method}", values)
 
     def list_apps(self) -> list[AppRef]:
         self._unavailable("list_apps")
@@ -115,11 +118,11 @@ class Computer:
             raise ValueError("at least one window query condition is required")
         window_value: JSONValue
         if isinstance(window, WindowRef):
-            window_value = window.model_dump()
+            window_value = window.id
         else:
             window_value = window
         result = self._call("get_window", {
-            "window": window_value,
+            "window_id": window_value,
             "app": app.id if isinstance(app, AppRef) else app,
             "title_contains": title_contains,
             "pid": pid,
@@ -145,8 +148,8 @@ class Computer:
         result = _object(self._call("launch_app", {
             "app": app.id if isinstance(app, AppRef) else app,
             "aumid": aumid,
-            "args": list(args) if args is not None else None,
-            "wait_for_window": wait_for_window,
+            "args": list(args) if args is not None else [],
+            "wait_for_window_ms": round(wait_for_window * 1000),
         }), "launch_app")
         return LaunchResult(
             app=app_ref(_object(result["app"], "launch_app.app")),
@@ -172,7 +175,7 @@ class Computer:
                 None, False, {"option": "observe.include_actions"},
             ))
         result = self._call("observe", {
-            "window": window.model_dump(), "include_screenshot": include_screenshot,
+            "window_id": window.id, "include_screenshot": include_screenshot,
             "include_tree": include_tree, "include_actions": include_actions,
         })
         return observation(_object(result, "observe"))

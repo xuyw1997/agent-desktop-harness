@@ -2,6 +2,8 @@
 //!
 //! All raw ABI calls live in `sys`; higher-level crates must not use raw handles.
 
+mod capture;
+mod coordinate;
 mod crash;
 mod hresult;
 mod minidump;
@@ -11,7 +13,11 @@ mod owned_handle;
 mod process;
 mod session;
 mod sys;
+mod uia;
+mod windowing;
 
+pub use capture::{capture_window_to_bmp, CaptureResult};
+pub use coordinate::{screen_rect_to_screenshot, NativeRect, PixelRect};
 pub use crash::{install_crash_handler, write_crash_evidence};
 pub use hresult::{HResult, WindowsError};
 pub use minidump::write_minidump;
@@ -24,4 +30,9 @@ pub use process::spawn_process_no_inherit;
 pub use session::{
     current_process_security, current_session_identity, current_windows_version,
     process_is_running, ProcessSecurity, SessionIdentity, WindowsVersion,
+};
+pub use uia::{read_control_tree, UiElement, UiTree};
+pub use windowing::{
+    activate_application, enumerate_windows, initialize_per_monitor_dpi_awareness, parse_window_id,
+    resolve_window, window_id, WindowInfo,
 };

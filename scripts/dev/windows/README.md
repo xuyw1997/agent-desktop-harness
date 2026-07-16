@@ -1,9 +1,9 @@
-# Windows Stage 2 dev lifecycle
+# Windows native dev lifecycle
 
-The native Stage 2 payload uses the standard Cargo output directory:
+The native payload uses one fixed Cargo output root and the locked MSVC target:
 
 ```text
-native\windows\target
+native\windows\target\x86_64-pc-windows-msvc\debug
 ```
 
 Build and install:

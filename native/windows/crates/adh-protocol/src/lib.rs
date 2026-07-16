@@ -5,6 +5,7 @@
 pub mod action_result;
 pub mod command;
 pub mod diagnostics;
+pub mod driver;
 pub mod element_record;
 pub mod error;
 pub mod execution;
@@ -20,6 +21,10 @@ pub use action_result::{ActionResult, VerificationResult};
 pub use command::RequestEnvelope;
 pub use diagnostics::{
     DoctorIssue, DoctorMode, DoctorReport, InstallChannel, InstallIdentity, IssueSeverity,
+};
+pub use driver::{
+    DriverCapture, DriverGetWindowRequest, DriverLaunchRequest, DriverLaunchResponse,
+    DriverListWindowsRequest, DriverObservation, DriverObserveRequest, DriverTree, DriverWindow,
 };
 pub use element_record::{ElementRef, ElementSummary, SecondaryAction};
 pub use error::ErrorInfo;

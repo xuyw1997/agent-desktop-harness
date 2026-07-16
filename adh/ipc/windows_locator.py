@@ -38,7 +38,7 @@ def resolve_dev_endpoint() -> WindowsEndpoint:
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise OSError(f"cannot read Stage 2 runtime manifest at {manifest_path}") from exc
+        raise OSError(f"cannot read Windows runtime manifest at {manifest_path}") from exc
     user_sid = _current_user_sid()
     terminal_session_id = _current_terminal_session_id()
     return WindowsEndpoint(

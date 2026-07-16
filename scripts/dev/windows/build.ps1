@@ -15,7 +15,8 @@ if (-not (Test-Path -LiteralPath $VsDevCmd)) {
 
 $Manifest = Join-Path $RepoRoot "native\windows\Cargo.toml"
 $Target = Join-Path $RepoRoot "native\windows\target"
-$Command = 'call "{0}" -arch=amd64 -host_arch=amd64 >nul && set "CARGO_TARGET_DIR={1}" && "{2}" build --manifest-path "{3}" --workspace' -f $VsDevCmd, $Target, $Cargo, $Manifest
+$RustTarget = "x86_64-pc-windows-msvc"
+$Command = 'call "{0}" -arch=amd64 -host_arch=amd64 >nul && set "CARGO_TARGET_DIR={1}" && "{2}" build --manifest-path "{3}" --workspace --target {4}' -f $VsDevCmd, $Target, $Cargo, $Manifest, $RustTarget
 & cmd.exe /d /s /c $Command
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE

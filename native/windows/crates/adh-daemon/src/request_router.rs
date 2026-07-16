@@ -1,18 +1,27 @@
+use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use adh_protocol::{
-    AttachSessionRequest, CloseSessionRequest, ErrorInfo, ReleaseSessionLeaseRequest,
-    RequestEnvelope, ResponseEnvelope, SessionLeaseRequest, VersionIdentity,
+    ArtifactType, AttachSessionRequest, CloseSessionRequest, CoordinateSpace,
+    DriverGetWindowRequest, DriverLaunchRequest, DriverLaunchResponse, DriverListWindowsRequest,
+    DriverObservation, DriverObserveRequest, DriverWindow, ErrorInfo, LaunchResult, LeaseOwner,
+    Observation, Platform, Point, ReleaseSessionLeaseRequest, RequestEnvelope, ResponseEnvelope,
+    ScreenInfo, SessionLeaseRequest, VersionIdentity, WindowId,
 };
 use serde::de::DeserializeOwned;
+use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::artifact_store::ArtifactStore;
 use crate::doctor_command::build_doctor_report;
 use crate::driver_supervisor::{DriverStatus, DriverSupervisor};
 use crate::event_log_writer::EventLogWriter;
+use crate::snapshot_store::{SnapshotEviction, SnapshotStore};
 use crate::{DataRoot, InstallLayout, RuntimeManifest, SessionRegistry};
+
+const DRIVER_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct DaemonState {
     pub identity: VersionIdentity,
@@ -23,6 +32,8 @@ pub struct DaemonState {
     pub pipe_name: String,
     pub driver: Mutex<DriverSupervisor>,
     pub sessions: SessionRegistry,
+    pub artifacts: ArtifactStore,
+    pub snapshots: SnapshotStore,
     pub event_log: EventLogWriter,
     pub shutdown: AtomicBool,
 }
@@ -30,6 +41,41 @@ pub struct DaemonState {
 pub struct RouteOutcome {
     pub response: ResponseEnvelope,
     pub shutdown: bool,
+}
+
+#[derive(Deserialize)]
+struct ListWindowsRequest {
+    session_id: String,
+    app: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GetWindowRequest {
+    session_id: String,
+    window_id: Option<WindowId>,
+    app: Option<String>,
+    title_contains: Option<String>,
+    pid: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct LaunchAppRequest {
+    session_id: String,
+    app: Option<String>,
+    aumid: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
+    wait_for_window_ms: u64,
+}
+
+#[derive(Deserialize)]
+struct ObserveRequest {
+    session_id: String,
+    window_id: WindowId,
+    include_screenshot: bool,
+    include_tree: bool,
+    #[serde(default)]
+    include_actions: bool,
 }
 
 pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
@@ -92,12 +138,8 @@ pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
                 .attach(&params.session_id)
                 .and_then(|value| serde_json::to_value(value).map_err(protocol_error))
         }),
-        "session.close" => decode::<CloseSessionRequest>(&request.params).and_then(|params| {
-            state
-                .sessions
-                .close(&params.session_id)
-                .and_then(|value| serde_json::to_value(value).map_err(protocol_error))
-        }),
+        "session.close" => decode::<CloseSessionRequest>(&request.params)
+            .and_then(|params| close_session(state, &params)),
         "session.acquire" => decode::<SessionLeaseRequest>(&request.params).and_then(|params| {
             state
                 .sessions
@@ -111,6 +153,17 @@ pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
                     .release(&params.session_id, &params.lease_id)
                     .map(|()| json!({"released": true}))
             })
+        }
+        "computer.list_windows" => decode::<ListWindowsRequest>(&request.params)
+            .and_then(|params| list_windows(state, params)),
+        "computer.get_window" => {
+            decode::<GetWindowRequest>(&request.params).and_then(|params| get_window(state, params))
+        }
+        "computer.launch_app" => {
+            decode::<LaunchAppRequest>(&request.params).and_then(|params| launch_app(state, params))
+        }
+        "computer.observe" => {
+            decode::<ObserveRequest>(&request.params).and_then(|params| observe(state, params))
         }
         "daemon.shutdown" => state.shutdown_driver().map(|()| json!({"stopping": true})),
         _ => Err(ErrorInfo {
@@ -138,6 +191,304 @@ pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
     outcome(state, &request.id, result, shutdown)
 }
 
+fn list_windows(state: &DaemonState, request: ListWindowsRequest) -> Result<Value, ErrorInfo> {
+    with_sdk_lease(state, &request.session_id, || {
+        let params = to_value(DriverListWindowsRequest { app: request.app })?;
+        let result = state.driver_request("computer.list_windows", params)?;
+        let windows: Vec<DriverWindow> = from_value(result)?;
+        to_value(
+            windows
+                .into_iter()
+                .map(|window| window.window)
+                .collect::<Vec<_>>(),
+        )
+    })
+}
+
+fn get_window(state: &DaemonState, request: GetWindowRequest) -> Result<Value, ErrorInfo> {
+    with_sdk_lease(state, &request.session_id, || {
+        let params = to_value(DriverGetWindowRequest {
+            window_id: request.window_id,
+            app: request.app,
+            title_contains: request.title_contains,
+            pid: request.pid,
+        })?;
+        let result = state.driver_request("computer.get_window", params)?;
+        let window: DriverWindow = from_value(result)?;
+        to_value(window.window)
+    })
+}
+
+fn launch_app(state: &DaemonState, request: LaunchAppRequest) -> Result<Value, ErrorInfo> {
+    with_sdk_lease(state, &request.session_id, || {
+        let params = to_value(DriverLaunchRequest {
+            app: request.app,
+            aumid: request.aumid,
+            args: request.args,
+            wait_for_window_ms: request.wait_for_window_ms,
+        })?;
+        let result = state.driver_request("computer.launch_app", params)?;
+        let result: DriverLaunchResponse = from_value(result)?;
+        to_value(LaunchResult {
+            app: result.app,
+            started: result.started,
+            windows: result
+                .windows
+                .into_iter()
+                .map(|window| window.window)
+                .collect(),
+        })
+    })
+}
+
+fn observe(state: &DaemonState, request: ObserveRequest) -> Result<Value, ErrorInfo> {
+    if request.include_actions {
+        return Err(ErrorInfo {
+            code: "platform_not_supported".into(),
+            message: "observe(include_actions=true) is not ready on Windows.".into(),
+            recovery: None,
+            retryable: false,
+            details: [("option".into(), "observe.include_actions".into())]
+                .into_iter()
+                .collect(),
+        });
+    }
+    let window_id = windows_window_id(request.window_id)?;
+    with_sdk_lease(state, &request.session_id, || {
+        cleanup_artifacts(state)?;
+        let screenshot = if request.include_screenshot {
+            Some(state.artifacts.allocate("bmp").map_err(artifact_error)?)
+        } else {
+            None
+        };
+        let params = to_value(DriverObserveRequest {
+            window_id: window_id.clone(),
+            include_screenshot: request.include_screenshot,
+            include_tree: request.include_tree,
+            screenshot_path: screenshot
+                .as_ref()
+                .map(|(_, path)| path.to_string_lossy().into_owned()),
+        })?;
+        let result = match state.driver_request("computer.observe", params) {
+            Ok(result) => result,
+            Err(error) => {
+                if let Some((_, path)) = &screenshot {
+                    let _ = fs::remove_file(path);
+                }
+                return Err(error);
+            }
+        };
+        let observed: DriverObservation = from_value(result)?;
+        persist_observation(state, &request.session_id, window_id, observed, screenshot)
+    })
+}
+
+fn persist_observation(
+    state: &DaemonState,
+    session_id: &str,
+    window_id: String,
+    observed: DriverObservation,
+    screenshot: Option<(String, std::path::PathBuf)>,
+) -> Result<Value, ErrorInfo> {
+    let mut artifacts = Vec::new();
+    let capture = match (observed.capture, screenshot) {
+        (Some(capture), Some((id, path))) => {
+            if path.to_string_lossy() != capture.path {
+                return Err(protocol_contract_error(
+                    "driver returned a screenshot path other than the daemon allocation",
+                ));
+            }
+            let artifact = state
+                .artifacts
+                .register_existing(
+                    id,
+                    path,
+                    ArtifactType::Image,
+                    Some(capture.media_type.clone()),
+                    false,
+                )
+                .map_err(artifact_error)?;
+            append_artifact_event(state, "artifact.created", &artifact)?;
+            artifacts.push(artifact);
+            Some(capture)
+        }
+        (None, None) => None,
+        _ => {
+            return Err(protocol_contract_error(
+                "driver screenshot result did not match the requested include flag",
+            ));
+        }
+    };
+    let (tree, elements, full_elements, raw_node_count, text_truncated) =
+        if let Some(tree) = observed.tree {
+            let payload = serde_json::to_vec(&json!({
+                "window": observed.window.window,
+                "elements": tree.full_elements,
+                "raw_node_count": tree.raw_node_count,
+                "text_truncated": tree.text_truncated,
+            }))
+            .map_err(protocol_error)?;
+            let artifact = state
+                .artifacts
+                .write_atomic(
+                    "json",
+                    &payload,
+                    ArtifactType::Tree,
+                    Some("application/json".into()),
+                    tree.text_truncated,
+                )
+                .map_err(artifact_error)?;
+            append_artifact_event(state, "artifact.created", &artifact)?;
+            artifacts.push(artifact);
+            (
+                Some(tree.compact_text),
+                tree.elements,
+                tree.full_elements,
+                tree.raw_node_count,
+                tree.text_truncated,
+            )
+        } else {
+            (None, Vec::new(), Value::Array(Vec::new()), 0, false)
+        };
+    let element_count = u64::try_from(elements.len()).unwrap_or(u64::MAX);
+    let (snapshot_id, evictions) =
+        state
+            .snapshots
+            .insert(session_id, window_id, full_elements, artifacts.clone())?;
+    append_evictions(state, &evictions)?;
+    let screen = capture.as_ref().map(|capture| ScreenInfo {
+        coordinate_space: CoordinateSpace::WindowScreenshot,
+        width: capture.width,
+        height: capture.height,
+        scale: f64::from(observed.window.dpi) / 96.0,
+        window_origin: Some(Point {
+            x: observed.window.bounds.x,
+            y: observed.window.bounds.y,
+        }),
+    });
+    let event_window = json!({
+        "app": observed.window.window.app,
+        "id": observed.window.window.id,
+        "pid": observed.window.window.pid,
+        "bounds": observed.window.bounds,
+    });
+    let observation = Observation {
+        session_id: session_id.to_owned(),
+        snapshot_id: snapshot_id.clone(),
+        platform: Platform::Windows,
+        window: observed.window.window,
+        screen,
+        tree,
+        elements,
+        element_count,
+        raw_node_count,
+        text_truncated,
+        artifacts: artifacts.clone(),
+    };
+    state
+        .event_log
+        .append(&json!({
+            "adh_version": state.identity.adh_version,
+            "runtime_id": state.identity.runtime_id,
+            "event": "observe",
+            "session_id": session_id,
+            "snapshot_id": snapshot_id,
+            "window": event_window,
+            "screen": observation.screen,
+            "artifact_ids": artifacts.iter().map(|artifact| artifact.id.clone()).collect::<Vec<_>>(),
+            "capture": capture.as_ref().map(|capture| json!({
+                "backend": capture.backend,
+                "fallback_reason": capture.fallback_reason,
+                "width": capture.width,
+                "height": capture.height,
+            })),
+        }))
+        .map_err(event_error)?;
+    to_value(observation)
+}
+
+fn close_session(state: &DaemonState, request: &CloseSessionRequest) -> Result<Value, ErrorInfo> {
+    let result = state.sessions.close(&request.session_id)?;
+    let evictions = state.snapshots.clear_session(&request.session_id)?;
+    append_evictions(state, &evictions)?;
+    to_value(result)
+}
+
+fn with_sdk_lease<T>(
+    state: &DaemonState,
+    session_id: &str,
+    operation: impl FnOnce() -> Result<T, ErrorInfo>,
+) -> Result<T, ErrorInfo> {
+    let lease = state.sessions.acquire(session_id, LeaseOwner::Sdk)?;
+    let result = operation();
+    let release = state.sessions.release(session_id, &lease.lease_id);
+    match (result, release) {
+        (Err(error), _) => Err(error),
+        (Ok(_), Err(error)) => Err(error),
+        (Ok(value), Ok(())) => Ok(value),
+    }
+}
+
+fn windows_window_id(id: WindowId) -> Result<String, ErrorInfo> {
+    match id {
+        WindowId::String(id) => Ok(id),
+        WindowId::Integer(_) => Err(ErrorInfo {
+            code: "window_not_found".into(),
+            message: "Windows window ids are opaque strings.".into(),
+            recovery: Some("list_windows".into()),
+            retryable: true,
+            details: Default::default(),
+        }),
+    }
+}
+
+fn cleanup_artifacts(state: &DaemonState) -> Result<(), ErrorInfo> {
+    for artifact in state.artifacts.cleanup().map_err(artifact_error)? {
+        append_artifact_event(state, "artifact.deleted", &artifact)?;
+    }
+    Ok(())
+}
+
+fn append_artifact_event(
+    state: &DaemonState,
+    event: &str,
+    artifact: &adh_protocol::ArtifactRef,
+) -> Result<(), ErrorInfo> {
+    state
+        .event_log
+        .append(&json!({
+            "adh_version": state.identity.adh_version,
+            "runtime_id": state.identity.runtime_id,
+            "event": event,
+            "artifact": {
+                "id": artifact.id,
+                "kind": artifact.kind,
+                "media_type": artifact.media_type,
+                "size_bytes": artifact.size_bytes,
+                "redacted": artifact.redacted,
+                "truncated": artifact.truncated,
+            },
+        }))
+        .map_err(event_error)
+}
+
+fn append_evictions(state: &DaemonState, evictions: &[SnapshotEviction]) -> Result<(), ErrorInfo> {
+    for eviction in evictions {
+        state
+            .event_log
+            .append(&json!({
+                "adh_version": state.identity.adh_version,
+                "runtime_id": state.identity.runtime_id,
+                "event": "snapshot.evicted",
+                "session_id": eviction.session_id,
+                "snapshot_id": eviction.snapshot_id,
+                "reason": eviction.reason,
+            }))
+            .map_err(event_error)?;
+    }
+    Ok(())
+}
+
 impl DaemonState {
     fn driver_status(&self) -> Result<DriverStatus, ErrorInfo> {
         self.driver
@@ -145,6 +496,13 @@ impl DaemonState {
             .map_err(lock_error)?
             .ensure_running(Duration::from_secs(5))
             .map_err(driver_error)
+    }
+
+    fn driver_request(&self, method: &str, params: Value) -> Result<Value, ErrorInfo> {
+        self.driver
+            .lock()
+            .map_err(lock_error)?
+            .request(method, params, DRIVER_TIMEOUT)
     }
 
     fn shutdown_driver(&self) -> Result<(), ErrorInfo> {
@@ -189,6 +547,14 @@ fn decode<T: DeserializeOwned>(value: &Value) -> Result<T, ErrorInfo> {
     })
 }
 
+fn from_value<T: DeserializeOwned>(value: Value) -> Result<T, ErrorInfo> {
+    serde_json::from_value(value).map_err(protocol_error)
+}
+
+fn to_value(value: impl serde::Serialize) -> Result<Value, ErrorInfo> {
+    serde_json::to_value(value).map_err(protocol_error)
+}
+
 fn protocol_error(error: serde_json::Error) -> ErrorInfo {
     ErrorInfo {
         code: "serialization_failed".into(),
@@ -199,11 +565,41 @@ fn protocol_error(error: serde_json::Error) -> ErrorInfo {
     }
 }
 
+fn protocol_contract_error(message: &str) -> ErrorInfo {
+    ErrorInfo {
+        code: "serialization_failed".into(),
+        message: message.into(),
+        recovery: Some("restart_driver".into()),
+        retryable: true,
+        details: Default::default(),
+    }
+}
+
 fn driver_error(error: std::io::Error) -> ErrorInfo {
     ErrorInfo {
         code: "driver_unavailable".into(),
         message: error.to_string(),
         recovery: Some("restart_driver".into()),
+        retryable: true,
+        details: Default::default(),
+    }
+}
+
+fn artifact_error(error: std::io::Error) -> ErrorInfo {
+    ErrorInfo {
+        code: "observation_failed".into(),
+        message: error.to_string(),
+        recovery: Some("check_data_root".into()),
+        retryable: true,
+        details: Default::default(),
+    }
+}
+
+fn event_error(error: std::io::Error) -> ErrorInfo {
+    ErrorInfo {
+        code: "daemon_unavailable".into(),
+        message: error.to_string(),
+        recovery: Some("check_data_root".into()),
         retryable: true,
         details: Default::default(),
     }
