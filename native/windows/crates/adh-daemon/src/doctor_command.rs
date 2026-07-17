@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::process::Command;
 
 use adh_protocol::generated_capabilities::{
     READY_METHODS, READY_OPTIONS_JSON, UNAVAILABLE_METHODS, UNAVAILABLE_OPTIONS,
@@ -26,6 +27,11 @@ pub fn build_doctor_report(
     let security = current_process_security().ok();
     let windows = current_windows_version().ok();
     let driver_pid = driver.as_ref().map_or(0, |status| status.pid);
+    let runtime_root = layout.python_runtime_path();
+    let runtime_ready = runtime_root.join("python.exe").is_file()
+        && runtime_root.join("python312.dll").is_file()
+        && runtime_root.join("runtime-manifest.json").is_file();
+    let worker_ready = runtime_ready && probe_worker(layout, &identity);
     let mut issues = Vec::new();
     let mut next_action = None;
 
@@ -49,15 +55,23 @@ pub fn build_doctor_report(
             next_action = Some("restart_driver".into());
         }
     }
-    issues.push(DoctorIssue {
-        code: "embedded_runtime_not_staged".into(),
-        severity: IssueSeverity::Error,
-        message: "The embedded Python runtime has not been staged.".into(),
-        recovery: Some("repair_python_runtime".into()),
-    });
-    if next_action.is_none() {
-        next_action = Some("repair_python_runtime".into());
+    if !runtime_ready || !worker_ready {
+        issues.push(DoctorIssue {
+            code: "worker_unavailable".into(),
+            severity: IssueSeverity::Error,
+            message: "The Stage 5 embedded runtime or trusted worker probe failed.".into(),
+            recovery: Some("reinstall".into()),
+        });
+        if next_action.is_none() {
+            next_action = Some("reinstall".into());
+        }
     }
+    issues.push(DoctorIssue {
+        code: "python_execution_service_not_staged".into(),
+        severity: IssueSeverity::Error,
+        message: "Stage 5 runtime/worker/session core is ready; Stage 6 execution adapters are not staged.".into(),
+        recovery: None,
+    });
 
     let details = json!({
         "binary_identity": {
@@ -65,7 +79,7 @@ pub fn build_doctor_report(
             "cli_path": layout.cli_path(),
             "daemon_path": layout.daemon_path(),
             "driver_path": layout.driver_path(),
-            "python_worker_path": layout.install_root.join("adh-python-worker.exe"),
+            "python_worker_path": layout.python_worker_path(),
             "stable_install_location": true,
             "authenticode": {
                 "cli_signed": false,
@@ -110,28 +124,31 @@ pub fn build_doctor_report(
         },
         "driver": driver.ok(),
         "python_runtime": {
-            "mode": "unavailable",
+            "mode": "embedded",
             "provider": manifest.provider,
             "version": manifest.python_version,
             "abi": manifest.python_abi,
             "target": manifest.target,
             "manifest_valid": true,
-            "upstream_checksum_verified": false,
+            "upstream_checksum_verified": runtime_ready,
             "base_packages_lock_valid": true,
             "channel_hermetic": true,
-            "readiness": "embedded_runtime_not_staged"
+            "readiness": if runtime_ready { "ready" } else { "worker_unavailable" }
         },
         "python_execution": {
             "cli_adapter_ready": false,
             "mcp_adapter_ready": false,
             "adapter_parity_last_probe": "not_run",
             "execution_trust_model": "host_enforced",
-            "full_python": false,
+            "full_python": worker_ready,
             "worker_is_security_sandbox": false,
-            "job_object_lifecycle": false,
+            "job_object_lifecycle": worker_ready,
             "environment_switching": false,
-            "worker_ready": false
+            "worker_ready": worker_ready,
+            "session_core_ready": true,
+            "capability_pipe_ready": true
         },
+        "development_intermediate": true,
         "capture": {"last_probe": "not_run"},
         "accessibility": {"last_probe": "not_run"},
         "input": {"last_probe": "not_run"},
@@ -160,6 +177,28 @@ pub fn build_doctor_report(
     };
     debug_assert!(report.validate().is_ok());
     report
+}
+
+fn probe_worker(layout: &InstallLayout, identity: &VersionIdentity) -> bool {
+    let output = Command::new(layout.python_worker_path())
+        .arg("--probe")
+        .output();
+    let Ok(output) = output else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(&output.stdout) else {
+        return false;
+    };
+    value.get("ok").and_then(Value::as_bool) == Some(true)
+        && value.get("adh_version").and_then(Value::as_str) == Some(&identity.adh_version)
+        && value.get("runtime_id").and_then(Value::as_str) == Some(&identity.runtime_id)
+        && value
+            .get("worker_is_security_sandbox")
+            .and_then(Value::as_bool)
+            == Some(false)
 }
 
 fn public_api_readiness() -> Value {
@@ -283,7 +322,7 @@ mod tests {
         assert!(report
             .issues
             .iter()
-            .any(|issue| issue.code == "embedded_runtime_not_staged"));
+            .any(|issue| issue.code == "python_execution_service_not_staged"));
         let public_api = &report.platform_details["public_api"];
         assert_eq!(
             public_api["ready_methods"].as_array().map(Vec::len),

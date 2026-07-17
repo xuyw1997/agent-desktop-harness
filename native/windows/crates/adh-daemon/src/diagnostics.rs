@@ -19,6 +19,7 @@ fn pdb_mapping(layout: &InstallLayout) -> Vec<Value> {
         ("adh.exe", "adh.pdb"),
         ("adhd.exe", "adhd.pdb"),
         ("adh-windows-driver.exe", "adh_windows_driver.pdb"),
+        ("adh-python-worker.exe", "adh_python_worker.pdb"),
     ]
     .into_iter()
     .map(|(binary, pdb)| {

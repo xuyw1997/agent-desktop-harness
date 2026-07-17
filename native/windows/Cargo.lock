@@ -31,6 +31,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "adh-python-worker-launcher"
+version = "0.1.0"
+dependencies = [
+ "adh-daemon",
+ "adh-windows-bindings",
+ "serde_json",
+]
+
+[[package]]
 name = "adh-windows-bindings"
 version = "0.1.0"
 dependencies = [

@@ -7,15 +7,19 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use adh_protocol::{
-    AppRef, DriverCapture, DriverGetWindowRequest, DriverLaunchRequest, DriverLaunchResponse,
-    DriverListWindowsRequest, DriverObservation, DriverObserveRequest, DriverTree, DriverWindow,
-    ElementSummary, ErrorInfo, Platform, Rect, RequestEnvelope, ResponseEnvelope, WindowId,
-    WindowRef,
+    AppRef, DriverAction, DriverActionRequest, DriverActionResponse, DriverCapture,
+    DriverElementTarget, DriverForegroundResult, DriverGetWindowRequest, DriverLaunchRequest,
+    DriverLaunchResponse, DriverListWindowsRequest, DriverObservation, DriverObserveRequest,
+    DriverRejectedPath, DriverTree, DriverWindow, ElementSummary, ErrorInfo, Platform, Point, Rect,
+    RequestEnvelope, ResponseEnvelope, WindowId, WindowRef,
 };
 use adh_windows_bindings::{
-    activate_application, capture_window_to_bmp, current_session_identity, enumerate_windows,
-    initialize_per_monitor_dpi_awareness, install_crash_handler, process_is_running,
-    read_control_tree, resolve_window, NamedPipeServer, WindowInfo,
+    activate_application, capture_window_to_bmp, current_process_security,
+    current_session_identity, ensure_foreground, enumerate_windows,
+    initialize_per_monitor_dpi_awareness, input_desktop_available, install_crash_handler,
+    perform_uia_action, process_is_running, process_security, read_control_tree, resolve_window,
+    send_key_tokens, send_mouse_click, send_text_input, send_wheel_input, ForegroundState,
+    NamedPipeServer, UiActionError, UiActionKind, UiActionTarget, WindowInfo,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -161,6 +165,11 @@ fn route(state: &DriverState, request: RequestEnvelope) -> ResponseEnvelope {
             "computer.observe" => decode::<DriverObserveRequest>(&request.params)
                 .and_then(observe)
                 .and_then(to_value),
+            "computer.click" | "computer.type_text" | "computer.press_key" | "computer.scroll" => {
+                decode::<DriverActionRequest>(&request.params)
+                    .and_then(dispatch_action)
+                    .and_then(to_value)
+            }
             _ => Err(driver_error(
                 "invalid_argument",
                 format!("unknown driver method {}", request.method),
@@ -369,6 +378,356 @@ fn observe(request: DriverObserveRequest) -> Result<DriverObservation, ErrorInfo
         tree,
         capture,
     })
+}
+
+fn dispatch_action(request: DriverActionRequest) -> Result<DriverActionResponse, ErrorInfo> {
+    if !matches!(request.delivery.as_str(), "auto" | "foreground") {
+        return Err(driver_error(
+            "background_unavailable",
+            "Windows first usable supports auto and foreground delivery only.",
+            None,
+            false,
+        ));
+    }
+    if !matches!(request.verify.as_str(), "auto" | "none") {
+        return Err(driver_error(
+            "platform_not_supported",
+            "Windows first usable supports auto and none verification only.",
+            None,
+            false,
+        ));
+    }
+    let window = resolve_window(&request.window_id)
+        .map_err(|error| platform_error("window_not_found", error, "get_window"))?;
+    policy_gate(&window)?;
+    let hwnd = window.hwnd().ok_or_else(|| {
+        driver_error(
+            "window_not_found",
+            "invalid Windows opaque window id",
+            Some("get_window"),
+            true,
+        )
+    })?;
+    let mut attempted_paths = Vec::new();
+    let mut rejected_paths = Vec::new();
+    let mut relocated = false;
+    let mut live_bounds = None;
+
+    if request.delivery == "auto" {
+        if let (Some(element), Some((path, action))) = (
+            request.element.as_ref(),
+            semantic_action(&request.action, request.verify == "auto"),
+        ) {
+            attempted_paths.push(path.to_owned());
+            let target = ui_target(element);
+            match perform_uia_action(hwnd, window.bounds, &target, &action) {
+                Ok(result) => {
+                    relocated = result.relocated;
+                    live_bounds = result.bounds;
+                    if result.applied {
+                        return Ok(DriverActionResponse {
+                            attempted_paths,
+                            rejected_paths,
+                            action_path: path.into(),
+                            fallback_used: false,
+                            relocated,
+                            foreground: None,
+                            verified: result.verified,
+                        });
+                    }
+                    let reason = result
+                        .rejection_reason
+                        .unwrap_or_else(|| "unsupported_pattern".into());
+                    if reason == "verification_failed" {
+                        return Err(action_error(
+                            "verification_failed",
+                            "The semantic action effect could not be verified.",
+                            "observe",
+                            &attempted_paths,
+                            &rejected_paths,
+                        ));
+                    }
+                    rejected_paths.push(DriverRejectedPath {
+                        path: path.into(),
+                        reason,
+                    });
+                }
+                Err(UiActionError::Stale | UiActionError::Ambiguous) => {
+                    return Err(stale_driver_element(element));
+                }
+                Err(UiActionError::Failed(error)) => {
+                    rejected_paths.push(DriverRejectedPath {
+                        path: path.into(),
+                        reason: format!("dispatch_error: {error}"),
+                    });
+                }
+            }
+        }
+    }
+
+    let path = foreground_path(&request.action);
+    attempted_paths.push(path.into());
+    let foreground = ensure_foreground(hwnd).map_err(|error| {
+        action_error(
+            "foreground_swap_failed",
+            &error.to_string(),
+            "get_window",
+            &attempted_paths,
+            &rejected_paths,
+        )
+    })?;
+    let point = action_point(&request, &window, live_bounds);
+    let dispatch = match &request.action {
+        DriverAction::Click => {
+            let point = point.ok_or_else(|| {
+                driver_error(
+                    "stale_element",
+                    "The click target has no usable bounds.",
+                    Some("observe"),
+                    true,
+                )
+            })?;
+            send_mouse_click(point.0, point.1)
+        }
+        DriverAction::TypeText { text } => {
+            if request.element.is_some() {
+                let point = point.ok_or_else(|| {
+                    driver_error(
+                        "stale_element",
+                        "The text target has no usable bounds.",
+                        Some("observe"),
+                        true,
+                    )
+                })?;
+                send_mouse_click(point.0, point.1).and_then(|()| send_text_input(text))
+            } else {
+                send_text_input(text)
+            }
+        }
+        DriverAction::PressKey { key, keys } => {
+            let tokens = key
+                .iter()
+                .cloned()
+                .chain(keys.iter().flatten().cloned())
+                .collect::<Vec<_>>();
+            send_key_tokens(&tokens)
+        }
+        DriverAction::Scroll { dx, dy } => {
+            let point = point.expect("scroll always has a window-center fallback");
+            send_wheel_input(point.0, point.1, *dx, *dy)
+        }
+    };
+    dispatch.map_err(|error| {
+        action_error(
+            "action_failed",
+            &error.to_string(),
+            "observe",
+            &attempted_paths,
+            &rejected_paths,
+        )
+    })?;
+    let fallback_used = !rejected_paths.is_empty();
+    Ok(DriverActionResponse {
+        attempted_paths,
+        rejected_paths,
+        action_path: path.into(),
+        fallback_used,
+        relocated,
+        foreground: Some(foreground_result(foreground)),
+        verified: true,
+    })
+}
+
+fn semantic_action(action: &DriverAction, verify: bool) -> Option<(&'static str, UiActionKind)> {
+    match action {
+        DriverAction::Click => Some(("windows.uia.invoke", UiActionKind::Invoke)),
+        DriverAction::TypeText { text } => Some((
+            "windows.uia.value",
+            UiActionKind::AppendText {
+                text: text.clone(),
+                verify,
+            },
+        )),
+        DriverAction::Scroll { dx, dy } => Some((
+            "windows.uia.scroll",
+            UiActionKind::Scroll { dx: *dx, dy: *dy },
+        )),
+        DriverAction::PressKey { .. } => None,
+    }
+}
+
+fn ui_target(target: &DriverElementTarget) -> UiActionTarget {
+    UiActionTarget {
+        element_index: target.element_index,
+        role: target.role.clone(),
+        name: target.name.clone(),
+        automation_id: target.automation_id.clone(),
+        class_name: target.class_name.clone(),
+    }
+}
+
+fn action_point(
+    request: &DriverActionRequest,
+    window: &WindowInfo,
+    live_bounds: Option<adh_windows_bindings::PixelRect>,
+) -> Option<(i32, i32)> {
+    let relative = live_bounds
+        .map(|bounds| {
+            (
+                round_i32(bounds.x + bounds.width / 2.0),
+                round_i32(bounds.y + bounds.height / 2.0),
+            )
+        })
+        .or_else(|| request.at.as_ref().map(point_pair))
+        .or_else(|| {
+            request.element.as_ref().and_then(|target| {
+                target.bounds.as_ref().map(|bounds| {
+                    (
+                        round_i32(bounds.x + bounds.width / 2.0),
+                        round_i32(bounds.y + bounds.height / 2.0),
+                    )
+                })
+            })
+        })
+        .or_else(|| {
+            matches!(request.action, DriverAction::Scroll { .. }).then(|| {
+                (
+                    i32::try_from(window.bounds.width() / 2).unwrap_or(i32::MAX),
+                    i32::try_from(window.bounds.height() / 2).unwrap_or(i32::MAX),
+                )
+            })
+        })?;
+    Some((
+        window.bounds.left.saturating_add(relative.0),
+        window.bounds.top.saturating_add(relative.1),
+    ))
+}
+
+fn point_pair(point: &Point) -> (i32, i32) {
+    (round_i32(point.x), round_i32(point.y))
+}
+
+fn round_i32(value: f64) -> i32 {
+    value
+        .round()
+        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+}
+
+fn foreground_path(action: &DriverAction) -> &'static str {
+    match action {
+        DriverAction::Click => "windows.send_input.foreground_mouse",
+        DriverAction::TypeText { .. } | DriverAction::PressKey { .. } => {
+            "windows.send_input.foreground_keyboard"
+        }
+        DriverAction::Scroll { .. } => "windows.send_input.foreground_wheel",
+    }
+}
+
+fn foreground_result(value: ForegroundState) -> DriverForegroundResult {
+    DriverForegroundResult {
+        before_window_id: value.before_window_id,
+        after_window_id: value.after_window_id,
+        changed: value.changed,
+        verified: value.verified,
+    }
+}
+
+fn policy_gate(window: &WindowInfo) -> Result<(), ErrorInfo> {
+    if !input_desktop_available()
+        .map_err(|error| platform_error("desktop_locked", error, "unlock_desktop"))?
+    {
+        return Err(driver_error(
+            "desktop_locked",
+            "The interactive input desktop is unavailable.",
+            Some("unlock_desktop"),
+            true,
+        ));
+    }
+    let app = window.app_id.to_ascii_lowercase();
+    let class = window.class_name.to_ascii_lowercase();
+    let denied = ["consent.exe", "credentialuibroker.exe", "logonui.exe"]
+        .iter()
+        .any(|value| app == *value)
+        || class.contains("credential dialog");
+    if denied {
+        return Err(driver_error(
+            "policy_denied",
+            "Actions against Windows credential and secure-desktop surfaces are denied.",
+            None,
+            false,
+        ));
+    }
+    let adh = current_process_security()
+        .map_err(|error| platform_error("permission_denied", error, "restart_driver"))?;
+    let target = process_security(window.process_id).map_err(|error| {
+        platform_error("permission_denied", error, "run_target_at_same_integrity")
+    })?;
+    if integrity_rank(&target.integrity) > integrity_rank(&adh.integrity) && !adh.uiaccess {
+        return Err(ErrorInfo {
+            code: "permission_denied".into(),
+            message: "The target window has a higher integrity level than ADH.".into(),
+            recovery: Some("run_target_at_same_integrity".into()),
+            retryable: false,
+            details: [
+                ("reason".into(), "uipi_blocked".into()),
+                ("adh_integrity".into(), adh.integrity.into()),
+                ("target_integrity".into(), target.integrity.into()),
+            ]
+            .into_iter()
+            .collect(),
+        });
+    }
+    Ok(())
+}
+
+fn integrity_rank(value: &str) -> u8 {
+    match value {
+        "untrusted" => 0,
+        "low" => 1,
+        "medium" => 2,
+        "high" => 3,
+        "system" => 4,
+        _ => u8::MAX,
+    }
+}
+
+fn stale_driver_element(target: &DriverElementTarget) -> ErrorInfo {
+    ErrorInfo {
+        code: "stale_element".into(),
+        message: format!(
+            "Element {} no longer safely matches snapshot {}.",
+            target.element_index, target.snapshot_id
+        ),
+        recovery: Some("observe".into()),
+        retryable: true,
+        details: [
+            ("snapshot_id".into(), target.snapshot_id.clone().into()),
+            ("element_index".into(), target.element_index.into()),
+        ]
+        .into_iter()
+        .collect(),
+    }
+}
+
+fn action_error(
+    code: &str,
+    message: &str,
+    recovery: &str,
+    attempted_paths: &[String],
+    rejected_paths: &[DriverRejectedPath],
+) -> ErrorInfo {
+    ErrorInfo {
+        code: code.into(),
+        message: message.into(),
+        recovery: Some(recovery.into()),
+        retryable: true,
+        details: [
+            ("attempted_paths".into(), json!(attempted_paths)),
+            ("rejected_paths".into(), json!(rejected_paths)),
+        ]
+        .into_iter()
+        .collect(),
+    }
 }
 
 fn wait_for_windows(
@@ -590,7 +949,7 @@ fn write_status(path: &Path, status: &DriverStatus<'_>) -> io::Result<()> {
 mod tests {
     use adh_protocol::DriverGetWindowRequest;
 
-    use super::{app_matches, unique_window};
+    use super::{app_matches, integrity_rank, unique_window};
     use adh_windows_bindings::{NativeRect, WindowInfo};
 
     fn window(id: &str, title: &str) -> WindowInfo {
@@ -634,5 +993,12 @@ mod tests {
             "window_ambiguous"
         );
         let _ = DriverGetWindowRequest::default();
+    }
+
+    #[test]
+    fn integrity_order_matches_windows_uipi_order() {
+        assert!(integrity_rank("low") < integrity_rank("medium"));
+        assert!(integrity_rank("medium") < integrity_rank("high"));
+        assert!(integrity_rank("high") < integrity_rank("system"));
     }
 }

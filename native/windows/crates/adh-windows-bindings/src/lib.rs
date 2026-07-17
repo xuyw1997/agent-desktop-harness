@@ -2,24 +2,34 @@
 //!
 //! All raw ABI calls live in `sys`; higher-level crates must not use raw handles.
 
+mod action;
 mod capture;
 mod coordinate;
 mod crash;
 mod hresult;
+mod input;
+mod job;
 mod minidump;
 mod named_mutex;
 mod named_pipe;
 mod owned_handle;
 mod process;
+mod random;
 mod session;
 mod sys;
 mod uia;
 mod windowing;
 
+pub use action::{perform_uia_action, UiActionError, UiActionKind, UiActionResult, UiActionTarget};
 pub use capture::{capture_window_to_bmp, CaptureResult};
 pub use coordinate::{screen_rect_to_screenshot, NativeRect, PixelRect};
 pub use crash::{install_crash_handler, write_crash_evidence};
 pub use hresult::{HResult, WindowsError};
+pub use input::{
+    ensure_foreground, input_desktop_available, send_key_tokens, send_mouse_click, send_text_input,
+    send_wheel_input, ForegroundState,
+};
+pub use job::ProcessJob;
 pub use minidump::write_minidump;
 pub use named_mutex::{NamedMutex, NamedMutexError};
 pub use named_pipe::{
@@ -27,9 +37,10 @@ pub use named_pipe::{
 };
 pub use owned_handle::OwnedHandle;
 pub use process::spawn_process_no_inherit;
+pub use random::secure_random_bytes;
 pub use session::{
     current_process_security, current_session_identity, current_windows_version,
-    process_is_running, ProcessSecurity, SessionIdentity, WindowsVersion,
+    process_is_running, process_security, ProcessSecurity, SessionIdentity, WindowsVersion,
 };
 pub use uia::{read_control_tree, UiElement, UiTree};
 pub use windowing::{

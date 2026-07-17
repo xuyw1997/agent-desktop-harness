@@ -84,6 +84,10 @@ pub fn current_process_security() -> io::Result<ProcessSecurity> {
     sys::current_process_security()
 }
 
+pub fn process_security(process_id: u32) -> io::Result<ProcessSecurity> {
+    sys::process_security(process_id)
+}
+
 pub fn current_windows_version() -> io::Result<WindowsVersion> {
     sys::current_windows_version()
 }

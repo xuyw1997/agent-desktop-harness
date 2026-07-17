@@ -5,6 +5,7 @@ members = [
   "crates/adh-protocol",
   "crates/adh-windows-driver",
   "crates/adh-windows-bindings",
+  "crates/adh-python-worker-launcher",
 ]
 resolver = "2"
 
@@ -36,12 +37,14 @@ windows = { version = "=0.58.0", features = [
   "Win32_Storage_Xps",
   "Win32_System_Com",
   "Win32_System_ProcessStatus",
+  "Win32_System_StationsAndDesktops",
   "Win32_System_Threading",
   "Win32_System_WinRT",
   "Win32_System_WinRT_Direct3D11",
   "Win32_System_WinRT_Graphics_Capture",
   "Win32_UI_Accessibility",
   "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }

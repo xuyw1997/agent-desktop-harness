@@ -2,6 +2,7 @@ use std::ffi::{c_void, OsStr};
 use std::io;
 use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::ptr::{null, null_mut, NonNull};
 
@@ -38,6 +39,9 @@ const PROCESS_QUERY_LIMITED_INFORMATION: Dword = 0x1000;
 const STILL_ACTIVE: Dword = 259;
 const CREATE_NEW_PROCESS_GROUP: Dword = 0x0000_0200;
 const CREATE_NO_WINDOW: Dword = 0x0800_0000;
+const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: Dword = 9;
+const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: Dword = 0x0000_2000;
+const BCRYPT_USE_SYSTEM_PREFERRED_RNG: Dword = 0x0000_0002;
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -100,6 +104,39 @@ struct ProcessInformation {
     thread_id: Dword,
 }
 
+#[repr(C)]
+struct IoCounters {
+    read_operation_count: u64,
+    write_operation_count: u64,
+    other_operation_count: u64,
+    read_transfer_count: u64,
+    write_transfer_count: u64,
+    other_transfer_count: u64,
+}
+
+#[repr(C)]
+struct BasicLimitInformation {
+    per_process_user_time_limit: i64,
+    per_job_user_time_limit: i64,
+    limit_flags: Dword,
+    minimum_working_set_size: usize,
+    maximum_working_set_size: usize,
+    active_process_limit: Dword,
+    affinity: usize,
+    priority_class: Dword,
+    scheduling_class: Dword,
+}
+
+#[repr(C)]
+struct ExtendedLimitInformation {
+    basic_limit_information: BasicLimitInformation,
+    io_info: IoCounters,
+    process_memory_limit: usize,
+    job_memory_limit: usize,
+    peak_process_memory_used: usize,
+    peak_job_memory_used: usize,
+}
+
 #[link(name = "kernel32")]
 extern "system" {
     #[link_name = "CloseHandle"]
@@ -124,6 +161,14 @@ extern "system" {
         startup_info: *mut StartupInfo,
         process_information: *mut ProcessInformation,
     ) -> Bool;
+    fn CreateJobObjectW(attributes: *const SecurityAttributes, name: *const u16) -> Handle;
+    fn SetInformationJobObject(
+        job: Handle,
+        information_class: Dword,
+        information: *const c_void,
+        information_length: Dword,
+    ) -> Bool;
+    fn AssignProcessToJobObject(job: Handle, process: Handle) -> Bool;
     fn CreateMutexW(
         attributes: *const SecurityAttributes,
         initial_owner: Bool,
@@ -165,6 +210,11 @@ extern "system" {
         bytes_written: *mut Dword,
         overlapped: *mut c_void,
     ) -> Bool;
+}
+
+#[link(name = "bcrypt")]
+extern "system" {
+    fn BCryptGenRandom(algorithm: Handle, buffer: *mut u8, count: Dword, flags: Dword) -> i32;
 }
 
 #[link(name = "user32")]
@@ -371,9 +421,24 @@ pub(crate) fn is_remote_session() -> bool {
 }
 
 pub(crate) fn current_process_security() -> io::Result<crate::ProcessSecurity> {
+    // SAFETY: GetCurrentProcess returns a valid pseudo-handle for this process.
+    process_security_for_handle(unsafe { GetCurrentProcess() })
+}
+
+pub(crate) fn process_security(process_id: u32) -> io::Result<crate::ProcessSecurity> {
+    // SAFETY: a concrete process id and a non-inheritable handle are requested.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
+    if process.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let process = handle(process)?;
+    process_security_for_handle(process.as_raw())
+}
+
+fn process_security_for_handle(process: Handle) -> io::Result<crate::ProcessSecurity> {
     let mut raw_token = null_mut();
-    // SAFETY: output pointer is valid and GetCurrentProcess returns a pseudo-handle.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw_token) } == 0 {
+    // SAFETY: process is a queryable process handle and the output pointer is valid.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut raw_token) } == 0 {
         return Err(io::Error::last_os_error());
     }
     let token = handle(raw_token)?;
@@ -502,6 +567,58 @@ pub(crate) fn create_process_no_inherit(
     drop(thread);
     drop(process);
     Ok(process_id)
+}
+
+pub(crate) fn create_kill_on_close_job() -> io::Result<OwnedHandle> {
+    // SAFETY: null security attributes and name create an unnamed, non-inheritable Job Object.
+    let raw = unsafe { CreateJobObjectW(null(), null()) };
+    let job = handle(raw)?;
+    // SAFETY: zero is the documented starting state for JOBOBJECT_EXTENDED_LIMIT_INFORMATION.
+    let mut limits: ExtendedLimitInformation = unsafe { zeroed() };
+    limits.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: information points to a correctly sized immutable limit structure.
+    if unsafe {
+        SetInformationJobObject(
+            job.as_raw(),
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+            (&limits as *const ExtendedLimitInformation).cast(),
+            size_of::<ExtendedLimitInformation>() as Dword,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(job)
+}
+
+pub(crate) fn assign_process_to_job(
+    job: &OwnedHandle,
+    child: &std::process::Child,
+) -> io::Result<()> {
+    let process = child.as_raw_handle().cast();
+    // SAFETY: both handles remain valid for the duration of the call.
+    if unsafe { AssignProcessToJobObject(job.as_raw(), process) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub(crate) fn fill_secure_random(buffer: &mut [u8]) -> io::Result<()> {
+    let count = Dword::try_from(buffer.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "random buffer is too large"))?;
+    // SAFETY: the buffer is writable for exactly count bytes; the system RNG needs no provider handle.
+    let status = unsafe {
+        BCryptGenRandom(
+            null_mut(),
+            buffer.as_mut_ptr(),
+            count,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status < 0 {
+        return Err(io::Error::from_raw_os_error(status));
+    }
+    Ok(())
 }
 
 fn quoted_command_line(executable: &Path) -> Vec<u16> {

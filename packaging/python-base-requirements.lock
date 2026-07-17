@@ -1,17 +1,32 @@
 {
   "lock_version": 1,
   "python": "3.12",
-  "provisional": true,
+  "provisional": false,
   "packages": [
-    {"name": "jinja2", "version": "3.1.6", "sha256": []},
-    {"name": "jsonschema", "version": "4.24.0", "sha256": []},
-    {"name": "pydantic", "version": "2.11.7", "sha256": []},
-    {"name": "rich", "version": "14.0.0", "sha256": []},
-    {"name": "robotframework", "version": "7.3.2", "sha256": []},
-    {"name": "typer", "version": "0.16.0", "sha256": []}
+    {"name": "annotated-types", "version": "0.7.0", "direct": false, "sha256": ["1f02e8b43a8fbbc3f3e0d4f0f4bfc8131bcb4eebe8849b8e5c773f3a1c582a53"]},
+    {"name": "attrs", "version": "26.1.0", "direct": false, "sha256": ["c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309"]},
+    {"name": "click", "version": "8.4.2", "direct": false, "sha256": ["e6f9f66136c816745b9d65817da91d61d957fb16e02e4dcd0552553c5a197b76"]},
+    {"name": "colorama", "version": "0.4.6", "direct": false, "sha256": ["4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6"]},
+    {"name": "jinja2", "version": "3.1.6", "direct": true, "sha256": ["85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67"]},
+    {"name": "jsonschema", "version": "4.24.0", "direct": true, "sha256": ["a462455f19f5faf404a7902952b6f0e3ce868f3ee09a359b05eca6673bd8412d"]},
+    {"name": "jsonschema-specifications", "version": "2025.9.1", "direct": false, "sha256": ["98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe"]},
+    {"name": "markdown-it-py", "version": "4.2.0", "direct": false, "sha256": ["9f7ebbcd14fe59494226453aed97c1070d83f8d24b6fc3a3bcf9a38092641c4a"]},
+    {"name": "markupsafe", "version": "3.0.3", "direct": false, "sha256": ["26a5784ded40c9e318cfc2bdb30fe164bdb8665ded9cd64d500a34fb42067b1c"]},
+    {"name": "mdurl", "version": "0.1.2", "direct": false, "sha256": ["84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8"]},
+    {"name": "pydantic", "version": "2.11.7", "direct": true, "sha256": ["dde5df002701f6de26248661f6835bbe296a47bf73990135c7d07ce741b9623b"]},
+    {"name": "pydantic-core", "version": "2.33.2", "direct": false, "sha256": ["f941635f2a3d96b2973e867144fde513665c87f13fe0e193c158ac51bfaaa7b2"]},
+    {"name": "pygments", "version": "2.20.0", "direct": false, "sha256": ["81a9e26dd42fd28a23a2d169d86d7ac03b46e2f8b59ed4698fb4785f946d0176"]},
+    {"name": "referencing", "version": "0.37.0", "direct": false, "sha256": ["381329a9f99628c9069361716891d34ad94af76e461dcb0335825aecc7692231"]},
+    {"name": "rich", "version": "14.0.0", "direct": true, "sha256": ["1c9491e1951aac09caffd42f448ee3d04e58923ffe14993f6e83068dc395d7e0"]},
+    {"name": "robotframework", "version": "7.3.2", "direct": true, "sha256": ["14ef2afa905285cc073df6ce06d0cd3af4a113df6f815532718079e00c98cca4"]},
+    {"name": "rpds-py", "version": "2026.6.3", "direct": false, "sha256": ["2c958bf94822e9290a40aaf2a822d4bc5c88099093e3948ad6c571eca9272e5f"]},
+    {"name": "shellingham", "version": "1.5.4", "direct": false, "sha256": ["7ecfff8f2fd72616f7481040475a65b2bf8af90a56c89140852d1120324e8686"]},
+    {"name": "typer", "version": "0.16.0", "direct": true, "sha256": ["1f79bed11d4d02d4310e3c1b7ba594183bcedb0ac73b27a9e5f28f6fb5b98855"]},
+    {"name": "typing-extensions", "version": "4.16.0", "direct": false, "sha256": ["481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"]},
+    {"name": "typing-inspection", "version": "0.4.2", "direct": false, "sha256": ["4ed1cacbdc298c220f1bd249ed5287caa16f34d44ef4e9c3d0cbad5b521545e7"]}
   ],
   "readiness": {
-    "state": "unavailable",
-    "reason": "base_package_hashes_not_locked"
+    "state": "ready",
+    "reason": null
   }
 }

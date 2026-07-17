@@ -10,6 +10,7 @@ use crate::artifact_store::ArtifactStore;
 use crate::driver_supervisor::DriverSupervisor;
 use crate::event_log_writer::EventLogWriter;
 use crate::pipe_server;
+use crate::python_worker_supervisor::PythonWorkerSupervisor;
 use crate::request_router::DaemonState;
 use crate::session_registry::SessionRegistry;
 use crate::snapshot_store::SnapshotStore;
@@ -61,6 +62,7 @@ impl DaemonHost {
         let _pid_guard = PidFileGuard(pid_path);
         let event_log = EventLogWriter::new(data_root.logs().join("events-stage2.jsonl"));
         let artifacts = ArtifactStore::new(data_root.clone());
+        let python_workers = PythonWorkerSupervisor::new(self.config.layout.clone());
         let state = Arc::new(DaemonState {
             identity,
             layout: self.config.layout,
@@ -70,6 +72,7 @@ impl DaemonHost {
             pipe_name,
             driver: Mutex::new(driver),
             sessions: SessionRegistry::new(),
+            python_workers,
             artifacts,
             snapshots: SnapshotStore::new(),
             event_log,

@@ -23,8 +23,10 @@ pub use diagnostics::{
     DoctorIssue, DoctorMode, DoctorReport, InstallChannel, InstallIdentity, IssueSeverity,
 };
 pub use driver::{
-    DriverCapture, DriverGetWindowRequest, DriverLaunchRequest, DriverLaunchResponse,
-    DriverListWindowsRequest, DriverObservation, DriverObserveRequest, DriverTree, DriverWindow,
+    DriverAction, DriverActionRequest, DriverActionResponse, DriverCapture, DriverElementTarget,
+    DriverForegroundResult, DriverGetWindowRequest, DriverLaunchRequest, DriverLaunchResponse,
+    DriverListWindowsRequest, DriverObservation, DriverObserveRequest, DriverRejectedPath,
+    DriverTree, DriverWindow,
 };
 pub use element_record::{ElementRef, ElementSummary, SecondaryAction};
 pub use error::ErrorInfo;

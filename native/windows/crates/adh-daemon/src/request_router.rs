@@ -1,14 +1,15 @@
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adh_protocol::{
-    ArtifactType, AttachSessionRequest, CloseSessionRequest, CoordinateSpace,
+    ActionResult, ArtifactType, AttachSessionRequest, CloseSessionRequest, CoordinateSpace,
+    DriverAction, DriverActionRequest, DriverActionResponse, DriverElementTarget,
     DriverGetWindowRequest, DriverLaunchRequest, DriverLaunchResponse, DriverListWindowsRequest,
-    DriverObservation, DriverObserveRequest, DriverWindow, ErrorInfo, LaunchResult, LeaseOwner,
-    Observation, Platform, Point, ReleaseSessionLeaseRequest, RequestEnvelope, ResponseEnvelope,
-    ScreenInfo, SessionLeaseRequest, VersionIdentity, WindowId,
+    DriverObservation, DriverObserveRequest, DriverWindow, ElementRef, ErrorInfo, LaunchResult,
+    LeaseOwner, Observation, Platform, Point, ReleaseSessionLeaseRequest, RequestEnvelope,
+    ResponseEnvelope, ScreenInfo, SessionLeaseRequest, VersionIdentity, WindowId, WindowRef,
 };
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -18,6 +19,7 @@ use crate::artifact_store::ArtifactStore;
 use crate::doctor_command::build_doctor_report;
 use crate::driver_supervisor::{DriverStatus, DriverSupervisor};
 use crate::event_log_writer::EventLogWriter;
+use crate::python_worker_supervisor::PythonWorkerSupervisor;
 use crate::snapshot_store::{SnapshotEviction, SnapshotStore};
 use crate::{DataRoot, InstallLayout, RuntimeManifest, SessionRegistry};
 
@@ -32,6 +34,7 @@ pub struct DaemonState {
     pub pipe_name: String,
     pub driver: Mutex<DriverSupervisor>,
     pub sessions: SessionRegistry,
+    pub python_workers: PythonWorkerSupervisor,
     pub artifacts: ArtifactStore,
     pub snapshots: SnapshotStore,
     pub event_log: EventLogWriter,
@@ -76,6 +79,24 @@ struct ObserveRequest {
     include_tree: bool,
     #[serde(default)]
     include_actions: bool,
+}
+
+#[derive(Deserialize)]
+struct ActionRequest {
+    session_id: String,
+    window: WindowRef,
+    element: Option<ElementRef>,
+    at: Option<Point>,
+    delivery: String,
+    #[serde(default = "default_verify")]
+    verify: String,
+    text: Option<String>,
+    key: Option<String>,
+    keys: Option<Vec<String>>,
+    #[serde(default)]
+    dx: f64,
+    #[serde(default)]
+    dy: f64,
 }
 
 pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
@@ -140,6 +161,16 @@ pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
         }),
         "session.close" => decode::<CloseSessionRequest>(&request.params)
             .and_then(|params| close_session(state, &params)),
+        "session.reset" => decode::<CloseSessionRequest>(&request.params).and_then(|params| {
+            state
+                .python_workers
+                .terminate(&params.session_id)
+                .map_err(worker_supervisor_error)?;
+            state
+                .sessions
+                .reset(&params.session_id)
+                .and_then(|value| serde_json::to_value(value).map_err(protocol_error))
+        }),
         "session.acquire" => decode::<SessionLeaseRequest>(&request.params).and_then(|params| {
             state
                 .sessions
@@ -165,7 +196,33 @@ pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
         "computer.observe" => {
             decode::<ObserveRequest>(&request.params).and_then(|params| observe(state, params))
         }
-        "daemon.shutdown" => state.shutdown_driver().map(|()| json!({"stopping": true})),
+        "computer.click" => decode::<ActionRequest>(&request.params)
+            .and_then(|params| action(state, "click", params, DriverAction::Click)),
+        "computer.type_text" => decode::<ActionRequest>(&request.params).and_then(|params| {
+            let text = params
+                .text
+                .clone()
+                .ok_or_else(|| invalid_argument("text is required"))?;
+            action(state, "type_text", params, DriverAction::TypeText { text })
+        }),
+        "computer.press_key" => decode::<ActionRequest>(&request.params).and_then(|params| {
+            let action_value = DriverAction::PressKey {
+                key: params.key.clone(),
+                keys: params.keys.clone(),
+            };
+            action(state, "press_key", params, action_value)
+        }),
+        "computer.scroll" => decode::<ActionRequest>(&request.params).and_then(|params| {
+            let action_value = DriverAction::Scroll {
+                dx: params.dx,
+                dy: params.dy,
+            };
+            action(state, "scroll", params, action_value)
+        }),
+        "daemon.shutdown" => {
+            state.python_workers.terminate_all();
+            state.shutdown_driver().map(|()| json!({"stopping": true}))
+        }
         _ => Err(ErrorInfo {
             code: "invalid_argument".into(),
             message: format!("Unknown daemon method {method}."),
@@ -189,6 +246,16 @@ pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
         "ok": result.is_ok()
     }));
     outcome(state, &request.id, result, shutdown)
+}
+
+fn worker_supervisor_error(error: std::io::Error) -> ErrorInfo {
+    ErrorInfo {
+        code: "worker_crashed".into(),
+        message: error.to_string(),
+        recovery: Some("reset_session".into()),
+        retryable: true,
+        details: Default::default(),
+    }
 }
 
 fn list_windows(state: &DaemonState, request: ListWindowsRequest) -> Result<Value, ErrorInfo> {
@@ -221,23 +288,96 @@ fn get_window(state: &DaemonState, request: GetWindowRequest) -> Result<Value, E
 
 fn launch_app(state: &DaemonState, request: LaunchAppRequest) -> Result<Value, ErrorInfo> {
     with_sdk_lease(state, &request.session_id, || {
-        let params = to_value(DriverLaunchRequest {
-            app: request.app,
-            aumid: request.aumid,
-            args: request.args,
-            wait_for_window_ms: request.wait_for_window_ms,
-        })?;
-        let result = state.driver_request("computer.launch_app", params)?;
-        let result: DriverLaunchResponse = from_value(result)?;
-        to_value(LaunchResult {
-            app: result.app,
-            started: result.started,
-            windows: result
-                .windows
-                .into_iter()
-                .map(|window| window.window)
-                .collect(),
-        })
+        let started = Instant::now();
+        let path = if request.aumid.is_some() {
+            "windows.shell.activate_application"
+        } else {
+            "windows.process.create"
+        };
+        let input = json!({
+            "app": request.app,
+            "aumid": request.aumid,
+            "args_count": request.args.len(),
+            "args_redacted": !request.args.is_empty(),
+            "wait_for_window_ms": request.wait_for_window_ms,
+        });
+        append_action_event(
+            state,
+            "action.start",
+            &request.session_id,
+            "launch_app",
+            json!({"method": "launch_app", "input": input}),
+        )?;
+        let result: Result<(LaunchResult, bool, usize), ErrorInfo> = (|| {
+            let params = to_value(DriverLaunchRequest {
+                app: request.app.clone(),
+                aumid: request.aumid.clone(),
+                args: request.args.clone(),
+                wait_for_window_ms: request.wait_for_window_ms,
+            })?;
+            let result = state.driver_request("computer.launch_app", params)?;
+            let result: DriverLaunchResponse = from_value(result)?;
+            let verified = request.wait_for_window_ms == 0 || !result.windows.is_empty();
+            let window_count = result.windows.len();
+            let public = LaunchResult {
+                app: result.app,
+                started: result.started,
+                windows: result
+                    .windows
+                    .into_iter()
+                    .map(|window| window.window)
+                    .collect(),
+            };
+            Ok((public, verified, window_count))
+        })();
+        match result {
+            Ok((public, verified, window_count)) => {
+                append_action_event(
+                    state,
+                    "action.end",
+                    &request.session_id,
+                    "launch_app",
+                    json!({
+                        "method": "launch_app",
+                        "input": input,
+                        "dispatch": {
+                            "attempted_paths": [path],
+                            "rejected_paths": [],
+                            "action_path": path,
+                            "fallback_used": false,
+                        },
+                        "outcome": {
+                            "ok": true,
+                            "verified": verified,
+                            "window_count": window_count,
+                        },
+                        "duration_ms": duration_ms(started),
+                    }),
+                )?;
+                to_value(public)
+            }
+            Err(error) => {
+                append_action_event(
+                    state,
+                    "action.error",
+                    &request.session_id,
+                    "launch_app",
+                    json!({
+                        "method": "launch_app",
+                        "input": input,
+                        "error": {
+                            "code": error.code,
+                            "recovery": error.recovery,
+                            "retryable": error.retryable,
+                            "details": error.details,
+                        },
+                        "outcome": {"ok": false},
+                        "duration_ms": duration_ms(started),
+                    }),
+                )?;
+                Err(error)
+            }
+        }
     })
 }
 
@@ -407,8 +547,228 @@ fn persist_observation(
     to_value(observation)
 }
 
+fn action(
+    state: &DaemonState,
+    method: &str,
+    request: ActionRequest,
+    action_value: DriverAction,
+) -> Result<Value, ErrorInfo> {
+    validate_action(method, &request)?;
+    let window_id = windows_window_id(request.window.id.clone())?;
+    with_sdk_lease(state, &request.session_id, || {
+        let started = Instant::now();
+        let input = action_input(&request, &action_value);
+        append_action_event(
+            state,
+            "action.start",
+            &request.session_id,
+            method,
+            json!({"method": method, "input": input}),
+        )?;
+        let result: Result<(DriverActionResponse, Option<DriverElementTarget>), ErrorInfo> =
+            (|| {
+                let pin = request
+                    .element
+                    .as_ref()
+                    .map(|element| {
+                        state
+                            .snapshots
+                            .pin_element(&request.session_id, &window_id, element)
+                    })
+                    .transpose()?;
+                let resolved_target = pin.as_ref().map(|pin| pin.target.clone());
+                let params = to_value(DriverActionRequest {
+                    window_id: window_id.clone(),
+                    action: action_value.clone(),
+                    element: resolved_target.clone(),
+                    at: request.at,
+                    delivery: request.delivery.clone(),
+                    verify: request.verify.clone(),
+                })?;
+                let value = state.driver_request(&format!("computer.{method}"), params)?;
+                let response: DriverActionResponse = from_value(value)?;
+                Ok((response, resolved_target))
+            })();
+        match result {
+            Ok((response, resolved_target)) => {
+                append_action_event(
+                    state,
+                    "action.end",
+                    &request.session_id,
+                    method,
+                    json!({
+                        "method": method,
+                        "input": input,
+                        "resolved_target": resolved_target,
+                        "stale_check": {
+                            "status": if response.relocated { "relocated" } else { "fresh" },
+                            "relocated": response.relocated,
+                        },
+                        "dispatch": {
+                            "attempted_paths": response.attempted_paths,
+                            "rejected_paths": response.rejected_paths,
+                            "action_path": response.action_path,
+                            "fallback_used": response.fallback_used,
+                        },
+                        "foreground": response.foreground,
+                        "outcome": {"ok": true, "verified": response.verified},
+                        "duration_ms": duration_ms(started),
+                    }),
+                )?;
+                to_value(ActionResult { ok: true })
+            }
+            Err(error) => {
+                if error.code == "policy_denied" {
+                    state
+                        .event_log
+                        .append(&json!({
+                            "adh_version": state.identity.adh_version,
+                            "runtime_id": state.identity.runtime_id,
+                            "event": "policy.denied",
+                            "kind": "policy.denied",
+                            "session_id": request.session_id,
+                            "method": method,
+                            "code": error.code,
+                            "recovery": error.recovery,
+                        }))
+                        .map_err(event_error)?;
+                }
+                append_action_event(
+                    state,
+                    "action.error",
+                    &request.session_id,
+                    method,
+                    json!({
+                        "method": method,
+                        "input": input,
+                        "error": {
+                            "code": error.code,
+                            "recovery": error.recovery,
+                            "retryable": error.retryable,
+                            "details": error.details,
+                        },
+                        "outcome": {"ok": false},
+                        "duration_ms": duration_ms(started),
+                    }),
+                )?;
+                Err(error)
+            }
+        }
+    })
+}
+
+fn validate_action(method: &str, request: &ActionRequest) -> Result<(), ErrorInfo> {
+    if !matches!(request.delivery.as_str(), "auto" | "foreground") {
+        return Err(ErrorInfo {
+            code: if request.delivery == "background" {
+                "background_unavailable".into()
+            } else {
+                "invalid_argument".into()
+            },
+            message: format!("delivery={:?} is unavailable.", request.delivery),
+            recovery: None,
+            retryable: false,
+            details: [("delivery".into(), request.delivery.clone().into())]
+                .into_iter()
+                .collect(),
+        });
+    }
+    if !matches!(request.verify.as_str(), "auto" | "none") {
+        return Err(invalid_argument("verify must be auto or none"));
+    }
+    match method {
+        "click" if request.element.is_some() == request.at.is_some() => Err(invalid_argument(
+            "click requires exactly one of element or at",
+        )),
+        "press_key" if request.key.is_some() == request.keys.is_some() => Err(invalid_argument(
+            "press_key requires exactly one of key or keys",
+        )),
+        "press_key"
+            if request.key.as_deref().is_some_and(str::is_empty)
+                || request.keys.as_ref().is_some_and(Vec::is_empty) =>
+        {
+            Err(invalid_argument("press_key tokens cannot be empty"))
+        }
+        "scroll" if request.dx == 0.0 && request.dy == 0.0 => {
+            Err(invalid_argument("scroll requires non-zero dx or dy"))
+        }
+        "scroll" if request.element.is_some() && request.at.is_some() => Err(invalid_argument(
+            "scroll element and at targets are mutually exclusive",
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn action_input(request: &ActionRequest, action: &DriverAction) -> Value {
+    let target = request.element.as_ref().map(|element| {
+        json!({
+            "snapshot_id": element.snapshot_id,
+            "element_index": element.element_index,
+        })
+    });
+    match action {
+        DriverAction::Click => json!({
+            "delivery": request.delivery,
+            "verify": request.verify,
+            "target": target,
+            "at": request.at,
+        }),
+        DriverAction::TypeText { text } => json!({
+            "delivery": request.delivery,
+            "verify": request.verify,
+            "target": target,
+            "text_length": text.chars().count(),
+            "text_redacted": true,
+        }),
+        DriverAction::PressKey { key, keys } => json!({
+            "delivery": request.delivery,
+            "verify": request.verify,
+            "key": key,
+            "keys": keys,
+        }),
+        DriverAction::Scroll { dx, dy } => json!({
+            "delivery": request.delivery,
+            "target": target,
+            "at": request.at,
+            "dx": dx,
+            "dy": dy,
+        }),
+    }
+}
+
+fn append_action_event(
+    state: &DaemonState,
+    event: &str,
+    session_id: &str,
+    method: &str,
+    payload: Value,
+) -> Result<(), ErrorInfo> {
+    state
+        .event_log
+        .append(&json!({
+            "adh_version": state.identity.adh_version,
+            "runtime_id": state.identity.runtime_id,
+            "event": event,
+            "kind": event,
+            "session_id": session_id,
+            "actor": "agent_python",
+            "entry_adapter": "sdk",
+            "tool": method,
+            "payload": payload,
+        }))
+        .map_err(event_error)
+}
+
+fn duration_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
 fn close_session(state: &DaemonState, request: &CloseSessionRequest) -> Result<Value, ErrorInfo> {
     let result = state.sessions.close(&request.session_id)?;
+    state
+        .python_workers
+        .terminate(&request.session_id)
+        .map_err(worker_supervisor_error)?;
     let evictions = state.snapshots.clear_session(&request.session_id)?;
     append_evictions(state, &evictions)?;
     to_value(result)
@@ -439,6 +799,20 @@ fn windows_window_id(id: WindowId) -> Result<String, ErrorInfo> {
             retryable: true,
             details: Default::default(),
         }),
+    }
+}
+
+fn default_verify() -> String {
+    "auto".into()
+}
+
+fn invalid_argument(message: &str) -> ErrorInfo {
+    ErrorInfo {
+        code: "invalid_argument".into(),
+        message: message.into(),
+        recovery: None,
+        retryable: false,
+        details: Default::default(),
     }
 }
 

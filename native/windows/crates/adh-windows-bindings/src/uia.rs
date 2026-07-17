@@ -218,7 +218,7 @@ fn bstr_property(
         .filter(|value| !value.is_empty())
 }
 
-fn role_for(control_type: UIA_CONTROLTYPE_ID) -> &'static str {
+pub(crate) fn role_for(control_type: UIA_CONTROLTYPE_ID) -> &'static str {
     match control_type {
         value if value == UIA_ButtonControlTypeId => "button",
         value if value == UIA_CalendarControlTypeId => "calendar",
@@ -264,12 +264,12 @@ fn role_for(control_type: UIA_CONTROLTYPE_ID) -> &'static str {
     }
 }
 
-struct ComApartment {
+pub(crate) struct ComApartment {
     uninitialize: bool,
 }
 
 impl ComApartment {
-    fn initialize() -> io::Result<Self> {
+    pub(crate) fn initialize() -> io::Result<Self> {
         // SAFETY: null reserved pointer is required by CoInitializeEx.
         let result = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         if result.is_ok() {

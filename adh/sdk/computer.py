@@ -209,7 +209,12 @@ class Computer:
             ))
 
     def _action(self, method: str, params: dict[str, JSONValue]) -> ActionResult:
-        result = _object(self._call(method, params), method)
+        try:
+            result = _object(self._call(method, params), method)
+        except ADHActionError:
+            raise
+        except ADHError as exc:
+            raise ADHActionError(exc.info) from exc
         if result.get("ok") is not True:
             raise ADHError(ErrorInfo("protocol_error", "Successful action response must contain ok=true.", "restart_daemon", True, {}))
         return ActionResult(ok=True)

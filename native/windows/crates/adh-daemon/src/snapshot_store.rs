@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use adh_protocol::{ArtifactRef, ErrorInfo};
+use adh_protocol::{ArtifactRef, DriverElementTarget, ElementRef, ErrorInfo};
 use serde_json::Value;
 
 const SNAPSHOT_TTL_SECONDS: u64 = 30 * 60;
@@ -33,6 +33,13 @@ pub struct SnapshotStore {
     next_id: AtomicU64,
     ttl_seconds: u64,
     max_per_session: usize,
+}
+
+pub struct SnapshotPin<'a> {
+    store: &'a SnapshotStore,
+    session_id: String,
+    snapshot_id: String,
+    pub target: DriverElementTarget,
 }
 
 impl SnapshotStore {
@@ -132,6 +139,64 @@ impl SnapshotStore {
         Ok(evictions)
     }
 
+    pub fn pin_element(
+        &self,
+        session_id: &str,
+        window_id: &str,
+        element: &ElementRef,
+    ) -> Result<SnapshotPin<'_>, ErrorInfo> {
+        let mut sessions = self.sessions.lock().map_err(lock_error)?;
+        let record = sessions
+            .get_mut(session_id)
+            .and_then(|records| records.get_mut(&element.snapshot_id))
+            .ok_or_else(|| missing_snapshot(&element.snapshot_id))?;
+        if record.window_id != window_id {
+            return Err(stale_element(
+                element,
+                "snapshot belongs to a different window",
+            ));
+        }
+        let value = record
+            .full_elements
+            .as_array()
+            .and_then(|elements| {
+                elements.iter().find(|value| {
+                    value.get("element_index").and_then(Value::as_u64)
+                        == Some(element.element_index)
+                })
+            })
+            .ok_or_else(|| unknown_element_index(element))?;
+        let target = DriverElementTarget {
+            snapshot_id: element.snapshot_id.clone(),
+            element_index: element.element_index,
+            role: string_field(value, "role").unwrap_or_else(|| "unknown".into()),
+            name: string_field(value, "name"),
+            automation_id: string_field(value, "automation_id"),
+            class_name: string_field(value, "class_name"),
+            bounds: value
+                .get("bounds")
+                .cloned()
+                .filter(|value| !value.is_null())
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|error| ErrorInfo {
+                    code: "serialization_failed".into(),
+                    message: error.to_string(),
+                    recovery: Some("restart_daemon".into()),
+                    retryable: true,
+                    details: Default::default(),
+                })?,
+        };
+        record.pin_count = record.pin_count.saturating_add(1);
+        record.last_accessed_at = epoch_seconds();
+        Ok(SnapshotPin {
+            store: self,
+            session_id: session_id.to_owned(),
+            snapshot_id: element.snapshot_id.clone(),
+            target,
+        })
+    }
+
     #[cfg(test)]
     fn pin_at(&self, session_id: &str, snapshot_id: &str, now: u64) -> Result<(), ErrorInfo> {
         let mut sessions = self.sessions.lock().map_err(lock_error)?;
@@ -155,6 +220,19 @@ impl SnapshotStore {
                     .map(|records| records.contains_key(snapshot_id))
             })
             .unwrap_or(false)
+    }
+}
+
+impl Drop for SnapshotPin<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut sessions) = self.store.sessions.lock() {
+            if let Some(record) = sessions
+                .get_mut(&self.session_id)
+                .and_then(|records| records.get_mut(&self.snapshot_id))
+            {
+                record.pin_count = record.pin_count.saturating_sub(1);
+            }
+        }
     }
 }
 
@@ -194,7 +272,6 @@ fn expire_locked(
     evictions
 }
 
-#[cfg(test)]
 fn missing_snapshot(snapshot_id: &str) -> ErrorInfo {
     ErrorInfo {
         code: "missing_snapshot".into(),
@@ -203,6 +280,47 @@ fn missing_snapshot(snapshot_id: &str) -> ErrorInfo {
         retryable: true,
         details: Default::default(),
     }
+}
+
+fn unknown_element_index(element: &ElementRef) -> ErrorInfo {
+    ErrorInfo {
+        code: "unknown_element_index".into(),
+        message: format!(
+            "Snapshot {} does not contain element {}.",
+            element.snapshot_id, element.element_index
+        ),
+        recovery: Some("observe".into()),
+        retryable: true,
+        details: [
+            ("snapshot_id".into(), element.snapshot_id.clone().into()),
+            ("element_index".into(), element.element_index.into()),
+        ]
+        .into_iter()
+        .collect(),
+    }
+}
+
+fn stale_element(element: &ElementRef, reason: &str) -> ErrorInfo {
+    ErrorInfo {
+        code: "stale_element".into(),
+        message: format!(
+            "Element {} from snapshot {} is stale.",
+            element.element_index, element.snapshot_id
+        ),
+        recovery: Some("observe".into()),
+        retryable: true,
+        details: [
+            ("snapshot_id".into(), element.snapshot_id.clone().into()),
+            ("element_index".into(), element.element_index.into()),
+            ("reason".into(), reason.into()),
+        ]
+        .into_iter()
+        .collect(),
+    }
+}
+
+fn string_field(value: &Value, name: &str) -> Option<String> {
+    value.get(name).and_then(Value::as_str).map(str::to_owned)
 }
 
 fn lock_error<T>(_: std::sync::PoisonError<T>) -> ErrorInfo {
@@ -224,6 +342,7 @@ fn epoch_seconds() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use adh_protocol::ElementRef;
     use serde_json::json;
 
     use super::{SnapshotStore, MAX_SNAPSHOTS_PER_SESSION, SNAPSHOT_TTL_SECONDS};
@@ -274,5 +393,88 @@ mod tests {
         let evictions = store.clear_session("a").unwrap();
         assert_eq!(evictions[0].snapshot_id, snapshot);
         assert_eq!(evictions[0].reason, "session_closed");
+    }
+
+    #[test]
+    fn element_resolution_reports_stable_errors_and_pin_blocks_lru_eviction() {
+        let store = SnapshotStore::with_limits(100, 1);
+        let elements = json!([{
+            "element_index": 7,
+            "role": "button",
+            "name": "One",
+            "automation_id": "num1Button",
+            "class_name": "Button",
+            "bounds": {"x": 10.0, "y": 20.0, "width": 30.0, "height": 40.0}
+        }]);
+        let (snapshot, _) = store
+            .insert_at("a", "window-a".into(), elements, Vec::new(), 1)
+            .unwrap();
+        let reference = ElementRef {
+            snapshot_id: snapshot.clone(),
+            element_index: 7,
+        };
+        let pin = store.pin_element("a", "window-a", &reference).unwrap();
+        assert_eq!(pin.target.automation_id.as_deref(), Some("num1Button"));
+        let error = store
+            .insert_at("a", "window-a".into(), json!([]), Vec::new(), 2)
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "session_busy");
+        drop(pin);
+        let (_, evictions) = store
+            .insert_at("a", "window-a".into(), json!([]), Vec::new(), 3)
+            .unwrap();
+        assert_eq!(evictions[0].snapshot_id, snapshot);
+
+        let missing = ElementRef {
+            snapshot_id: "missing".into(),
+            element_index: 7,
+        };
+        assert_eq!(
+            store
+                .pin_element("a", "window-a", &missing)
+                .err()
+                .unwrap()
+                .code,
+            "missing_snapshot"
+        );
+    }
+
+    #[test]
+    fn unknown_index_and_wrong_window_are_distinct_from_missing_snapshot() {
+        let store = SnapshotStore::new();
+        let (snapshot, _) = store
+            .insert_at(
+                "a",
+                "window-a".into(),
+                json!([{"element_index": 1, "role": "button"}]),
+                Vec::new(),
+                1,
+            )
+            .unwrap();
+        let unknown = ElementRef {
+            snapshot_id: snapshot.clone(),
+            element_index: 2,
+        };
+        assert_eq!(
+            store
+                .pin_element("a", "window-a", &unknown)
+                .err()
+                .unwrap()
+                .code,
+            "unknown_element_index"
+        );
+        let stale = ElementRef {
+            snapshot_id: snapshot,
+            element_index: 1,
+        };
+        assert_eq!(
+            store
+                .pin_element("a", "window-b", &stale)
+                .err()
+                .unwrap()
+                .code,
+            "stale_element"
+        );
     }
 }

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{AppRef, ElementSummary, Rect, WindowId, WindowRef};
+use crate::{AppRef, ElementSummary, Point, Rect, WindowId, WindowRef};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct DriverWindow {
@@ -77,4 +77,69 @@ pub struct DriverObservation {
     pub window: DriverWindow,
     pub tree: Option<DriverTree>,
     pub capture: Option<DriverCapture>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct DriverElementTarget {
+    pub snapshot_id: String,
+    pub element_index: u64,
+    pub role: String,
+    pub name: Option<String>,
+    pub automation_id: Option<String>,
+    pub class_name: Option<String>,
+    pub bounds: Option<Rect>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DriverAction {
+    Click,
+    TypeText {
+        text: String,
+    },
+    PressKey {
+        key: Option<String>,
+        keys: Option<Vec<String>>,
+    },
+    Scroll {
+        dx: f64,
+        dy: f64,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct DriverActionRequest {
+    pub window_id: String,
+    pub action: DriverAction,
+    pub element: Option<DriverElementTarget>,
+    pub at: Option<Point>,
+    pub delivery: String,
+    pub verify: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DriverRejectedPath {
+    pub path: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DriverForegroundResult {
+    pub before_window_id: Option<String>,
+    pub after_window_id: Option<String>,
+    pub changed: bool,
+    pub verified: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct DriverActionResponse {
+    #[serde(default)]
+    pub attempted_paths: Vec<String>,
+    #[serde(default)]
+    pub rejected_paths: Vec<DriverRejectedPath>,
+    pub action_path: String,
+    pub fallback_used: bool,
+    pub relocated: bool,
+    pub foreground: Option<DriverForegroundResult>,
+    pub verified: bool,
 }

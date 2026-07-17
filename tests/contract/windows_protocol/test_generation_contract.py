@@ -92,10 +92,10 @@ def test_runtime_identity_uses_exactly_five_canonical_inputs() -> None:
     assert runtime_id(inputs) == runtime_id(reverse_order)
 
 
-def test_manifest_is_deterministic_unavailable_and_non_recursive() -> None:
+def test_manifest_is_deterministic_ready_and_non_recursive() -> None:
     manifest = build_manifest()
     assert (ROOT / "packaging/runtime-manifest.dev.json").read_text(encoding="utf-8") == rendered_manifest()
-    assert manifest["readiness"] == {"state": "unavailable", "reason": "embedded_runtime_not_staged"}
+    assert manifest["readiness"] == {"state": "ready", "reason": None}
     assert manifest["runtime_id"] == runtime_id(manifest["identity_inputs"])
     assert not {"manifest_sha256", "payload_manifest_sha256", "archive_sha256"}.intersection(manifest)
 
@@ -107,8 +107,15 @@ def test_base_lock_direct_dependencies_match_pyproject() -> None:
         re.split(r"[<>=!~\[]", requirement, maxsplit=1)[0].strip().lower().replace("_", "-")
         for requirement in project["dependencies"]
     }
-    locked = {item["name"] for item in read_json(BASE_LOCK)["packages"]}
+    locked = {item["name"] for item in read_json(BASE_LOCK)["packages"] if item["direct"]}
     assert locked == declared
+
+
+def test_base_lock_is_complete_hashed_and_sorted() -> None:
+    packages = read_json(BASE_LOCK)["packages"]
+    assert [item["name"] for item in packages] == sorted(item["name"] for item in packages)
+    assert all(item["sha256"] for item in packages)
+    assert all(len(value) == 64 for item in packages for value in item["sha256"])
 
 
 def test_windows_alpha_baseline_is_explicit() -> None:

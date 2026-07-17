@@ -1,17 +1,17 @@
 {
   "lock_version": 1,
   "provider": "python-build-standalone",
-  "provider_release": "stage5-pending",
-  "python_version": "3.12",
+  "provider_release": "20260610",
+  "python_version": "3.12.13",
   "python_abi": "cp312",
   "target": "x86_64-pc-windows-msvc",
   "architecture": "x86_64",
   "platform": "windows",
-  "artifact": "stage5-pending",
-  "upstream_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-  "provisional": true,
+  "artifact": "cpython-3.12.13+20260610-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+  "upstream_sha256": "99dce0b23bf3c3b28d350cdd7bfe3cd3be51cc4f285faae7c0df110d106d1a8d",
+  "provisional": false,
   "readiness": {
-    "state": "unavailable",
-    "reason": "embedded_runtime_not_staged"
+    "state": "ready",
+    "reason": null
   }
 }

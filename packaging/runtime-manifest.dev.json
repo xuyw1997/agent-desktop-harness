@@ -1,25 +1,25 @@
 {
   "adh_version": "0.1.0",
-  "artifact": "stage5-pending",
-  "base_packages_lock_sha256": "3f5d718053b9f7f01bd065717fac471a5cfd6056d41a397c6ac8fbc739881b7d",
+  "artifact": "cpython-3.12.13+20260610-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+  "base_packages_lock_sha256": "0be29a2ee6a035793a6e0f7553db9da0d55820c9bc86f9f9279aaaf02ed2b346",
   "channel_hermetic": true,
   "execution_trust_model": "host_enforced",
   "identity_inputs": {
     "adh_version": "0.1.0",
     "architecture": "x86_64",
-    "base_packages_lock_sha256": "3f5d718053b9f7f01bd065717fac471a5cfd6056d41a397c6ac8fbc739881b7d",
+    "base_packages_lock_sha256": "0be29a2ee6a035793a6e0f7553db9da0d55820c9bc86f9f9279aaaf02ed2b346",
     "platform": "windows",
-    "provider_artifact_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    "provider_artifact_sha256": "99dce0b23bf3c3b28d350cdd7bfe3cd3be51cc4f285faae7c0df110d106d1a8d"
   },
   "provider": "python-build-standalone",
-  "provider_release": "stage5-pending",
+  "provider_release": "20260610",
   "python_abi": "cp312",
-  "python_version": "3.12",
+  "python_version": "3.12.13",
   "readiness": {
-    "reason": "embedded_runtime_not_staged",
-    "state": "unavailable"
+    "reason": null,
+    "state": "ready"
   },
-  "runtime_id": "adh-runtime-sha256-32e4a326b12c32a262e7f153c631d370797569395dfa7ef323e305d04d943505",
+  "runtime_id": "adh-runtime-sha256-16456c4024a04c241bdea3ac7d33aecd5103c65fd29f2d0b8c781886259a9691",
   "target": "x86_64-pc-windows-msvc",
-  "upstream_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  "upstream_sha256": "99dce0b23bf3c3b28d350cdd7bfe3cd3be51cc4f285faae7c0df110d106d1a8d"
 }

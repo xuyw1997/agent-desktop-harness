@@ -1,0 +1,19 @@
+[package]
+name = "adh-python-worker-launcher"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+adh-daemon = { path = "../adh-daemon" }
+adh-windows-bindings.workspace = true
+serde_json.workspace = true
+
+[[bin]]
+name = "adh-python-worker"
+path = "src/main.rs"
+test = false
+
+[lints]
+workspace = true

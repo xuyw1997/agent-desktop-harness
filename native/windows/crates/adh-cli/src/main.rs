@@ -1,5 +1,6 @@
 use std::ffi::OsStr;
 use std::fs;
+use std::io;
 use std::path::Path;
 use std::process::ExitCode;
 use std::thread;
@@ -22,7 +23,19 @@ fn main() -> ExitCode {
         .map(|root| root.join("crash"))
         .unwrap_or_else(|_| std::env::temp_dir().join("ADH-crash"));
     install_crash_handler("adh", &crash_root);
-    match run(std::env::args_os().skip(1).collect()) {
+    let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if should_run_embedded_adapter(&arguments) {
+        return match run_embedded_adapter(&arguments) {
+            Ok(code) => ExitCode::from(code),
+            Err(error) => {
+                print_json(
+                    &json!({"ok": false, "error": "python_execution_service_not_staged", "message": error.to_string()}),
+                );
+                ExitCode::FAILURE
+            }
+        };
+    }
+    match run(arguments) {
         Ok(value) => {
             print_json(&value);
             ExitCode::SUCCESS
@@ -36,6 +49,42 @@ fn main() -> ExitCode {
             ExitCode::from(error.exit_code)
         }
     }
+}
+
+fn should_run_embedded_adapter(arguments: &[std::ffi::OsString]) -> bool {
+    arguments
+        .first()
+        .is_some_and(|value| value != OsStr::new("dev") && value != OsStr::new("--version"))
+}
+
+fn run_embedded_adapter(arguments: &[std::ffi::OsString]) -> io::Result<u8> {
+    let layout = InstallLayout::from_current_executable()?;
+    let python = layout.python_runtime_path().join("python.exe");
+    if !python.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("embedded Python is missing: {}", python.display()),
+        ));
+    }
+    let bootstrap = "import os,sys;sys.path.insert(0,os.path.join(os.path.dirname(sys.executable),'base-packages'));from adh.cli import main;main()";
+    let mut command = std::process::Command::new(python);
+    command.arg("-I").arg("-c").arg(bootstrap).args(arguments);
+    for name in [
+        "PYTHONHOME",
+        "PYTHONPATH",
+        "PYTHONUSERBASE",
+        "VIRTUAL_ENV",
+        "CONDA_PREFIX",
+        "CONDA_DEFAULT_ENV",
+    ] {
+        command.env_remove(name);
+    }
+    let status = command
+        .env("PYTHONNOUSERSITE", "1")
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("PYTHONSAFEPATH", "1")
+        .status()?;
+    Ok(status.code().unwrap_or(1).clamp(0, 255) as u8)
 }
 
 struct CliFailure {
@@ -132,6 +181,7 @@ fn build_status() -> Result<Value, CliFailure> {
         layout.cli_path(),
         layout.daemon_path(),
         layout.driver_path(),
+        layout.python_worker_path(),
     ];
     Ok(json!({
         "ok": binaries.iter().all(|path| path.is_file()),
@@ -160,30 +210,113 @@ fn install_windows() -> Result<Value, CliFailure> {
 
     let staging = destination.with_file_name(format!("ADH Dev.staging-{}", std::process::id()));
     if staging.exists() {
-        fs::remove_dir_all(&staging)
-            .map_err(|error| CliFailure::new("install_stable_binaries", error))?;
+        retry_sharing_violation(|| fs::remove_dir_all(&staging)).map_err(|error| {
+            CliFailure::new(
+                "install_stable_binaries",
+                format!("remove stale staging directory: {error}"),
+            )
+        })?;
     }
     fs::create_dir_all(staging.join("symbols"))
         .map_err(|error| CliFailure::new("install_stable_binaries", error))?;
-    for name in ["adh.exe", "adhd.exe", "adh-windows-driver.exe"] {
+    for name in [
+        "adh.exe",
+        "adhd.exe",
+        "adh-windows-driver.exe",
+        "adh-python-worker.exe",
+    ] {
         copy_required(&source.install_root.join(name), &staging.join(name))?;
     }
+    copy_directory_required(
+        &source.python_runtime_path(),
+        &staging.join("python-runtime"),
+    )?;
     copy_required(&source.manifest_path, &staging.join(RUNTIME_MANIFEST_NAME))?;
-    for pdb in ["adh.pdb", "adhd.pdb", "adh_windows_driver.pdb"] {
+    for pdb in [
+        "adh.pdb",
+        "adhd.pdb",
+        "adh_windows_driver.pdb",
+        "adh_python_worker.pdb",
+    ] {
         let source_pdb = source.install_root.join(pdb);
         if source_pdb.is_file() {
             fs::copy(&source_pdb, staging.join("symbols").join(pdb))
                 .map_err(|error| CliFailure::new("install_stable_binaries", error))?;
         }
     }
+    let mut activate_into_existing = false;
     if destination.exists() {
-        fs::remove_dir_all(&destination)
-            .map_err(|error| CliFailure::new("install_stable_binaries", error))?;
+        match retry_sharing_violation(|| fs::remove_dir_all(&destination)) {
+            Ok(()) => {}
+            Err(error) if error.raw_os_error() == Some(32) && directory_is_empty(&destination)? => {
+                activate_into_existing = true;
+            }
+            Err(error) => {
+                return Err(CliFailure::new(
+                    "install_stable_binaries",
+                    format!("remove previous install directory: {error}"),
+                ));
+            }
+        }
     }
-    fs::rename(&staging, &destination)
-        .map_err(|error| CliFailure::new("install_stable_binaries", error))?;
+    if activate_into_existing {
+        activate_staging_contents(&staging, &destination)?;
+    } else {
+        retry_sharing_violation(|| fs::rename(&staging, &destination)).map_err(|error| {
+            CliFailure::new(
+                "install_stable_binaries",
+                format!("activate staged install directory: {error}"),
+            )
+        })?;
+    }
     start_daemon()?;
     doctor()
+}
+
+fn retry_sharing_violation(mut operation: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    const ATTEMPTS: usize = 40;
+    for attempt in 0..ATTEMPTS {
+        match operation() {
+            Ok(()) => return Ok(()),
+            Err(error) if error.raw_os_error() == Some(32) && attempt + 1 < ATTEMPTS => {
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!("the retry loop always returns on its final attempt")
+}
+
+fn directory_is_empty(path: &Path) -> Result<bool, CliFailure> {
+    fs::read_dir(path)
+        .map_err(|error| CliFailure::new("install_stable_binaries", error))?
+        .next()
+        .transpose()
+        .map(|entry| entry.is_none())
+        .map_err(|error| CliFailure::new("install_stable_binaries", error))
+}
+
+fn activate_staging_contents(staging: &Path, destination: &Path) -> Result<(), CliFailure> {
+    let entries = fs::read_dir(staging)
+        .map_err(|error| CliFailure::new("install_stable_binaries", error))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| CliFailure::new("install_stable_binaries", error))?;
+    for entry in entries {
+        let source = entry.path();
+        let target = destination.join(entry.file_name());
+        retry_sharing_violation(|| fs::rename(&source, &target)).map_err(|error| {
+            CliFailure::new(
+                "install_stable_binaries",
+                format!("activate staged payload {}: {error}", source.display()),
+            )
+        })?;
+    }
+    retry_sharing_violation(|| fs::remove_dir(staging)).map_err(|error| {
+        CliFailure::new(
+            "install_stable_binaries",
+            format!("remove activated staging directory: {error}"),
+        )
+    })
 }
 
 fn refuse_running_processes(
@@ -244,6 +377,36 @@ fn copy_required(source: &Path, destination: &Path) -> Result<(), CliFailure> {
     fs::copy(source, destination)
         .map(|_| ())
         .map_err(|error| CliFailure::new("install_stable_binaries", error))
+}
+
+fn copy_directory_required(source: &Path, destination: &Path) -> Result<(), CliFailure> {
+    if !source.is_dir() {
+        return Err(CliFailure::new(
+            "install_stable_binaries",
+            format!(
+                "required runtime directory is missing: {}",
+                source.display()
+            ),
+        ));
+    }
+    fs::create_dir_all(destination)
+        .map_err(|error| CliFailure::new("install_stable_binaries", error))?;
+    for entry in
+        fs::read_dir(source).map_err(|error| CliFailure::new("install_stable_binaries", error))?
+    {
+        let entry = entry.map_err(|error| CliFailure::new("install_stable_binaries", error))?;
+        let target = destination.join(entry.file_name());
+        if entry
+            .file_type()
+            .map_err(|error| CliFailure::new("install_stable_binaries", error))?
+            .is_dir()
+        {
+            copy_directory_required(&entry.path(), &target)?;
+        } else {
+            copy_required(&entry.path(), &target)?;
+        }
+    }
+    Ok(())
 }
 
 fn start_daemon() -> Result<Value, CliFailure> {

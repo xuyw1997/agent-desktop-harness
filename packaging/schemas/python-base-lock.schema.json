@@ -12,10 +12,11 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["name", "version", "sha256"],
+        "required": ["name", "version", "direct", "sha256"],
         "properties": {
           "name": {"type": "string", "pattern": "^[a-z0-9-]+$"},
           "version": {"type": "string", "minLength": 1},
+          "direct": {"type": "boolean"},
           "sha256": {"type": "array", "items": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "uniqueItems": true}
         }
       }

@@ -1,0 +1,11 @@
+Agent Desktop Harness embedded runtime third-party notices
+=========================================================
+
+CPython 3.12.13 is redistributed from the python-build-standalone project.
+CPython is licensed under the Python Software Foundation License Version 2.
+python-build-standalone is licensed under the Mozilla Public License 2.0.
+
+The exact Python packages and versions redistributed in base-packages are listed
+in python-base-requirements.lock. Their upstream distributions retain their own
+license files and metadata. This notice is generated from the five locked runtime
+identity inputs and is not itself an identity input.

@@ -71,6 +71,16 @@ impl InstallLayout {
     pub fn driver_path(&self) -> PathBuf {
         self.install_root.join("adh-windows-driver.exe")
     }
+
+    #[must_use]
+    pub fn python_worker_path(&self) -> PathBuf {
+        self.install_root.join("adh-python-worker.exe")
+    }
+
+    #[must_use]
+    pub fn python_runtime_path(&self) -> PathBuf {
+        self.install_root.join("python-runtime")
+    }
 }
 
 #[must_use]

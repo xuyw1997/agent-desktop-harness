@@ -1,0 +1,110 @@
+from __future__ import annotations
+
+import io
+import json
+import os
+import struct
+
+import pytest
+
+from adh.python_runtime.bindings import AdhBindings
+from adh.python_runtime.environment import (
+    EnvironmentSwitchRejected,
+    reject_environment_switch,
+    sanitize_environment,
+)
+from adh.python_runtime.worker import TrustedWorker, WorkerProtocolError, serve
+from adh.sdk.models import CellRequest
+
+
+def worker() -> TrustedWorker:
+    return TrustedWorker(
+        adh_version="0.1.0",
+        runtime_id="adh-runtime-test",
+        session_id="session-test",
+        generation=1,
+    )
+
+
+def test_worker_persists_namespace_and_returns_last_expression() -> None:
+    current = worker()
+    first = current.execute(CellRequest("value = 40\nvalue + 2"))
+    second = current.execute(CellRequest("value += 1\nvalue"))
+    assert first["last_value"] == 42
+    assert second["last_value"] == 41
+    assert first["cell_id"] != second["cell_id"]
+    assert first["worker_generation"] == second["worker_generation"] == 1
+    assert first["status"] == second["status"] == "ok"
+
+
+def test_worker_prebinds_adh_and_serializes_failures() -> None:
+    current = worker()
+    emitted = current.execute(CellRequest("adh.emit({'answer': 42})\n'complete'"))
+    failed = current.execute(CellRequest("raise ValueError('bad cell')"))
+    assert emitted["emitted"] == [{"type": "json", "value": {"answer": 42}}]
+    assert failed["status"] == "error"
+    assert failed["error"]["details"]["exception_type"] == "ValueError"
+    assert "ValueError: bad cell" in failed["stderr"]
+
+
+def test_control_channel_is_not_user_stdout() -> None:
+    request = json.dumps({"code": "import os\nos.write(1, b'user-bytes')\n7"}).encode()
+    reader = io.BytesIO(struct.pack(">I", len(request)) + request)
+    writer = io.BytesIO()
+    serve(reader, writer, worker())
+    framed = writer.getvalue()
+    size = struct.unpack(">I", framed[:4])[0]
+    result = json.loads(framed[4 : 4 + size])
+    assert result["last_value"] == 7
+    assert len(framed) == size + 4
+
+
+def test_worker_rejects_partial_and_oversized_frames() -> None:
+    with pytest.raises(WorkerProtocolError, match="EOF"):
+        serve(io.BytesIO(b"\x00\x00"), io.BytesIO(), worker())
+    with pytest.raises(WorkerProtocolError, match="too large"):
+        serve(io.BytesIO(struct.pack(">I", 17 * 1024 * 1024)), io.BytesIO(), worker())
+
+
+def test_environment_is_hermetic_and_switching_is_rejected() -> None:
+    sanitized = sanitize_environment(
+        {
+            "PATH": "untrusted",
+            "PYTHONPATH": "C:/outside",
+            "PythonHome": "C:/system-python",
+            "VIRTUAL_ENV": "C:/venv",
+        }
+    )
+    assert sanitized["PATH"] == "untrusted"
+    assert "PYTHONPATH" not in sanitized
+    assert "PythonHome" not in sanitized
+    assert "VIRTUAL_ENV" not in sanitized
+    assert sanitized["PYTHONNOUSERSITE"] == "1"
+    with pytest.raises(EnvironmentSwitchRejected):
+        reject_environment_switch(python="C:/Python312/python.exe")
+
+
+def test_unbound_capability_is_explicitly_unavailable() -> None:
+    with pytest.raises(RuntimeError, match="no capability channel"):
+        AdhBindings().computer.observe(session_id="session-test")
+
+
+def test_fake_daemon_capability_is_prebound_to_computer() -> None:
+    class FakeCapability:
+        def call(self, method: str, params: dict[str, object]) -> object:
+            assert method == "computer.observe"
+            assert params == {"session_id": "session-test"}
+            return {"snapshot_id": "snapshot-test"}
+
+    current = TrustedWorker(
+        adh_version="0.1.0",
+        runtime_id="adh-runtime-test",
+        session_id="session-test",
+        generation=1,
+        capability=FakeCapability(),  # type: ignore[arg-type]
+    )
+    result = current.execute(
+        CellRequest("adh.computer.observe(session_id='session-test')['snapshot_id']")
+    )
+    assert result["status"] == "ok"
+    assert result["last_value"] == "snapshot-test"
