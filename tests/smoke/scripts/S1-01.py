@@ -2,7 +2,7 @@ import os
 
 
 app = os.environ["ADH_SMOKE_APP"]
-window = computer.get_window(app=app)
+window = computer.get_window(window=os.environ.get("ADH_SMOKE_WINDOW_ID"), app=None if os.environ.get("ADH_SMOKE_WINDOW_ID") else app)
 full = computer.observe(window, include_screenshot=True, include_tree=True, include_actions=False)
 artifact_kinds = {artifact.kind for artifact in full.artifacts}
 assert full.snapshot_id

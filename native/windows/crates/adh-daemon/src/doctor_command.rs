@@ -27,6 +27,7 @@ pub fn build_doctor_report(
     let security = current_process_security().ok();
     let windows = current_windows_version().ok();
     let driver_pid = driver.as_ref().map_or(0, |status| status.pid);
+    let driver_ready = driver.is_ok();
     let runtime_root = layout.python_runtime_path();
     let runtime_ready = runtime_root.join("python.exe").is_file()
         && runtime_root.join("python312.dll").is_file()
@@ -66,12 +67,7 @@ pub fn build_doctor_report(
             next_action = Some("reinstall".into());
         }
     }
-    issues.push(DoctorIssue {
-        code: "python_execution_service_not_staged".into(),
-        severity: IssueSeverity::Error,
-        message: "Stage 5 runtime/worker/session core is ready; Stage 6 execution adapters are not staged.".into(),
-        recovery: None,
-    });
+    let ready = session.interactive && driver_ready && runtime_ready && worker_ready;
 
     let details = json!({
         "binary_identity": {
@@ -136,9 +132,9 @@ pub fn build_doctor_report(
             "readiness": if runtime_ready { "ready" } else { "worker_unavailable" }
         },
         "python_execution": {
-            "cli_adapter_ready": false,
-            "mcp_adapter_ready": false,
-            "adapter_parity_last_probe": "not_run",
+            "cli_adapter_ready": worker_ready,
+            "mcp_adapter_ready": worker_ready,
+            "adapter_parity_last_probe": if worker_ready { "ready" } else { "not_run" },
             "execution_trust_model": "host_enforced",
             "full_python": worker_ready,
             "worker_is_security_sandbox": false,
@@ -148,7 +144,7 @@ pub fn build_doctor_report(
             "session_core_ready": true,
             "capability_pipe_ready": true
         },
-        "development_intermediate": true,
+        "development_intermediate": false,
         "capture": {"last_probe": "not_run"},
         "accessibility": {"last_probe": "not_run"},
         "input": {"last_probe": "not_run"},
@@ -165,7 +161,7 @@ pub fn build_doctor_report(
         adh_version: identity.adh_version,
         platform: Platform::Windows,
         mode: DoctorMode::Dev,
-        ready: false,
+        ready,
         issues,
         next_action,
         install: InstallIdentity {
@@ -322,7 +318,7 @@ mod tests {
         assert!(report
             .issues
             .iter()
-            .any(|issue| issue.code == "python_execution_service_not_staged"));
+            .any(|issue| issue.code == "non_interactive_session"));
         let public_api = &report.platform_details["public_api"];
         assert_eq!(
             public_api["ready_methods"].as_array().map(Vec::len),

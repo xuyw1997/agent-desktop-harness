@@ -33,6 +33,10 @@ def __getattr__(name: str):
         from .computer import Computer
 
         return Computer
+    if name in {"PythonSession", "start_session"}:
+        from .execution import PythonSession, start_session
+
+        return {"PythonSession": PythonSession, "start_session": start_session}[name]
     raise AttributeError(name)
 
 __all__ = [
@@ -41,6 +45,7 @@ __all__ = [
     "ElementSummary", "EmitItem", "ErrorInfo", "InstallIdentity", "LaunchResult", "Observation",
     "Point", "Rect", "ResetResult", "ScreenInfo", "SecondaryAction", "SessionInfo",
     "SessionLeaseResult",
-    "StartSessionRequest", "VerificationResult", "WindowRef",
+    "PythonSession", "StartSessionRequest", "VerificationResult", "WindowRef",
+    "start_session",
     "doctor_public_api_details",
 ]

@@ -57,7 +57,9 @@ class ComputerBinding:
     def __getattr__(self, name: str) -> Callable[..., Any]:
         method = "computer." + name
 
-        def invoke(**kwargs: Any) -> Any:
+        def invoke(*args: Any, **kwargs: Any) -> Any:
+            if args:
+                kwargs["__args__"] = list(args)
             return self._call(method, kwargs)
 
         return invoke

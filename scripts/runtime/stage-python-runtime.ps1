@@ -69,6 +69,9 @@ if ($LASTEXITCODE -ne 0) {
     throw "failed to install locked base packages into the embedded runtime"
 }
 Copy-Item -LiteralPath (Join-Path $RepoRoot "adh") -Destination (Join-Path $BasePackages "adh") -Recurse
+$SmokePackage = Join-Path $BasePackages "tests\smoke"
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $SmokePackage) | Out-Null
+Copy-Item -LiteralPath (Join-Path $RepoRoot "tests\smoke") -Destination $SmokePackage -Recurse
 Copy-Item -LiteralPath $ManifestPath -Destination (Join-Path $RuntimeRoot "runtime-manifest.json")
 Copy-Item -LiteralPath (Join-Path $RepoRoot "packaging\THIRD_PARTY_NOTICES.txt") -Destination (Join-Path $RuntimeRoot "THIRD_PARTY_NOTICES.txt")
 

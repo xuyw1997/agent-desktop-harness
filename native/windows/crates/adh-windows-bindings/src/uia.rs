@@ -5,21 +5,22 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCondition, IUIAutomationElement, TreeScope_Children,
-    UIA_AppBarControlTypeId, UIA_ButtonControlTypeId, UIA_CalendarControlTypeId,
-    UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId,
-    UIA_DataGridControlTypeId, UIA_DataItemControlTypeId, UIA_DocumentControlTypeId,
-    UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_HeaderControlTypeId,
-    UIA_HeaderItemControlTypeId, UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId,
-    UIA_ListControlTypeId, UIA_ListItemControlTypeId, UIA_MenuBarControlTypeId,
-    UIA_MenuControlTypeId, UIA_MenuItemControlTypeId, UIA_PaneControlTypeId,
-    UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId, UIA_ScrollBarControlTypeId,
-    UIA_SeparatorControlTypeId, UIA_SliderControlTypeId, UIA_SpinnerControlTypeId,
-    UIA_SplitButtonControlTypeId, UIA_StatusBarControlTypeId, UIA_TabControlTypeId,
-    UIA_TabItemControlTypeId, UIA_TableControlTypeId, UIA_TextControlTypeId,
-    UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId, UIA_ToolBarControlTypeId,
-    UIA_ToolTipControlTypeId, UIA_TreeControlTypeId, UIA_TreeItemControlTypeId,
-    UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID,
+    CUIAutomation, IUIAutomation, IUIAutomationCondition, IUIAutomationElement,
+    IUIAutomationValuePattern, TreeScope_Children, UIA_AppBarControlTypeId,
+    UIA_ButtonControlTypeId, UIA_CalendarControlTypeId, UIA_CheckBoxControlTypeId,
+    UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId, UIA_DataGridControlTypeId,
+    UIA_DataItemControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    UIA_GroupControlTypeId, UIA_HeaderControlTypeId, UIA_HeaderItemControlTypeId,
+    UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId, UIA_ListControlTypeId,
+    UIA_ListItemControlTypeId, UIA_MenuBarControlTypeId, UIA_MenuControlTypeId,
+    UIA_MenuItemControlTypeId, UIA_PaneControlTypeId, UIA_ProgressBarControlTypeId,
+    UIA_RadioButtonControlTypeId, UIA_ScrollBarControlTypeId, UIA_SeparatorControlTypeId,
+    UIA_SliderControlTypeId, UIA_SpinnerControlTypeId, UIA_SplitButtonControlTypeId,
+    UIA_StatusBarControlTypeId, UIA_TabControlTypeId, UIA_TabItemControlTypeId,
+    UIA_TableControlTypeId, UIA_TextControlTypeId, UIA_ThumbControlTypeId,
+    UIA_TitleBarControlTypeId, UIA_ToolBarControlTypeId, UIA_ToolTipControlTypeId,
+    UIA_TreeControlTypeId, UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_WindowControlTypeId,
+    UIA_CONTROLTYPE_ID,
 };
 
 use crate::{screen_rect_to_screenshot, NativeRect, PixelRect};
@@ -34,6 +35,7 @@ pub struct UiElement {
     pub depth: u32,
     pub role: String,
     pub name: Option<String>,
+    pub value: Option<String>,
     pub automation_id: Option<String>,
     pub class_name: Option<String>,
     pub bounds: Option<PixelRect>,
@@ -107,6 +109,20 @@ fn walk(
         .unwrap_or("unknown")
         .to_owned();
     let name = bstr_property(element, |value| unsafe { value.CurrentName() });
+    let value = unsafe {
+        element
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .ok()
+            .and_then(|pattern| pattern.CurrentValue().ok())
+            .map(|value| {
+                value
+                    .to_string()
+                    .chars()
+                    .take(16 * 1024)
+                    .collect::<String>()
+            })
+            .filter(|value| !value.is_empty())
+    };
     let automation_id = bstr_property(element, |value| unsafe { value.CurrentAutomationId() });
     let class_name = bstr_property(element, |value| unsafe { value.CurrentClassName() });
     let bounds = property_or(element, |value| unsafe { value.CurrentBoundingRectangle() })
@@ -134,6 +150,7 @@ fn walk(
         depth,
         role,
         name,
+        value,
         automation_id,
         class_name,
         bounds,
@@ -183,12 +200,14 @@ fn append_compact_with_limit(
         return;
     }
     let name = element.name.as_deref().unwrap_or("");
+    let value = element.value.as_deref().unwrap_or("");
     let line = format!(
-        "{}[{}] {} {}\n",
+        "{}[{}] {} {} {}\n",
         "  ".repeat(element.depth as usize),
         element.index,
         element.role,
-        name
+        name,
+        value,
     );
     if compact_text.len() + line.len() > maximum_bytes {
         *text_truncated = true;
@@ -327,6 +346,7 @@ mod tests {
             depth: 0,
             role: "window".into(),
             name: Some("Empty".into()),
+            value: None,
             automation_id: None,
             class_name: None,
             bounds: None,
@@ -337,7 +357,7 @@ mod tests {
         let mut text = String::new();
         let mut truncated = false;
         append_compact_with_limit(&root, &mut text, &mut truncated, 1024);
-        assert_eq!(text, "[0] window Empty\n");
+        assert_eq!(text, "[0] window Empty \n");
         assert!(!truncated);
     }
 
@@ -351,6 +371,7 @@ mod tests {
             depth: 0,
             role: "text".into(),
             name: Some("too long".into()),
+            value: None,
             automation_id: None,
             class_name: None,
             bounds: None,

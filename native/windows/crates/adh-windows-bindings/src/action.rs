@@ -102,6 +102,10 @@ pub fn perform_uia_action(
             let Ok(pattern) = (unsafe {
                 element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
             }) else {
+                if matches!(target.role.as_str(), "document" | "textbox" | "text_field") {
+                    unsafe { element.SetFocus() }.map_err(|error| failed(error.to_string()))?;
+                    return Ok(applied(relocated, bounds, true));
+                }
                 return Ok(unsupported("unsupported_pattern"));
             };
             unsafe { pattern.Invoke() }.map_err(|error| failed(error.to_string()))?;

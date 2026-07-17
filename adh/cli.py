@@ -31,6 +31,29 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="store_true", help="Show ADH version.")
     sub = parser.add_subparsers(dest="command")
 
+    python_command = sub.add_parser("python", help="Run trusted Python through the ADH execution service.")
+    source = python_command.add_mutually_exclusive_group()
+    source.add_argument("--code")
+    source.add_argument("--file", type=Path)
+    python_command.add_argument("--session")
+    python_command.add_argument("--timeout-ms", type=int, default=30_000)
+    python_command.add_argument("--result-mode", choices=["last_expression", "none"], default="last_expression")
+    python_command.add_argument("--json", action="store_true", dest="json_output")
+    python_session = python_command.add_subparsers(dest="python_command")
+    python_session_root = python_session.add_parser("session")
+    python_session_sub = python_session_root.add_subparsers(dest="session_command")
+    python_session_sub.add_parser("start")
+    reset = python_session_sub.add_parser("reset")
+    reset.add_argument("session_id")
+    close = python_session_sub.add_parser("close")
+    close.add_argument("session_id")
+
+    sub.add_parser("mcp", help="Serve the four ADH Python execution tools over MCP stdio.")
+    install = sub.add_parser("install")
+    install_sub = install.add_subparsers(dest="install_command")
+    install_mcp = install_sub.add_parser("mcp")
+    install_mcp.add_argument("--config", type=Path)
+
     dev = sub.add_parser("dev")
     dev_sub = dev.add_subparsers(dest="dev_command")
 
@@ -94,6 +117,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--app", dest="app_name")
     p.add_argument("--json", action="store_true", dest="json_output")
 
+    p = dev_sub.add_parser("run_python")
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--code")
+    source.add_argument("--file", type=Path)
+    p.add_argument("--session")
+    p.add_argument("--timeout-ms", type=int, default=30_000)
+    p.add_argument("--result-mode", choices=["last_expression", "none"], default="last_expression")
+    p.add_argument("--json", action="store_true", dest="json_output")
+
     p = dev_sub.add_parser("mcp")
     p.add_argument("--self-test", action="store_true")
     p.add_argument("--app", default="TextEdit", dest="app_name")
@@ -136,6 +168,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def handle_dev(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    if args.dev_command == "run_python":
+        return handle_python(args, parser, force_noninteractive=True)
     if args.dev_command == "doctor":
         emit(backend().doctor(), as_json=args.json_output)
         return 0
@@ -271,25 +305,13 @@ def handle_dev_smoke(args: argparse.Namespace, parser: argparse.ArgumentParser) 
                     as_json=True,
                 )
                 return 0
-            if all(case.executor == "runner_probe" for case in runnable):
-                from .smoke_runner import RunnerProbeExecutor
+            from .smoke_runner import CanonicalSmokeExecutor
 
-                executor = RunnerProbeExecutor(registry)
-                results = [executor.run(case).model_dump() for case in runnable]
-                ok = all(bool(result["ok"]) for result in results)
-                emit({"ok": ok, "status": "passed" if ok else "failed", "cases": results}, as_json=True)
-                return 0 if ok else 1
-            emit(
-                {
-                    "ok": False,
-                    "status": "unavailable",
-                    "error": "python_execution_service_not_implemented",
-                    "cases": [case.model_dump() for case in runnable],
-                    "next_actions": [f"adh dev run_python --file {case.script}" for case in runnable],
-                },
-                as_json=True,
-            )
-            return 2
+            executor = CanonicalSmokeExecutor(registry)
+            results = [executor.run(case).model_dump() for case in runnable]
+            ok = all(bool(result["ok"]) for result in results)
+            emit({"ok": ok, "status": "passed" if ok else "failed", "cases": results}, as_json=True)
+            return 0 if ok else 1
         except SmokeRegistryError as exc:
             emit({"ok": False, "error": "invalid_smoke_registry", "message": str(exc)}, as_json=True)
             return 2
@@ -325,4 +347,102 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(0)
     if args.command == "dev":
         raise SystemExit(handle_dev(args, parser))
+    if args.command == "python":
+        raise SystemExit(handle_python(args, parser))
+    if args.command == "mcp":
+        from .mcp.server import serve_stdio
+
+        raise SystemExit(serve_stdio())
+    if args.command == "install" and args.install_command == "mcp":
+        from .mcp.install import install_mcp_config
+
+        emit(install_mcp_config(args.config), as_json=True)
+        raise SystemExit(0)
     parser.print_help()
+
+
+def handle_python(
+    args: argparse.Namespace,
+    parser: argparse.ArgumentParser,
+    *,
+    force_noninteractive: bool = False,
+) -> int:
+    from .python_runtime import PythonExecutionService
+    from .sdk.errors import ADHError
+
+    service = PythonExecutionService()
+    try:
+        if getattr(args, "python_command", None) == "session":
+            if args.session_command == "start":
+                emit(service.start_session(entry_adapter="cli"), as_json=True)
+                return 0
+            if args.session_command == "reset":
+                emit(service.reset_python(args.session_id), as_json=True)
+                return 0
+            if args.session_command == "close":
+                emit(service.close_session(args.session_id), as_json=True)
+                return 0
+            parser.error("missing python session command")
+        code = getattr(args, "code", None)
+        file = getattr(args, "file", None)
+        if code is None and file is None and not force_noninteractive:
+            return _python_repl(service)
+        if code is None and file is None:
+            parser.error("run_python requires --code or --file")
+        session_id = getattr(args, "session", None)
+        ephemeral = session_id is None
+        if ephemeral:
+            session_id = str(service.start_session(entry_adapter="cli")["session_id"])
+        else:
+            service.attach_session(session_id)
+        try:
+            result = service.run_python(
+                code=code,
+                file=file,
+                session_id=session_id,
+                timeout_ms=args.timeout_ms,
+                result_mode=args.result_mode,
+                entry_adapter="cli",
+            )
+        finally:
+            if ephemeral:
+                service.close_session(session_id)
+        emit(result, as_json=True)
+        return 0 if result["status"] == "ok" else 124 if result["status"] == "timeout" else 1
+    except (ADHError, OSError, ValueError) as exc:
+        error = exc.info.model_dump() if isinstance(exc, ADHError) else {
+            "code": "execution_failed",
+            "message": str(exc),
+            "recovery": None,
+            "retryable": False,
+            "details": {},
+        }
+        emit({"ok": False, "error": error}, as_json=True)
+        return 1
+
+
+def _python_repl(service: Any) -> int:
+    session = service.start_session(entry_adapter="cli")
+    session_id = str(session["session_id"])
+    print(f"ADH trusted Python session {session_id}; :reset and :quit are available.")
+    try:
+        while True:
+            try:
+                source = input(">>> ")
+            except EOFError:
+                break
+            if source.strip() in {":quit", ":exit"}:
+                break
+            if source.strip() == ":reset":
+                emit(service.reset_python(session_id), as_json=True)
+                continue
+            result = service.run_python(code=source, session_id=session_id, entry_adapter="cli")
+            if result["stdout"]:
+                print(result["stdout"], end="")
+            if result["stderr"]:
+                print(result["stderr"], end="", file=sys.stderr)
+            if result["status"] == "ok" and result["last_value"] is not None:
+                emit(result["last_value"], as_json=isinstance(result["last_value"], (dict, list)))
+    finally:
+        service.close_session(session_id)
+    return 0

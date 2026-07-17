@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 import contextlib
 import io
 import json
@@ -13,10 +12,13 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from adh.python_runtime.bindings import AdhBindings, CapabilityClient
+from adh.python_runtime.cell_compiler import compile_cell, execute_compiled
+from adh.python_runtime.serializer import SerializationError, ensure_json_value
+from adh.sdk.errors import ADHError
 from adh.sdk.models import CellRequest
 from adh.sdk.protocol import cell_request
 
-MAX_OUTPUT_CHARS = 1_000_000
+MAX_OUTPUT_CHARS = 64 * 1024
 MAX_FRAME_BYTES = 16 * 1024 * 1024
 
 
@@ -52,23 +54,42 @@ class TrustedWorker:
         stderr = io.StringIO()
         bindings = AdhBindings(self.capability)
         self.namespace["adh"] = bindings
+        self.namespace["computer"] = bindings.computer
+        self.namespace["session"] = self.session_id
+        self.namespace["emit"] = bindings.emit
         status = "ok"
         error = None
         last_value: Any = None
         try:
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                 last_value = _execute_code(request.code, self.namespace, request.result_mode)
-            json.dumps(last_value)
+            last_value = ensure_json_value(last_value)
         except BaseException as exception:  # trusted cells intentionally expose normal Python failures
             status = "error"
             last_value = None
             traceback.print_exc(file=stderr)
+            if isinstance(exception, ADHError):
+                error = exception.info.model_dump()
+            else:
+                error = {
+                    "code": "serialization_failed" if isinstance(exception, SerializationError) else "worker_crashed",
+                    "message": f"{type(exception).__name__}: {exception}",
+                    "recovery": None,
+                    "retryable": False,
+                    "details": {"exception_type": type(exception).__name__},
+                }
+        try:
+            emitted = ensure_json_value(list(bindings.emitted))
+        except SerializationError as exception:
+            status = "error"
+            last_value = None
+            emitted = []
             error = {
-                "code": "serialization_failed" if isinstance(exception, TypeError) else "worker_crashed",
-                "message": f"{type(exception).__name__}: {exception}",
+                "code": "serialization_failed",
+                "message": f"SerializationError: {exception}",
                 "recovery": None,
                 "retryable": False,
-                "details": {"exception_type": type(exception).__name__},
+                "details": {"exception_type": "SerializationError"},
             }
         stdout_value, stdout_truncated = _bounded(stdout.getvalue())
         stderr_value, stderr_truncated = _bounded(stderr.getvalue())
@@ -84,7 +105,7 @@ class TrustedWorker:
             "has_side_effects": False,
             "partial_effects": False,
             "last_value": last_value,
-            "emitted": list(bindings.emitted),
+            "emitted": emitted,
             "stdout": stdout_value,
             "stderr": stderr_value,
             "stdout_truncated": stdout_truncated,
@@ -97,14 +118,8 @@ class TrustedWorker:
 
 
 def _execute_code(code: str, namespace: dict[str, Any], result_mode: str) -> Any:
-    module = ast.parse(code, mode="exec")
-    if result_mode == "last_expression" and module.body and isinstance(module.body[-1], ast.Expr):
-        expression = ast.Expression(module.body.pop().value)
-        if module.body:
-            exec(compile(module, "<adh-cell>", "exec"), namespace, namespace)
-        return eval(compile(expression, "<adh-cell>", "eval"), namespace, namespace)
-    exec(compile(module, "<adh-cell>", "exec"), namespace, namespace)
-    return None
+    compiled = compile_cell(code, capture_last=result_mode == "last_expression")
+    return execute_compiled(compiled, namespace)
 
 
 def _bounded(value: str) -> tuple[str, bool]:

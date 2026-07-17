@@ -71,7 +71,7 @@ adh dev run_python --file tests/smoke/scripts/S1-03.py
 
 `adh dev smoke run` 是 registry orchestration 命令，不是桌面动作命令。runner 负责 doctor preflight、fixture、session、timeout、cleanup、result collection；实际桌面动作仍在 script 的 `computer.*` 调用中。
 
-当前设计阶段已实现 registry 的 `list/validate/docs --check` 和 case resolution。真实 `run` 在共享 Python Execution Service/fixture runner 落地前明确返回 `python_execution_service_not_implemented`，不得回退到同 ID 的旧 macOS hard-coded case。
+Stage 6 已实现 registry 的 `list/validate/docs --check`、case resolution 与真实 `run`。Windows runner 统一通过共享 Python Execution Service 执行 `runner_probe`、`python_cell` 和 `adapter_parity`，并负责 real-app fixture、精确 window id、timeout、cleanup 与 machine-readable result；不得回退到同 ID 的旧 macOS hard-coded case。
 
 不允许：
 

@@ -215,4 +215,6 @@ def _repo_root(path: Path) -> Path:
     for parent in (path.parent, *path.parents):
         if (parent / "pyproject.toml").is_file():
             return parent.resolve()
+    if path.parent.name == "smoke" and path.parent.parent.name == "tests":
+        return path.parent.parent.parent.resolve()
     raise SmokeRegistryError(f"cannot locate repository root from {path}")

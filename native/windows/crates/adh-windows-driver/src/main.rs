@@ -299,7 +299,7 @@ fn observe(request: DriverObserveRequest) -> Result<DriverObservation, ErrorInfo
                 element_index: element.index,
                 role: element.role.clone(),
                 name: element.name.clone(),
-                value: Value::Null,
+                value: element.value.clone().map_or(Value::Null, Value::String),
                 bounds: element.bounds.map(|bounds| Rect {
                     x: bounds.x,
                     y: bounds.y,
@@ -329,6 +329,7 @@ fn observe(request: DriverObserveRequest) -> Result<DriverObservation, ErrorInfo
                     "depth": element.depth,
                     "role": element.role,
                     "name": element.name,
+                    "value": element.value,
                     "automation_id": element.automation_id,
                     "class_name": element.class_name,
                     "bounds": element.bounds.map(|bounds| json!({

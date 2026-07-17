@@ -14,6 +14,8 @@ Commands available now:
 adh dev smoke list --platform windows
 adh dev smoke validate
 adh dev smoke docs --check
+adh dev smoke run S1-03 --platform windows
+adh dev smoke run --tier S1 --platform windows
 ```
 
-`adh dev smoke run <id>` resolves the canonical case today, but returns `python_execution_service_not_implemented` until the shared Execution Service and fixture runner land. This prevents the old hard-coded macOS runner from accidentally executing a different case that reused the same ID.
+`adh dev smoke run` executes every registry case through the shared Execution Service. The Windows runner owns real-app fixture startup, exact-window selection, timeout, cleanup, canonical result collection, and CLI/MCP parity validation; it never falls back to the legacy hard-coded macOS cases.

@@ -52,9 +52,14 @@ fn main() -> ExitCode {
 }
 
 fn should_run_embedded_adapter(arguments: &[std::ffi::OsString]) -> bool {
-    arguments
-        .first()
-        .is_some_and(|value| value != OsStr::new("dev") && value != OsStr::new("--version"))
+    match arguments.first().and_then(|value| value.to_str()) {
+        Some("--version") | None => false,
+        Some("dev") => arguments
+            .get(1)
+            .and_then(|value| value.to_str())
+            .is_some_and(|command| matches!(command, "run_python" | "smoke")),
+        Some(_) => true,
+    }
 }
 
 fn run_embedded_adapter(arguments: &[std::ffi::OsString]) -> io::Result<u8> {
@@ -109,7 +114,14 @@ fn run(arguments: Vec<std::ffi::OsString>) -> Result<Value, CliFailure> {
         .filter(|argument| argument != OsStr::new("--json"))
         .collect::<Vec<_>>();
     if arguments.as_slice() == [OsStr::new("--version")] {
-        return Ok(json!({"adh_version": env!("CARGO_PKG_VERSION")}));
+        let layout = InstallLayout::from_current_executable()
+            .map_err(|error| CliFailure::new("install_identity_unavailable", error))?;
+        let manifest = RuntimeManifest::load(&layout.manifest_path)
+            .map_err(|error| CliFailure::new("install_identity_unavailable", error))?;
+        return Ok(json!({
+            "adh_version": env!("CARGO_PKG_VERSION"),
+            "runtime_id": manifest.runtime_id,
+        }));
     }
     if arguments.first() != Some(&OsStr::new("dev").to_os_string()) {
         return Err(CliFailure::new(
@@ -248,7 +260,10 @@ fn install_windows() -> Result<Value, CliFailure> {
     if destination.exists() {
         match retry_sharing_violation(|| fs::remove_dir_all(&destination)) {
             Ok(()) => {}
-            Err(error) if error.raw_os_error() == Some(32) && directory_is_empty(&destination)? => {
+            Err(error)
+                if matches!(error.raw_os_error(), Some(5) | Some(32))
+                    && directory_is_empty(&destination)? =>
+            {
                 activate_into_existing = true;
             }
             Err(error) => {
@@ -259,16 +274,11 @@ fn install_windows() -> Result<Value, CliFailure> {
             }
         }
     }
-    if activate_into_existing {
-        activate_staging_contents(&staging, &destination)?;
-    } else {
-        retry_sharing_violation(|| fs::rename(&staging, &destination)).map_err(|error| {
-            CliFailure::new(
-                "install_stable_binaries",
-                format!("activate staged install directory: {error}"),
-            )
-        })?;
+    if !activate_into_existing {
+        fs::create_dir_all(&destination)
+            .map_err(|error| CliFailure::new("install_stable_binaries", error))?;
     }
+    activate_staging_contents(&staging, &destination)?;
     start_daemon()?;
     doctor()
 }

@@ -91,8 +91,8 @@ def test_runner_probe_executes_canonical_s0_02(
     assert result.result == {"daemon_pid": 123, "driver_pid": 456}
 
 
-def test_stage2_runner_probe_rejects_non_s0_02_without_running() -> None:
+def test_runner_probe_rejects_non_runner_case_without_running() -> None:
     registry = SmokeRegistry.load()
-    result = RunnerProbeExecutor(registry).run(registry.get("S0-01"))
+    result = RunnerProbeExecutor(registry).run(registry.get("S1-01"))
     assert result.ok is False
-    assert result.error == "stage2_runner_probe_only_supports_s0_02"
+    assert result.error == "unsupported_stage2_probe_shape"

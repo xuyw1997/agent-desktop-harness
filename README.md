@@ -1,12 +1,21 @@
 # Agent Desktop Harness
 
-Agent Desktop Harness, abbreviated as ADH, is a design-stage project for native desktop computer use by AI agents.
+Agent Desktop Harness, abbreviated as ADH, provides native desktop computer use for AI agents.
 
 The project focuses on a cross-platform CLI/MCP architecture for controlling real desktop applications on macOS and Windows. CLI and MCP are equal Python code-first adapters over one Python Execution Service; Robot Framework directly reuses the same Computer SDK and daemon protocol without going through the cell worker. The planned CLI does not expose isolated desktop-action commands.
 
 ## Current Status
 
-This repository contains design/research documents, a macOS development MVP CLI, and a machine-readable cross-platform smoke registry with concrete Python code-first case scripts. The Windows Rust daemon/driver and the shared Python code-first CLI/MCP execution service are currently design-stage work, so registry discovery/validation works now while real code-first case execution remains gated on that runtime.
+The Windows M2/Stage 6 development runtime is implemented: Rust daemon/driver, pinned trusted Python, the shared CLI/MCP Execution Service, SDK sessions, canonical event chains, and real-app S0/S1 smoke orchestration. The default MCP inventory is `start_session`, `run_python`, `reset_python`, and `close_session`; `adh python` and `adh dev run_python` use the same execution path.
+
+Key Windows development checks:
+
+```text
+adh python --code "6 * 7"
+adh dev run_python --file tests/smoke/scripts/S1-06.py
+adh dev smoke run --tier S0 --platform windows
+adh dev smoke run --tier S1 --platform windows
+```
 
 ## Design Docs
 
