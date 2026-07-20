@@ -1,0 +1,160 @@
+from __future__ import annotations
+
+import json
+import shutil
+import zipfile
+from pathlib import Path
+
+import pytest
+import jsonschema
+import tools.packaging.windows_release as windows_release
+
+from tools.packaging.runtime_manifest import build_manifest
+from tools.packaging.windows_release import (
+    compare_payload_copy,
+    generate_payload_manifest,
+    generate_sbom,
+    release_metadata,
+    verify_payload,
+    write_deterministic_zip,
+    write_json,
+)
+
+ROOT = Path(__file__).resolve().parents[3]
+RELEASE_BINARIES = windows_release.BINARIES
+TEST_BINARIES = ("adh.bin", "adhd.bin", "adh-windows-driver.bin", "adh-python-worker.bin")
+
+
+def _pe(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"non-executable packaging fixture")
+
+
+@pytest.fixture(autouse=True)
+def _stub_pe_parser(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(windows_release, "pe_machine", lambda path: 0x8664)
+    monkeypatch.setattr(windows_release, "BINARIES", TEST_BINARIES)
+    monkeypatch.setattr(windows_release, "PYTHON_EXECUTABLE", "python-runtime/python.bin")
+
+
+@pytest.fixture
+def stage7_root(request: pytest.FixtureRequest) -> Path:
+    root = ROOT / "dist" / "stage7-contract-fixtures" / request.node.name
+    if root.exists():
+        shutil.rmtree(root)
+    root.mkdir(parents=True)
+    yield root
+    shutil.rmtree(root)
+
+
+def _payload(root: Path) -> Path:
+    manifest = build_manifest()
+    write_json(root / "runtime-manifest.json", manifest)
+    write_json(root / "python-runtime/runtime-manifest.json", manifest)
+    for name in windows_release.BINARIES:
+        _pe(root / name)
+    _pe(root / windows_release.PYTHON_EXECUTABLE)
+    (root / "python-runtime/python312.dll").write_bytes(b"runtime")
+    (root / "THIRD_PARTY_NOTICES.txt").write_text("notices\n", encoding="utf-8")
+    write_json(root / "release-metadata.json", release_metadata("a" * 40, 1_700_000_000))
+    identities = {
+        name: {
+            "file_version": "0.1.0.0",
+            "product_version": "0.1.0.0",
+            "architecture": "x86_64",
+            "signing_status": "unsigned",
+            "publisher": None,
+            "certificate_thumbprint": None,
+            "timestamped": False,
+        }
+        for name in windows_release.BINARIES
+    }
+    write_json(root / "sbom.spdx.json", generate_sbom(root))
+    write_json(root / "payload-manifest.json", generate_payload_manifest(root, identities))
+    return root
+
+
+def test_payload_manifest_sbom_and_channel_copy_are_exact(stage7_root: Path) -> None:
+    payload = _payload(stage7_root / "payload")
+    result = verify_payload(payload)
+    assert result["ok"] is True
+    copy = stage7_root / "npm" / "dist" / "windows" / "x64"
+    shutil.copytree(payload, copy)
+    assert compare_payload_copy(payload, copy)["ok"] is True
+    (copy / windows_release.BINARIES[0]).write_bytes(b"tampered")
+    with pytest.raises(ValueError, match="byte-for-byte"):
+        compare_payload_copy(payload, copy)
+
+
+def test_payload_verification_rejects_tampering_and_arm64(stage7_root: Path) -> None:
+    payload = _payload(stage7_root / "payload")
+    (payload / "python-runtime/python312.dll").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="payload manifest mismatch"):
+        verify_payload(payload)
+    payload = _payload(stage7_root / "second")
+    (payload / "arm64").mkdir()
+    with pytest.raises(ValueError, match="ARM64"):
+        verify_payload(payload)
+
+
+def test_windows_zip_is_deterministic_and_contains_manifest(stage7_root: Path) -> None:
+    payload = _payload(stage7_root / "payload")
+    first = stage7_root / "first.zip"
+    second = stage7_root / "second.zip"
+    write_deterministic_zip(payload, first, "adh-0.1.0-windows-x64")
+    write_deterministic_zip(payload, second, "adh-0.1.0-windows-x64")
+    assert first.read_bytes() == second.read_bytes()
+    with zipfile.ZipFile(first) as archive:
+        assert "adh-0.1.0-windows-x64/payload-manifest.json" in archive.namelist()
+
+
+def test_unsigned_alpha_is_default_and_future_signing_stays_strict() -> None:
+    sign = (ROOT / "scripts/release/sign-windows.ps1").read_text(encoding="utf-8")
+    verify = (ROOT / "scripts/release/verify-windows.ps1").read_text(encoding="utf-8")
+    package = (ROOT / "scripts/release/package-windows.ps1").read_text(encoding="utf-8")
+    build = (ROOT / "scripts/release/build-windows.ps1").read_text(encoding="utf-8")
+    workflow = (ROOT / ".github/workflows/windows-release.yml").read_text(encoding="utf-8")
+    assert "Skipping Authenticode" not in sign
+    assert "ADH_WINDOWS_TIMESTAMP_URL is required" in sign
+    assert "[switch]$RequireAuthenticode" in verify
+    assert '"Valid", "NotSigned"' in verify
+    assert "scripts/release/sign-windows.ps1" not in workflow
+    assert "ADH_WINDOWS_SIGN_CERT_BASE64" not in workflow
+    assert 'cd /d "{4}"' in build
+    assert "$NativeWorkspace" in build
+    assert package.count("& $Npm.Source pack") == 1
+    toolchain = json.loads((ROOT / "packaging/node-toolchain.json").read_text(encoding="utf-8"))
+    assert toolchain == {"node_major": 24, "npm_major": 11}
+
+
+def test_payload_manifest_rejects_mixed_signing_state(stage7_root: Path) -> None:
+    payload = _payload(stage7_root / "payload")
+    identities = json.loads((payload / "payload-manifest.json").read_text(encoding="utf-8"))["pe_identities"]
+    identities[windows_release.BINARIES[0]] = {
+        "file_version": "0.1.0.0",
+        "product_version": "0.1.0.0",
+        "architecture": "x86_64",
+        "signing_status": "signed",
+        "publisher": "CN=ADH Test",
+        "certificate_thumbprint": "00",
+        "timestamped": True,
+    }
+    with pytest.raises(ValueError, match="consistent signed or unsigned"):
+        generate_payload_manifest(payload, identities)
+
+
+def test_layered_release_documents_match_schemas(stage7_root: Path) -> None:
+    payload = _payload(stage7_root / "payload")
+    payload_manifest = json.loads((payload / "payload-manifest.json").read_text(encoding="utf-8"))
+    sample_identity = next(iter(payload_manifest["pe_identities"].values()))
+    payload_manifest["pe_identities"] = {name: sample_identity for name in RELEASE_BINARIES}
+    metadata = json.loads((payload / "release-metadata.json").read_text(encoding="utf-8"))
+    metadata["binaries"] = list(RELEASE_BINARIES)
+    metadata_schema = json.loads(
+        (ROOT / "packaging/schemas/windows-payload-metadata.schema.json").read_text(encoding="utf-8")
+    )
+    jsonschema.Draft202012Validator(metadata_schema).validate(metadata)
+    payload_schema = json.loads(
+        (ROOT / "packaging/schemas/windows-payload-manifest.schema.json").read_text(encoding="utf-8")
+    )
+    jsonschema.Draft202012Validator(payload_schema).validate(payload_manifest)

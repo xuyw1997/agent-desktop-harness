@@ -375,7 +375,7 @@ Windows alpha 不包含 in-product updater、原位 upgrade orchestration 或自
 
 Windows ZIP 是 unmanaged portable 渠道，contract 只要求解压到新的或已清空的 install root、运行、执行 `adh stop`，再由用户删除整个目录；ADH 不声称能阻止 Explorer/PowerShell 强制删除运行中的 ZIP 目录。npm alpha 只保证完整 uninstall 后再 install，不承诺 `npm update` 期间保持服务可用。安装失败时报告失败并保持 `ready=false`，不执行自动 rollback。用户若要回到旧版本，必须重新安装一个完整、已签名且 manifest 匹配的旧 artifact；这被视为手工 reinstall，不是产品 rollback 功能。
 
-Windows manifest 分层固定为：签名前生成的 `runtime-manifest.json` 只描述 Python provider/ABI/locks/runtime identity，不记录会被 Authenticode 改写的 ADH EXE hash；四个 ADH EXE 签名后生成 `payload-manifest.json`，覆盖最终 payload 全部文件 hash；ZIP/TGZ checksum 最后生成。第三方 `python.exe`、DLL、PYD 不使用 ADH 证书重签，但必须由 pinned upstream checksum、payload manifest 和 SBOM 覆盖。
+Windows manifest 分层固定为：`runtime-manifest.json` 只描述 Python provider/ABI/locks/runtime identity，不记录 ADH EXE hash；当前 unsigned alpha 在最终构建完成后生成 `payload-manifest.json`，显式记录 `code_signing.required=false/status=unsigned` 并覆盖最终 payload 全部文件 hash；ZIP/TGZ checksum 最后生成。未来恢复 Authenticode 时，在签名后生成同一层 payload manifest。第三方 `python.exe`、DLL、PYD 不使用 ADH 证书重签，但必须由 pinned upstream checksum、payload manifest 和 SBOM 覆盖。
 
 ## 11. Doctor 与诊断
 

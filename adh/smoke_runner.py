@@ -98,7 +98,8 @@ class RunnerProbeExecutor:
         if not isinstance(install, dict):
             raise ValueError("DoctorReport install must be an object")
         root = Path(str(install["install_root"]))
-        manifest = json.loads((root / "runtime-manifest.dev.json").read_text(encoding="utf-8"))
+        manifest_path = root / ("runtime-manifest.json" if (root / "runtime-manifest.json").is_file() else "runtime-manifest.dev.json")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         daemon = _run_json([str(adh), "dev", "status", "--json"], timeout)
         driver = _run_json([str(adh), "dev", "windows", "driver-status", "--json"], timeout)
         worker = _run_json([str(root / "adh-python-worker.exe"), "--identity"], timeout)
@@ -112,6 +113,10 @@ class RunnerProbeExecutor:
         }
 
     def _installed_adh(self) -> Path:
+        if install_root := os.environ.get("ADH_INSTALL_ROOT"):
+            executable = Path(install_root) / "adh.exe"
+            if executable.is_file():
+                return executable
         local_app_data = os.environ.get("LOCALAPPDATA")
         if not local_app_data:
             raise OSError("LOCALAPPDATA is not set")

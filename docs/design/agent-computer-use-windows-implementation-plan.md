@@ -70,7 +70,7 @@ flowchart LR
 | 4 | 打通 ElementRef click/type、press-key、scroll 与 Calculator | UIA action、foreground SendInput、异常、action payload | direct SDK first-usable action integration 通过 |
 | 5 | 建立固定 trusted Python runtime、daemon session/worker core 与完整 dev install | pinned CPython、worker EXE、Job Object、session binding | runtime/worker/install contract 与 `S1-06` 前置验证通过 |
 | 6 | 交付共享 Execution Service、CLI/MCP 和 smoke runner | session cell facade、CLI、四个 MCP tools、fixture runner | Windows 适用的 8 个 canonical smoke 全部通过 |
-| 7 | 交付可发布 x64 ZIP/npm artifacts | canonical signed payload、分层 manifests、SBOM、checksums、private symbols | 干净 Windows VM release gate 通过 |
+| 7 | 交付可分发安装的 x64 ZIP/npm artifacts | canonical unsigned-alpha payload、分层 manifests、SBOM、checksums、private symbols | 干净 Windows VM installation gate 通过；Authenticode 暂缓 |
 
 ## 4. Stage 1：合同与构建基础
 
@@ -347,21 +347,21 @@ first-usable public surface 固定为 `connect`、`list_windows`、`get_window`�
 
 ### 10.1 目标
 
-从 Stage 6 已验证的源码和 locks 只构建一次 canonical x64 payload，完成签名、分层 manifest、静态验证、ZIP/npm 渠道封装和干净 Windows VM live gate。
+从 Stage 6 已验证的源码和 locks 只构建一次 canonical x64 payload，完成显式 unsigned 状态记录、分层 manifest、静态验证、ZIP/npm 渠道封装和干净 Windows VM live gate。Authenticode 证书、publisher 和 timestamp 暂缓，不阻塞本阶段的分发安装目标。
 
 ### 10.2 Backlog
 
 | ID | 工作 | 代码位置 | 必须测试 |
 |---|---|---|---|
 | W7.1 | 实现唯一 Windows release payload builder | `scripts/release/build-windows.ps1` | fresh checkout reproducibility、Windows 11 24H2/build 26100 x64、app-local dependency closure、ARM64 unavailable metadata |
-| W7.2 | 签名四个 exe并 timestamp | `scripts/release/sign-windows.ps1` | 缺证书/签名/publisher/timestamp 必须失败 |
-| W7.3 | 静态验证 signed payload identity 与 runtime layout | `scripts/release/verify-windows.ps1` | signature、PE identity、manifest、ABI、locks、各 EXE version probe、no system Python；不伪造 live `ready=true` |
-| W7.4 | 从唯一 canonical signed payload 生成 ZIP 与 npm staging | `scripts/release/package-windows.ps1` | payload file hashes byte-for-byte reuse、channel checksum、无 ARM64 placeholder |
+| W7.2 | 将 Authenticode 作为暂缓的可选后续步骤保留 | `scripts/release/sign-windows.ps1` | 默认流程不需要证书；显式调用签名时仍要求 certificate/publisher/timestamp 完整有效 |
+| W7.3 | 静态验证 canonical payload identity 与 runtime layout | `scripts/release/verify-windows.ps1` | unsigned 或完整 signed 状态一致、PE identity、manifest、ABI、locks、各 EXE version probe、no system Python；拒绝混合/无效签名状态，不伪造 live `ready=true` |
+| W7.4 | 从唯一 canonical payload 生成 ZIP 与 npm staging | `scripts/release/package-windows.ps1` | payload file hashes byte-for-byte reuse、channel checksum、无 ARM64 placeholder |
 | W7.5 | npm launcher self-relative 发现 sibling runtime | `packaging/npm/bin/`、`packaging/npm/dist/windows/x64/` | global shim、随机 cwd、PATH/venv 不改变 identity |
 | W7.6 | 生成 SBOM、THIRD_PARTY_NOTICES 和 release metadata | packaging scripts | payload coverage、lock/checksum traceability |
-| W7.7 | 建立 Windows build/sign/payload-manifest/static-verify/package CI | `.github/workflows/` | canonical signed payload artifact 只生成一次；ZIP/npm 下游 download + reverify，不重编译 |
+| W7.7 | 建立 Windows build/payload-manifest/static-verify/package CI | `.github/workflows/` | canonical unsigned-alpha payload artifact 只生成一次；ZIP/npm 下游 download + reverify，不重编译 |
 | W7.8 | 建立固定拓扑的 clean Windows interactive VM E2E | CI/VM scripts | 支持的最低 Windows build、交互且未锁屏、固定 locale/DPI/display、无 Rust/系统 Python、8 个 Windows smoke |
-| W7.9 | 为四个 EXE 写入并验证 PE version resource | Rust build/resource config、verify script | file/product version、architecture、publisher 与 manifest 一致 |
+| W7.9 | 为四个 EXE 写入并验证 PE version resource | Rust build/resource config、verify script | file/product version、architecture 与 manifest 一致；签名存在时 publisher 也必须一致 |
 | W7.10 | 执行一次真实 npm package lifecycle 并保留 tested `.tgz` | npm staging/publish scripts | pinned Node/npm major、`npm pack` 一次、temp prefix global install、随机 cwd、stop/uninstall；prefix 无 package/shim，保留 `<ADH_DATA_ROOT>` |
 | W7.11 | 在最低支持系统 gate Windows/CRT baseline | runtime/release metadata、CI matrix | Windows 11 24H2/build 26100 clean VM、无 VC Redist 前置依赖、app-local closure 完整 |
 | W7.12 | 验证安装 payload 运行时不可变 | clean VM assertions | pycache/temp/session/Robot output 仅写 `<ADH_DATA_ROOT>`，install root hash 不变 |
@@ -374,9 +374,9 @@ first-usable public surface 固定为 `connect`、`list_windows`、`get_window`�
 
 ```text
 build payload + runtime-manifest
-  → sign four ADH EXEs
+  → record all four ADH EXEs as unsigned (Authenticode held)
   → generate payload-manifest + static verify
-  → upload canonical signed payload + private symbols artifact
+  → upload canonical unsigned-alpha payload + private symbols artifact
   → GitHub ZIP job / npm staging job 下载同一 payload
   → ZIP checksum / npm pack once + TGZ checksum
   → clean interactive Windows VM install + live Doctor/conformance/smoke
@@ -387,8 +387,8 @@ build payload + runtime-manifest
 
 ### 10.4 Exit gate
 
-- GitHub Release ZIP 与 npm package 消费同一 canonical signed x64 payload；npm publish 使用 clean VM 实际测试过的同一个 `.tgz`。
-- 四个 exe 签名、publisher、timestamp、file/product version 一致。
+- GitHub Release ZIP 与 npm package 消费同一 canonical unsigned-alpha x64 payload；npm publish 使用 clean VM 实际测试过的同一个 `.tgz`。
+- 四个 exe 的 unsigned 状态、file/product version 与 manifest 一致；不得混入部分签名或无效签名。Authenticode、publisher、timestamp 作为后续 gate 暂缓。
 - ZIP/npm 不依赖系统 Python；随机 cwd 与 npm global shim 可工作。
 - live release-mode DoctorReport `ready=true`、packaged first-usable conformance、CLI/MCP parity 和 Windows 适用的 8 个 canonical smoke 在干净 VM 通过。
 - checksums、manifest、SBOM、notices 覆盖完整 native/Python payload。

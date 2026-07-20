@@ -30,6 +30,7 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+.stage*-pytest-temp*/
 .test-deps/
 .tools/
 .rustup-home/

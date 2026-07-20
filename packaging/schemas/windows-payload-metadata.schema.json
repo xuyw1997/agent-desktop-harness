@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "adh_version", "runtime_id", "source_revision", "source_date_epoch", "platform", "architecture", "rust_target", "minimum_version", "minimum_windows_build", "crt_linkage", "native_dependencies", "windows_arm64", "canonical_payload", "authenticode", "binaries"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "adh_version": {"type": "string", "minLength": 1},
+    "runtime_id": {"type": "string", "pattern": "^adh-runtime-sha256-[0-9a-f]{64}$"},
+    "source_revision": {"type": "string", "minLength": 1},
+    "source_date_epoch": {"type": "integer", "minimum": 0},
+    "platform": {"const": "windows"},
+    "architecture": {"const": "x86_64"},
+    "rust_target": {"const": "x86_64-pc-windows-msvc"},
+    "minimum_version": {"const": "Windows 11 24H2"},
+    "minimum_windows_build": {"type": "integer", "minimum": 26100},
+    "crt_linkage": {"const": "static"},
+    "native_dependencies": {"const": "app-local"},
+    "windows_arm64": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "reason"],
+      "properties": {
+        "status": {"const": "unavailable"},
+        "reason": {"const": "not_in_windows_alpha"}
+      }
+    },
+    "canonical_payload": {"const": true},
+    "authenticode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["required", "status", "reason"],
+      "properties": {
+        "required": {"const": false},
+        "status": {"const": "held"},
+        "reason": {"const": "certificate_not_available_for_windows_packaging_alpha"}
+      }
+    },
+    "binaries": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "uniqueItems": true,
+      "items": {"enum": ["adh.exe", "adhd.exe", "adh-windows-driver.exe", "adh-python-worker.exe"]}
+    }
+  }
+}

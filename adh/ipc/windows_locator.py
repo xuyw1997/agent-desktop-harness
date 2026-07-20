@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import sys
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,21 +21,23 @@ class WindowsEndpoint:
 
 
 def dev_pipe_name(user_sid: str, terminal_session_id: int) -> str:
+    return pipe_name(user_sid, terminal_session_id, development=True)
+
+
+def pipe_name(user_sid: str, terminal_session_id: int, *, development: bool) -> str:
     if not user_sid.startswith("S-1-"):
         raise ValueError("user_sid must be a Windows SID")
     if terminal_session_id < 0:
         raise ValueError("terminal_session_id cannot be negative")
-    return rf"\\.\pipe\adh-dev-session-{user_sid}-{terminal_session_id}"
+    prefix = "adh-dev-session" if development else "adh-session"
+    return rf"\\.\pipe\{prefix}-{user_sid}-{terminal_session_id}"
 
 
 def resolve_dev_endpoint() -> WindowsEndpoint:
+    """Resolve the active sibling runtime, retaining the historical public name."""
     if os.name != "nt":
         raise OSError("Windows endpoint discovery is only available on Windows")
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if not local_app_data:
-        raise OSError("LOCALAPPDATA is not set")
-    install_root = Path(local_app_data) / "ADH Dev"
-    manifest_path = install_root / "runtime-manifest.dev.json"
+    install_root, manifest_path, development = _active_install()
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -42,12 +45,32 @@ def resolve_dev_endpoint() -> WindowsEndpoint:
     user_sid = _current_user_sid()
     terminal_session_id = _current_terminal_session_id()
     return WindowsEndpoint(
-        pipe_name=dev_pipe_name(user_sid, terminal_session_id),
+        pipe_name=pipe_name(user_sid, terminal_session_id, development=development),
         install_root=install_root,
         identity=VersionIdentity(str(manifest["adh_version"]), str(manifest["runtime_id"])),
         user_sid=user_sid,
         terminal_session_id=terminal_session_id,
     )
+
+
+def _active_install() -> tuple[Path, Path, bool]:
+    candidates: list[Path] = []
+    if explicit := os.environ.get("ADH_INSTALL_ROOT"):
+        candidates.append(Path(explicit))
+    executable = Path(sys.executable).resolve()
+    if executable.parent.name.casefold() == "python-runtime":
+        candidates.append(executable.parent.parent)
+    if local_app_data := os.environ.get("LOCALAPPDATA"):
+        candidates.append(Path(local_app_data) / "ADH Dev")
+    for root in candidates:
+        release = root / "runtime-manifest.json"
+        if release.is_file():
+            return root, release, False
+        development = root / "runtime-manifest.dev.json"
+        if development.is_file():
+            return root, development, True
+    searched = ", ".join(str(path) for path in candidates) or "<none>"
+    raise OSError(f"cannot locate an ADH Windows runtime manifest; searched {searched}")
 
 
 def _current_terminal_session_id() -> int:
@@ -114,4 +137,4 @@ def _current_user_sid() -> str:
         kernel32.CloseHandle(token)
 
 
-__all__ = ["WindowsEndpoint", "dev_pipe_name", "resolve_dev_endpoint"]
+__all__ = ["WindowsEndpoint", "dev_pipe_name", "pipe_name", "resolve_dev_endpoint"]

@@ -1,0 +1,92 @@
+name: Windows x64 release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  canonical-payload:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Prepare release tooling
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python -m pip install --disable-pip-version-check -e ".[test]"
+      - name: Build canonical Windows x64 payload once
+        shell: pwsh
+        run: scripts/release/build-windows.ps1
+      - name: Finalize manifest and statically verify unsigned alpha payload
+        shell: pwsh
+        run: scripts/release/verify-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: adh-windows-x64-unsigned-alpha-payload
+          path: |
+            dist/release/windows/x64/**
+            dist/release/metadata/**
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: adh-windows-x64-private-symbols
+          path: dist/release/symbols/windows/x64/**
+          if-no-files-found: error
+
+  package-channels:
+    needs: canonical-payload
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - shell: pwsh
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python -m pip install --disable-pip-version-check -e ".[test]"
+      - uses: actions/download-artifact@v4
+        with:
+          name: adh-windows-x64-unsigned-alpha-payload
+          path: dist/release
+      - name: Package ZIP and npm from downloaded canonical payload
+        shell: pwsh
+        run: scripts/release/package-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: adh-windows-x64-tested-channels
+          path: |
+            dist/release/github/**
+            dist/release/npm/**
+          if-no-files-found: error
+
+  clean-interactive-vm:
+    needs: package-channels
+    runs-on: [self-hosted, Windows, X64, adh-clean-windows-26100-interactive]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v4
+        with:
+          name: adh-windows-x64-tested-channels
+          path: dist/tested
+      - name: Run immutable ZIP/npm lifecycle, conformance, and canonical smoke gates
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem dist/tested -Recurse -Filter *.zip | Select-Object -Single -ExpandProperty FullName
+          $tgz = Get-ChildItem dist/tested -Recurse -Filter *.tgz | Select-Object -Single -ExpandProperty FullName
+          scripts/e2e/windows-package-gate.ps1 -ZipPath $zip -TgzPath $tgz

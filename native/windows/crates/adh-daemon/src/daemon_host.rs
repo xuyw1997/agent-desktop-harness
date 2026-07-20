@@ -41,12 +41,13 @@ impl DaemonHost {
 
     pub fn run(self) -> io::Result<()> {
         let session = current_session_identity()?;
-        let _singleton = NamedMutex::acquire(&session.mutex_name(true))
+        let development = self.config.layout.is_development();
+        let _singleton = NamedMutex::acquire(&session.mutex_name(development))
             .map_err(|error| io::Error::new(io::ErrorKind::AlreadyExists, error))?;
         let data_root = DataRoot::initialize(self.config.layout.data_root.clone())?;
         let identity = self.config.manifest.identity();
-        let pipe_name = session.pipe_name(true);
-        let driver_pipe_name = session.driver_pipe_name(true);
+        let pipe_name = session.pipe_name(development);
+        let driver_pipe_name = session.driver_pipe_name(development);
         let mut driver = DriverSupervisor::new(
             &self.config.layout,
             data_root.clone(),

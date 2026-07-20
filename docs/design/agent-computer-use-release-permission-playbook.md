@@ -529,9 +529,7 @@ jobs:
         run: pwsh scripts/release/fetch-python-runtime.ps1 windows
       - name: Build Windows
         run: pwsh scripts/release/build-windows.ps1
-      - name: Sign Windows
-        run: pwsh scripts/release/sign-windows.ps1
-      - name: Verify Windows
+      - name: Verify Windows unsigned-alpha payload
         run: pwsh scripts/release/verify-windows.ps1
       - name: Package Windows x64
         run: pwsh scripts/release/package-windows.ps1

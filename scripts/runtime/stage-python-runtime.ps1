@@ -64,7 +64,7 @@ if (-not $Offline) {
 $BasePackages = Join-Path $RuntimeRoot "base-packages"
 New-Item -ItemType Directory -Force -Path $BasePackages | Out-Null
 $Python = Join-Path $RuntimeRoot "python.exe"
-& $Python -I -m pip install --no-index --no-deps --require-hashes --find-links $WheelRoot --target $BasePackages --requirement $Requirements
+& $Python -I -m pip install --no-compile --no-index --no-deps --require-hashes --find-links $WheelRoot --target $BasePackages --requirement $Requirements
 if ($LASTEXITCODE -ne 0) {
     throw "failed to install locked base packages into the embedded runtime"
 }
@@ -74,6 +74,18 @@ New-Item -ItemType Directory -Force -Path (Split-Path -Parent $SmokePackage) | O
 Copy-Item -LiteralPath (Join-Path $RepoRoot "tests\smoke") -Destination $SmokePackage -Recurse
 Copy-Item -LiteralPath $ManifestPath -Destination (Join-Path $RuntimeRoot "runtime-manifest.json")
 Copy-Item -LiteralPath (Join-Path $RepoRoot "packaging\THIRD_PARTY_NOTICES.txt") -Destination (Join-Path $RuntimeRoot "THIRD_PARTY_NOTICES.txt")
+
+function Remove-BasePackageBytecode {
+    Get-ChildItem -LiteralPath $BasePackages -Recurse -File -Filter *.pyc -ErrorAction SilentlyContinue | ForEach-Object {
+        if ($_.FullName -notlike "$BasePackages\*") { throw "refusing to remove bytecode outside base-packages" }
+        Remove-Item -LiteralPath $_.FullName -Force
+    }
+    Get-ChildItem -LiteralPath $BasePackages -Recurse -Directory -Filter __pycache__ -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | ForEach-Object {
+        if ($_.FullName -notlike "$BasePackages\*") { throw "refusing to remove cache outside base-packages" }
+        Remove-Item -LiteralPath $_.FullName -Recurse -Force
+    }
+}
+Remove-BasePackageBytecode
 
 $Smoke = @'
 import json, pathlib, sys, sysconfig
@@ -92,10 +104,12 @@ print(json.dumps({"ok": True, "version": sys.version.split()[0], "runtime_id": m
 '@
 $SmokePath = Join-Path $CacheRoot "runtime-smoke.py"
 Set-Content -LiteralPath $SmokePath -Value $Smoke -Encoding utf8
+$env:PYTHONDONTWRITEBYTECODE = "1"
 & $Python -I $SmokePath
 if ($LASTEXITCODE -ne 0) {
     throw "embedded runtime import smoke failed"
 }
+Remove-BasePackageBytecode
 
 [ordered]@{
     ok = $true

@@ -1,0 +1,70 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$ZipPath,
+    [Parameter(Mandatory = $true)][string]$TgzPath,
+    [string]$GateRoot = "C:\ADH-Stage7-Gate"
+)
+
+$ErrorActionPreference = "Stop"
+if ([Environment]::OSVersion.Version.Build -lt 26100) { throw "Windows build 26100 or newer is required" }
+if ((Get-Culture).Name -ne "en-US") { throw "clean VM locale must be en-US" }
+if ((Get-Command rustc.exe -ErrorAction SilentlyContinue) -or (Get-Command python.exe -ErrorAction SilentlyContinue)) {
+    throw "clean VM must not expose Rust or system Python on PATH"
+}
+if (Test-Path -LiteralPath $GateRoot) { Remove-Item -LiteralPath $GateRoot -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $GateRoot | Out-Null
+$DataRoot = Join-Path $GateRoot "data"
+$env:ADH_DATA_ROOT = $DataRoot
+
+function Get-TreeDigest([string]$Root) {
+    $lines = Get-ChildItem -LiteralPath $Root -Recurse -File | Sort-Object FullName | ForEach-Object {
+        $relative = $_.FullName.Substring($Root.Length).TrimStart('\')
+        "$relative`t$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)"
+    }
+    $temp = Join-Path $env:TEMP "adh-stage7-tree-digest.txt"
+    $lines | Set-Content -LiteralPath $temp -Encoding utf8
+    (Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash
+}
+
+$ZipRoot = Join-Path $GateRoot "zip"
+New-Item -ItemType Directory -Force -Path $ZipRoot | Out-Null
+Expand-Archive -LiteralPath $ZipPath -DestinationPath $ZipRoot
+$Payload = Get-ChildItem -LiteralPath $ZipRoot -Directory | Select-Object -First 1 -ExpandProperty FullName
+$Adh = Join-Path $Payload "adh.exe"
+$Before = Get-TreeDigest $Payload
+& $Adh start | Out-Null
+$Doctor = (& $Adh doctor --json | Out-String) | ConvertFrom-Json
+if (-not $Doctor.ready -or $Doctor.mode -ne "release" -or $Doctor.install.install_channel -ne "windows_zip") { throw "ZIP Doctor gate failed" }
+& $Adh python --file (Join-Path $PSScriptRoot "..\..\tests\contract\windows_first_usable\packaged_conformance.py") | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "packaged first-usable conformance failed" }
+& $Adh dev smoke run --tier S0 --platform windows | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "packaged S0 smoke failed" }
+& $Adh dev smoke run --tier S1 --platform windows | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "packaged S1 smoke failed" }
+& $Adh stop | Out-Null
+if ((Get-TreeDigest $Payload) -ne $Before) { throw "ZIP install root changed while running" }
+Remove-Item -LiteralPath $ZipRoot -Recurse -Force
+
+$Prefix = Join-Path $GateRoot "npm-prefix"
+$Cache = Join-Path $GateRoot "npm-cache"
+& npm.cmd install --global --prefix $Prefix --cache $Cache $TgzPath
+if ($LASTEXITCODE -ne 0) { throw "npm global install failed" }
+$Shim = Join-Path $Prefix "adh.cmd"
+Push-Location (Join-Path $env:WINDIR "Temp")
+try {
+    $NpmDoctor = (& $Shim doctor --json | Out-String) | ConvertFrom-Json
+    if ($NpmDoctor.install.install_channel -ne "windows_npm") { throw "npm install channel mismatch" }
+    & $Shim start | Out-Null
+    & npm.cmd uninstall --global --prefix $Prefix --cache $Cache "@adhq/adh"
+    if ($LASTEXITCODE -eq 0) { throw "npm uninstall unexpectedly succeeded while ADH was running" }
+    & $Shim stop | Out-Null
+} finally {
+    Pop-Location
+}
+& npm.cmd uninstall --global --prefix $Prefix --cache $Cache "@adhq/adh"
+if ($LASTEXITCODE -ne 0) { throw "npm uninstall failed after ADH stopped" }
+if (Test-Path -LiteralPath $Shim) { throw "npm shim remained after uninstall" }
+if (Test-Path -LiteralPath (Join-Path $Prefix "node_modules\@adhq\adh")) { throw "npm package remained after uninstall" }
+if (-not (Test-Path -LiteralPath $DataRoot)) { throw "npm uninstall removed ADH_DATA_ROOT" }
+
+[ordered]@{ ok = $true; zip = $ZipPath; tgz = $TgzPath; data_root_preserved = $true } | ConvertTo-Json

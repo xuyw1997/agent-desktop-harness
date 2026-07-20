@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use adh_protocol::VersionIdentity;
 use serde::{Deserialize, Serialize};
 
-pub const RUNTIME_MANIFEST_NAME: &str = "runtime-manifest.dev.json";
+pub const DEV_RUNTIME_MANIFEST_NAME: &str = "runtime-manifest.dev.json";
+pub const RELEASE_RUNTIME_MANIFEST_NAME: &str = "runtime-manifest.json";
+pub const RUNTIME_MANIFEST_NAME: &str = DEV_RUNTIME_MANIFEST_NAME;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RuntimeManifest {
@@ -81,6 +83,11 @@ impl InstallLayout {
     pub fn python_runtime_path(&self) -> PathBuf {
         self.install_root.join("python-runtime")
     }
+
+    #[must_use]
+    pub fn is_development(&self) -> bool {
+        self.manifest_path.file_name() == Some(OsStr::new(DEV_RUNTIME_MANIFEST_NAME))
+    }
 }
 
 #[must_use]
@@ -125,20 +132,24 @@ pub fn data_root() -> io::Result<PathBuf> {
 }
 
 pub fn find_manifest(start: &Path) -> io::Result<PathBuf> {
-    let direct = start.join(RUNTIME_MANIFEST_NAME);
-    if direct.is_file() {
-        return Ok(direct);
+    for name in [RELEASE_RUNTIME_MANIFEST_NAME, DEV_RUNTIME_MANIFEST_NAME] {
+        let direct = start.join(name);
+        if direct.is_file() {
+            return Ok(direct);
+        }
     }
     for ancestor in start.ancestors() {
-        let candidate = ancestor.join("packaging").join(RUNTIME_MANIFEST_NAME);
-        if candidate.is_file() {
-            return Ok(candidate);
+        for name in [RELEASE_RUNTIME_MANIFEST_NAME, DEV_RUNTIME_MANIFEST_NAME] {
+            let candidate = ancestor.join("packaging").join(name);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
         }
     }
     Err(io::Error::new(
         io::ErrorKind::NotFound,
         format!(
-            "cannot locate {RUNTIME_MANIFEST_NAME} from {}",
+            "cannot locate {RELEASE_RUNTIME_MANIFEST_NAME} or {DEV_RUNTIME_MANIFEST_NAME} from {}",
             start.display()
         ),
     ))

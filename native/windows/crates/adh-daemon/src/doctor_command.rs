@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fs;
 use std::process::Command;
 
 use adh_protocol::generated_capabilities::{
@@ -8,7 +9,9 @@ use adh_protocol::{
     DoctorIssue, DoctorMode, DoctorReport, InstallChannel, InstallIdentity, IssueSeverity,
     Platform, VersionIdentity,
 };
-use adh_windows_bindings::{current_process_security, current_windows_version, SessionIdentity};
+use adh_windows_bindings::{
+    current_process_security, current_windows_version, verify_authenticode, SessionIdentity,
+};
 use serde_json::{json, Map, Value};
 
 use crate::diagnostics::native_diagnostics;
@@ -35,6 +38,15 @@ pub fn build_doctor_report(
     let worker_ready = runtime_ready && probe_worker(layout, &identity);
     let mut issues = Vec::new();
     let mut next_action = None;
+    let development = layout.is_development();
+    let install_channel = if development {
+        InstallChannel::Dev
+    } else if std::env::var("ADH_INSTALL_CHANNEL").as_deref() == Ok("windows_npm") {
+        InstallChannel::WindowsNpm
+    } else {
+        InstallChannel::WindowsZip
+    };
+    let release_integrity = release_integrity(layout, development);
 
     if !session.interactive {
         issues.push(DoctorIssue {
@@ -67,7 +79,32 @@ pub fn build_doctor_report(
             next_action = Some("reinstall".into());
         }
     }
-    let ready = session.interactive && driver_ready && runtime_ready && worker_ready;
+    if !release_integrity.ready {
+        issues.push(DoctorIssue {
+            code: "release_integrity_invalid".into(),
+            severity: IssueSeverity::Error,
+            message: "The release payload manifest or declared code-signing state is invalid."
+                .into(),
+            recovery: Some("reinstall".into()),
+        });
+        if next_action.is_none() {
+            next_action = Some("reinstall".into());
+        }
+    } else if !development && release_integrity.unsigned_release_allowed {
+        issues.push(DoctorIssue {
+            code: "release_unsigned".into(),
+            severity: IssueSeverity::Warning,
+            message:
+                "This Windows packaging alpha is intentionally unsigned; Authenticode is on hold."
+                    .into(),
+            recovery: None,
+        });
+    }
+    let ready = session.interactive
+        && driver_ready
+        && runtime_ready
+        && worker_ready
+        && release_integrity.ready;
 
     let details = json!({
         "binary_identity": {
@@ -78,13 +115,16 @@ pub fn build_doctor_report(
             "python_worker_path": layout.python_worker_path(),
             "stable_install_location": true,
             "authenticode": {
-                "cli_signed": false,
-                "daemon_signed": false,
-                "driver_signed": false,
-                "python_worker_signed": false,
-                "dev_unsigned_allowed": true,
-                "publisher": null,
-                "timestamped": false
+                "cli_signed": release_integrity.signatures[0],
+                "daemon_signed": release_integrity.signatures[1],
+                "driver_signed": release_integrity.signatures[2],
+                "python_worker_signed": release_integrity.signatures[3],
+                "dev_unsigned_allowed": development,
+                "release_unsigned_allowed": release_integrity.unsigned_release_allowed,
+                "signing_status": release_integrity.signing_status,
+                "publisher": release_integrity.publisher,
+                "timestamped": release_integrity.timestamped,
+                "payload_manifest_valid": release_integrity.payload_manifest_valid
             }
         },
         "session": {
@@ -160,12 +200,16 @@ pub fn build_doctor_report(
     let report = DoctorReport {
         adh_version: identity.adh_version,
         platform: Platform::Windows,
-        mode: DoctorMode::Dev,
+        mode: if development {
+            DoctorMode::Dev
+        } else {
+            DoctorMode::Release
+        },
         ready,
         issues,
         next_action,
         install: InstallIdentity {
-            install_channel: InstallChannel::Dev,
+            install_channel,
             install_root: layout.install_root.display().to_string(),
             runtime_id: identity.runtime_id,
         },
@@ -173,6 +217,127 @@ pub fn build_doctor_report(
     };
     debug_assert!(report.validate().is_ok());
     report
+}
+
+struct ReleaseIntegrity {
+    ready: bool,
+    signatures: [bool; 4],
+    signing_status: String,
+    unsigned_release_allowed: bool,
+    publisher: Option<String>,
+    timestamped: bool,
+    payload_manifest_valid: bool,
+}
+
+fn release_integrity(layout: &InstallLayout, development: bool) -> ReleaseIntegrity {
+    if development {
+        return ReleaseIntegrity {
+            ready: true,
+            signatures: [false; 4],
+            signing_status: "development".into(),
+            unsigned_release_allowed: false,
+            publisher: None,
+            timestamped: false,
+            payload_manifest_valid: false,
+        };
+    }
+    let paths = [
+        layout.cli_path(),
+        layout.daemon_path(),
+        layout.driver_path(),
+        layout.python_worker_path(),
+    ];
+    let signatures = paths.map(|path| verify_authenticode(&path));
+    let payload = fs::read(layout.install_root.join("payload-manifest.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let identities = payload
+        .as_ref()
+        .and_then(|value| value.get("pe_identities"))
+        .and_then(Value::as_object);
+    let expected_names = [
+        "adh.exe",
+        "adhd.exe",
+        "adh-windows-driver.exe",
+        "adh-python-worker.exe",
+    ];
+    let signing_status = payload
+        .as_ref()
+        .and_then(|value| value.get("code_signing"))
+        .and_then(|value| value.get("status"))
+        .and_then(Value::as_str)
+        .unwrap_or("invalid");
+    let signing_required = payload
+        .as_ref()
+        .and_then(|value| value.get("code_signing"))
+        .and_then(|value| value.get("required"))
+        .and_then(Value::as_bool);
+    let identity_signing_statuses = expected_names
+        .iter()
+        .filter_map(|name| identities?.get(*name)?.get("signing_status")?.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    let publishers = expected_names
+        .iter()
+        .filter_map(|name| identities?.get(*name)?.get("publisher")?.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    let timestamped = expected_names.iter().all(|name| {
+        identities
+            .and_then(|values| values.get(*name))
+            .and_then(|value| value.get("timestamped"))
+            .and_then(Value::as_bool)
+            == Some(true)
+    });
+    let unsigned_metadata = expected_names.iter().all(|name| {
+        identities
+            .and_then(|values| values.get(*name))
+            .is_some_and(|identity| {
+                identity.get("signing_status").and_then(Value::as_str) == Some("unsigned")
+                    && identity.get("publisher").is_some_and(Value::is_null)
+                    && identity
+                        .get("certificate_thumbprint")
+                        .is_some_and(Value::is_null)
+                    && identity.get("timestamped").and_then(Value::as_bool) == Some(false)
+            })
+    });
+    let signed_metadata = identity_signing_statuses.len() == 1
+        && identity_signing_statuses.contains("signed")
+        && publishers.len() == 1
+        && timestamped;
+    let signing_metadata_valid = match signing_status {
+        "signed" => signed_metadata,
+        "unsigned" => unsigned_metadata,
+        _ => false,
+    };
+    let payload_manifest_valid = payload.as_ref().is_some_and(|value| {
+        value.get("adh_version").and_then(Value::as_str) == Some(layout_version(layout).0.as_str())
+            && value.get("runtime_id").and_then(Value::as_str)
+                == Some(layout_version(layout).1.as_str())
+            && identities.is_some_and(|values| values.len() == 4)
+            && signing_required == Some(false)
+            && signing_metadata_valid
+    });
+    let signature_state_valid = match signing_status {
+        "signed" => signatures.iter().all(|value| *value),
+        "unsigned" => signatures.iter().all(|value| !*value),
+        _ => false,
+    };
+    let unsigned_release_allowed = signing_status == "unsigned" && payload_manifest_valid;
+    ReleaseIntegrity {
+        ready: signature_state_valid && payload_manifest_valid,
+        signatures,
+        signing_status: signing_status.to_owned(),
+        unsigned_release_allowed,
+        publisher: publishers.iter().next().map(|value| (*value).to_owned()),
+        timestamped,
+        payload_manifest_valid,
+    }
+}
+
+fn layout_version(layout: &InstallLayout) -> (String, String) {
+    RuntimeManifest::load(&layout.manifest_path).map_or_else(
+        |_| (String::new(), String::new()),
+        |manifest| (manifest.adh_version, manifest.runtime_id),
+    )
 }
 
 fn probe_worker(layout: &InstallLayout, identity: &VersionIdentity) -> bool {
@@ -234,12 +399,12 @@ mod tests {
 
     use adh_protocol::VersionIdentity;
     use adh_windows_bindings::SessionIdentity;
-    use serde_json::Value;
+    use serde_json::{json, Value};
 
     use crate::driver_supervisor::DriverStatus;
     use crate::{DataRoot, InstallLayout, RuntimeManifest};
 
-    use super::{build_doctor_report, identities_match};
+    use super::{build_doctor_report, identities_match, release_integrity};
 
     #[test]
     fn cli_daemon_driver_identity_must_match_exactly() {
@@ -261,6 +426,81 @@ mod tests {
             ..identity.clone()
         };
         assert!(!identities_match(&identity, &mismatch, &driver));
+    }
+
+    #[test]
+    fn unsigned_alpha_manifest_is_ready_but_mixed_signing_is_rejected() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("adh-unsigned-alpha-{unique}"));
+        fs::create_dir_all(&root).unwrap();
+        let manifest_path = root.join("runtime-manifest.json");
+        let runtime = RuntimeManifest {
+            adh_version: "0.1.0".into(),
+            runtime_id: "runtime-a".into(),
+            target: "x86_64-pc-windows-msvc".into(),
+            provider: "python-build-standalone".into(),
+            python_version: "3.12".into(),
+            python_abi: "cp312".into(),
+        };
+        fs::write(&manifest_path, serde_json::to_vec(&runtime).unwrap()).unwrap();
+        let names = [
+            "adh.exe",
+            "adhd.exe",
+            "adh-windows-driver.exe",
+            "adh-python-worker.exe",
+        ];
+        for name in names {
+            fs::write(root.join(name), b"unsigned test fixture").unwrap();
+        }
+        let identities = names
+            .into_iter()
+            .map(|name| {
+                (
+                    name.to_owned(),
+                    json!({
+                        "signing_status": "unsigned",
+                        "publisher": null,
+                        "certificate_thumbprint": null,
+                        "timestamped": false
+                    }),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>();
+        fs::write(
+            root.join("payload-manifest.json"),
+            serde_json::to_vec(&json!({
+                "adh_version": "0.1.0",
+                "runtime_id": "runtime-a",
+                "code_signing": {"required": false, "status": "unsigned"},
+                "pe_identities": identities
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let layout = InstallLayout {
+            install_root: root.clone(),
+            data_root: root.join("data"),
+            manifest_path,
+        };
+
+        let integrity = release_integrity(&layout, false);
+        assert!(integrity.ready);
+        assert!(integrity.unsigned_release_allowed);
+        assert_eq!(integrity.signing_status, "unsigned");
+
+        let mut payload: Value =
+            serde_json::from_slice(&fs::read(root.join("payload-manifest.json")).unwrap()).unwrap();
+        payload["pe_identities"]["adh.exe"]["signing_status"] = json!("signed");
+        fs::write(
+            root.join("payload-manifest.json"),
+            serde_json::to_vec(&payload).unwrap(),
+        )
+        .unwrap();
+        assert!(!release_integrity(&layout, false).ready);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

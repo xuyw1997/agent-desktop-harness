@@ -42,9 +42,9 @@ pub struct DaemonClient {
 
 impl DaemonClient {
     #[must_use]
-    pub fn new(session: &SessionIdentity, identity: VersionIdentity) -> Self {
+    pub fn new(session: &SessionIdentity, identity: VersionIdentity, development: bool) -> Self {
         Self {
-            pipe_name: session.pipe_name(true),
+            pipe_name: session.pipe_name(development),
             identity,
             timeout_ms: 5_000,
         }

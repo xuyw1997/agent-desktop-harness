@@ -6,7 +6,7 @@ The project focuses on a cross-platform CLI/MCP architecture for controlling rea
 
 ## Current Status
 
-The Windows M2/Stage 6 development runtime is implemented: Rust daemon/driver, pinned trusted Python, the shared CLI/MCP Execution Service, SDK sessions, canonical event chains, and real-app S0/S1 smoke orchestration. The default MCP inventory is `start_session`, `run_python`, `reset_python`, and `close_session`; `adh python` and `adh dev run_python` use the same execution path.
+The Windows M2/Stage 6 runtime and the Stage 7 Windows x64 packaging implementation are present: Rust daemon/driver, pinned trusted Python, shared CLI/MCP execution, canonical event chains, PE version resources, explicit unsigned-alpha identity, layered manifests, SBOM/notices, deterministic ZIP packaging, npm staging, and clean-VM gates. Authenticode is on hold; Stage 7 currently requires distributable/installable ZIP and npm artifacts, pinned Node 24/npm 11, checksums, and the fixed Windows 11 build 26100 interactive VM gate.
 
 Key Windows development checks:
 
@@ -15,7 +15,12 @@ adh python --code "6 * 7"
 adh dev run_python --file tests/smoke/scripts/S1-06.py
 adh dev smoke run --tier S0 --platform windows
 adh dev smoke run --tier S1 --platform windows
+scripts/release/build-windows.ps1 -Offline
+scripts/release/verify-windows.ps1
+scripts/release/package-windows.ps1
 ```
+
+`scripts/release/sign-windows.ps1` remains available as an optional future step when an Authenticode certificate is available.
 
 ## Design Docs
 

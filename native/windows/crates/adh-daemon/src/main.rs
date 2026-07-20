@@ -4,6 +4,26 @@ use adh_daemon::{DaemonConfig, DaemonHost, DataRoot, InstallLayout};
 use adh_windows_bindings::install_crash_handler;
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--identity")) {
+        return match InstallLayout::from_current_executable()
+            .and_then(|layout| adh_daemon::RuntimeManifest::load(&layout.manifest_path))
+        {
+            Ok(manifest) => {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "adh_version": manifest.adh_version,
+                        "runtime_id": manifest.runtime_id
+                    })
+                );
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("adhd: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let layout = InstallLayout::from_current_executable().ok();
     let data_root = layout
         .as_ref()

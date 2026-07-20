@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "adh_version", "runtime_id", "runtime_upstream_sha256", "base_packages_lock_sha256", "platform", "architecture", "code_signing", "pe_identities", "files"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "adh_version": {"type": "string", "minLength": 1},
+    "runtime_id": {"type": "string", "pattern": "^adh-runtime-sha256-[0-9a-f]{64}$"},
+    "runtime_upstream_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "base_packages_lock_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "platform": {"const": "windows"},
+    "architecture": {"const": "x86_64"},
+    "code_signing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["required", "status"],
+      "properties": {
+        "required": {"const": false},
+        "status": {"enum": ["signed", "unsigned"]}
+      }
+    },
+    "pe_identities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["adh.exe", "adhd.exe", "adh-windows-driver.exe", "adh-python-worker.exe"],
+      "properties": {
+        "adh.exe": {"$ref": "#/$defs/peIdentity"},
+        "adhd.exe": {"$ref": "#/$defs/peIdentity"},
+        "adh-windows-driver.exe": {"$ref": "#/$defs/peIdentity"},
+        "adh-python-worker.exe": {"$ref": "#/$defs/peIdentity"}
+      }
+    },
+    "files": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/file"}
+    }
+  },
+  "$defs": {
+    "peIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file_version", "product_version", "architecture", "signing_status", "publisher", "certificate_thumbprint", "timestamped"],
+      "properties": {
+        "file_version": {"type": "string", "minLength": 1},
+        "product_version": {"type": "string", "minLength": 1},
+        "architecture": {"const": "x86_64"},
+        "signing_status": {"enum": ["signed", "unsigned"]},
+        "publisher": {"type": ["string", "null"]},
+        "certificate_thumbprint": {"type": ["string", "null"]},
+        "timestamped": {"type": "boolean"}
+      },
+      "allOf": [{
+        "if": {"properties": {"signing_status": {"const": "signed"}}},
+        "then": {"properties": {
+          "publisher": {"type": "string", "minLength": 1},
+          "certificate_thumbprint": {"type": "string", "minLength": 1},
+          "timestamped": {"const": true}
+        }},
+        "else": {"properties": {
+          "publisher": {"const": null},
+          "certificate_thumbprint": {"const": null},
+          "timestamped": {"const": false}
+        }}
+      }]
+    },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "size", "sha256"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "size": {"type": "integer", "minimum": 0},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    }
+  }
+}

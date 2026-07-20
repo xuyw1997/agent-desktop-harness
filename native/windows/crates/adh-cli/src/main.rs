@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use adh_daemon::runtime::{
-    data_root, dev_install_root, validate_dev_install_root, RUNTIME_MANIFEST_NAME,
+    data_root, dev_install_root, validate_dev_install_root, DEV_RUNTIME_MANIFEST_NAME,
 };
 use adh_daemon::{ClientError, DaemonClient, DataRoot, InstallLayout, RuntimeManifest};
 use adh_protocol::{
@@ -53,7 +53,7 @@ fn main() -> ExitCode {
 
 fn should_run_embedded_adapter(arguments: &[std::ffi::OsString]) -> bool {
     match arguments.first().and_then(|value| value.to_str()) {
-        Some("--version") | None => false,
+        Some("--version" | "doctor" | "start" | "stop" | "status") | None => false,
         Some("dev") => arguments
             .get(1)
             .and_then(|value| value.to_str())
@@ -74,6 +74,10 @@ fn run_embedded_adapter(arguments: &[std::ffi::OsString]) -> io::Result<u8> {
     let bootstrap = "import os,sys;sys.path.insert(0,os.path.join(os.path.dirname(sys.executable),'base-packages'));from adh.cli import main;main()";
     let mut command = std::process::Command::new(python);
     command.arg("-I").arg("-c").arg(bootstrap).args(arguments);
+    command.env("ADH_INSTALL_ROOT", &layout.install_root);
+    if !layout.is_development() && std::env::var_os("ADH_INSTALL_CHANNEL").is_none() {
+        command.env("ADH_INSTALL_CHANNEL", "windows_zip");
+    }
     for name in [
         "PYTHONHOME",
         "PYTHONPATH",
@@ -122,6 +126,15 @@ fn run(arguments: Vec<std::ffi::OsString>) -> Result<Value, CliFailure> {
             "adh_version": env!("CARGO_PKG_VERSION"),
             "runtime_id": manifest.runtime_id,
         }));
+    }
+    if let Some(command) = arguments.first().and_then(|value| value.to_str()) {
+        match command {
+            "doctor" => return doctor(),
+            "start" => return start_daemon(),
+            "stop" => return stop_daemon(),
+            "status" => return daemon_request("daemon.status", json!({})),
+            _ => {}
+        }
     }
     if arguments.first() != Some(&OsStr::new("dev").to_os_string()) {
         return Err(CliFailure::new(
@@ -243,7 +256,10 @@ fn install_windows() -> Result<Value, CliFailure> {
         &source.python_runtime_path(),
         &staging.join("python-runtime"),
     )?;
-    copy_required(&source.manifest_path, &staging.join(RUNTIME_MANIFEST_NAME))?;
+    copy_required(
+        &source.manifest_path,
+        &staging.join(DEV_RUNTIME_MANIFEST_NAME),
+    )?;
     for pdb in [
         "adh.pdb",
         "adhd.pdb",
@@ -494,7 +510,11 @@ fn fallback_doctor(error: CliFailure) -> Result<Value, CliFailure> {
     serde_json::to_value(DoctorReport {
         adh_version: manifest.adh_version,
         platform: Platform::Windows,
-        mode: DoctorMode::Dev,
+        mode: if layout.is_development() {
+            DoctorMode::Dev
+        } else {
+            DoctorMode::Release
+        },
         ready: false,
         issues: vec![DoctorIssue {
             code: "daemon_unavailable".into(),
@@ -504,13 +524,13 @@ fn fallback_doctor(error: CliFailure) -> Result<Value, CliFailure> {
         }],
         next_action: Some("start_daemon".into()),
         install: InstallIdentity {
-            install_channel: InstallChannel::Dev,
+            install_channel: install_channel(&layout),
             install_root: layout.install_root.display().to_string(),
             runtime_id: manifest.runtime_id,
         },
         platform_details: [(
             "ipc".into(),
-            json!({"reachable": false, "pipe_name": current_session_identity().ok().map(|s| s.pipe_name(true))}),
+            json!({"reachable": false, "pipe_name": current_session_identity().ok().map(|s| s.pipe_name(layout.is_development()))}),
         )]
         .into_iter()
         .collect(),
@@ -527,15 +547,20 @@ fn daemon_request(method: &str, params: Value) -> Result<Value, CliFailure> {
         .map_err(|error| CliFailure::new("install_stable_binaries", error))?;
     let session =
         current_session_identity().map_err(|error| CliFailure::new("permission_denied", error))?;
-    DaemonClient::new(&session, manifest.identity())
+    DaemonClient::new(&session, manifest.identity(), layout.is_development())
         .request(method, params)
         .map_err(map_client_error)
 }
 
 fn installed_layout() -> Result<InstallLayout, CliFailure> {
+    if let Ok(current) = InstallLayout::from_current_executable() {
+        if !current.is_development() {
+            return Ok(current);
+        }
+    }
     let install_root =
         dev_install_root().map_err(|error| CliFailure::new("install_stable_binaries", error))?;
-    let manifest_path = install_root.join(RUNTIME_MANIFEST_NAME);
+    let manifest_path = install_root.join(DEV_RUNTIME_MANIFEST_NAME);
     if !manifest_path.is_file() {
         return Err(CliFailure::new(
             "install_stable_binaries",
@@ -548,6 +573,16 @@ fn installed_layout() -> Result<InstallLayout, CliFailure> {
             .map_err(|error| CliFailure::new("install_stable_binaries", error))?,
         manifest_path,
     })
+}
+
+fn install_channel(layout: &InstallLayout) -> InstallChannel {
+    if layout.is_development() {
+        return InstallChannel::Dev;
+    }
+    match std::env::var("ADH_INSTALL_CHANNEL").as_deref() {
+        Ok("windows_npm") => InstallChannel::WindowsNpm,
+        _ => InstallChannel::WindowsZip,
+    }
 }
 
 fn map_client_error(error: ClientError) -> CliFailure {

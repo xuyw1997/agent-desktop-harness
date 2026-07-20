@@ -16,6 +16,7 @@ mod owned_handle;
 mod process;
 mod random;
 mod session;
+mod signature;
 mod sys;
 mod uia;
 mod windowing;
@@ -42,6 +43,7 @@ pub use session::{
     current_process_security, current_session_identity, current_windows_version,
     process_is_running, process_security, ProcessSecurity, SessionIdentity, WindowsVersion,
 };
+pub use signature::verify_authenticode;
 pub use uia::{read_control_tree, UiElement, UiTree};
 pub use windowing::{
     activate_application, enumerate_windows, initialize_per_monitor_dpi_awareness, parse_window_id,

@@ -206,24 +206,28 @@ Data:
 
 渠道只决定 `<install_root>`，不改变 sibling layout：portable ZIP 使用用户解压目录；npm 使用 package 内 `dist/windows/x64`；未来 MSI 默认使用 `C:\Program Files\ADH`。launcher 解析 symlink/shim 后，以真实 `adh.exe` 或 platform runtime root 为基准寻找全部 sibling artifacts，不能通过 cwd 或 PATH 猜测。
 
-Authenticode：
+Authenticode（Windows packaging alpha 暂缓）：
 
 ```text
-adh.exe: signed + timestamped
-adh-python-worker.exe: signed + timestamped
-adhd.exe: signed + timestamped
-adh-windows-driver.exe: signed + timestamped
-publisher: stable ADH publisher
+adh.exe: unsigned
+adh-python-worker.exe: unsigned
+adhd.exe: unsigned
+adh-windows-driver.exe: unsigned
+publisher: null
+timestamped: false
+policy: certificate_not_available_for_windows_packaging_alpha
 ```
+
+四个 EXE 必须全部为 unsigned，或者在未来恢复签名步骤后全部为同一 publisher 的有效 signed + timestamped 状态；混合状态和无效签名始终失败。当前 Stage 7 只 gate 可分发安装、payload 完整性和 clean VM lifecycle，Authenticode 不阻塞 alpha。
 
 Release `doctor` 必须检查：
 
 - canonical `DoctorReport.install.install_channel/install_root/runtime_id` 是否与真实 launcher 和 runtime manifest 一致。
 - `payload-manifest.json` 是否覆盖当前渠道安装的最终 payload，且所有文件 hash 匹配。
 - 四个 exe 是否存在（`adh.exe`、`adh-python-worker.exe`、`adhd.exe`、`adh-windows-driver.exe`）。
-- 四个 exe 是否签名。
-- publisher 是否一致。
-- timestamp 是否存在。
+- 四个 exe 的 signing status 是否与 payload manifest 一致。
+- 当前 unsigned alpha 是否保持四个 exe 全部未签名，且 publisher/certificate/timestamp 均为空。
+- 未来存在签名时，publisher 是否一致且 timestamp 是否存在。
 - CLI、daemon、driver、worker、runtime manifest 是否分别探测并报告完全一致的 `adh_version + runtime_id`。
 - capability registry 生成的 9 个 first-usable ready methods 是否与 API inventory 一致；deferred methods/options 不得广告为 ready。
 
@@ -232,7 +236,7 @@ Release `doctor` 必须检查：
 每个 tag 应产出：
 
 ```text
-dist/release/windows/x64/               # canonical signed payload
+dist/release/windows/x64/               # canonical unsigned-alpha payload
   adh.exe
   adh-python-worker.exe
   adhd.exe
@@ -298,13 +302,13 @@ scripts/release/package-windows.ps1
 9. Stage the unsigned canonical payload directory.
 ```
 
-`sign-windows.ps1`：
+`sign-windows.ps1`（暂缓、非默认 Stage 7 流程）：
 
 ```text
 1. Load signing cert from CI secret or local certificate store.
 2. Sign all exe files, including `adh-python-worker.exe`.
 3. Timestamp signatures.
-4. Fail if any signature is missing.
+4. When explicitly invoked, fail if any signature is missing.
 5. Do not re-sign third-party python.exe/DLL/PYD with the ADH certificate; cover them with pinned upstream checksums, SBOM and the final payload manifest.
 6. After signing, generate `payload-manifest.json` over every final payload file except `payload-manifest.json` itself, and verify the four EXE/PDB build identities. The outer ZIP/TGZ checksum covers the manifest file.
 ```
@@ -312,20 +316,20 @@ scripts/release/package-windows.ps1
 `verify-windows.ps1`：
 
 ```text
-1. Verify Authenticode signature.
-2. Verify publisher.
+1. Verify all four executables have one consistent signing state; unsigned is allowed for the current alpha and mixed/invalid state fails.
+2. If signed, verify publisher and timestamp; `-RequireAuthenticode` restores the strict future gate.
 3. Verify file version/product version.
 4. Run each EXE's static version/identity probe.
 5. Run adh.exe doctor --json only as a static/dry-run schema and install-layout probe; do not require live `ready=true` here.
 6. Validate runtime artifact layout.
 7. Verify runtime manifest/provider/checksum/ABI, fixed environment identity, full trusted Python capabilities, and Job Object timeout/crash/host-exit cleanup.
-8. Verify `payload-manifest.json` against final signed bytes and verify the generated method+option first-usable inventory. Live `ready=true` and independent daemon/driver/worker probes belong to the interactive clean-VM job.
+8. Verify `payload-manifest.json` against final payload bytes and verify the generated method+option first-usable inventory. Live `ready=true` and independent daemon/driver/worker probes belong to the interactive clean-VM job.
 ```
 
 `package-windows.ps1`：
 
 ```text
-1. Download/consume the canonical signed payload directory; do not rebuild binaries.
+1. Download/consume the canonical payload directory; do not rebuild binaries.
 2. Create the ZIP by copying payload files without changing their hashes, then generate the ZIP checksum.
 3. Emit ARM64 unavailable metadata without an artifact.
 4. Build npm staging from the same payload and run `npm pack` exactly once using the CI-pinned Node/npm major.
@@ -351,14 +355,12 @@ build-windows:
         workspaces: native/windows
     - name: Build Windows
       run: pwsh scripts/release/build-windows.ps1
-    - name: Sign Windows
-      run: pwsh scripts/release/sign-windows.ps1
     - name: Generate payload manifest and statically verify
       run: pwsh scripts/release/verify-windows.ps1
-    - name: Upload canonical signed payload
+    - name: Upload canonical unsigned-alpha payload
       uses: actions/upload-artifact@v4
       with:
-        name: adh-windows-x64-signed-payload
+        name: adh-windows-x64-unsigned-alpha-payload
         path: |
           dist/release/windows/x64/**
           dist/release/metadata/windows.json
@@ -371,7 +373,7 @@ build-windows:
         if-no-files-found: error
 ```
 
-上述 job 是 canonical signed payload 的唯一生产者。独立 ZIP 与 npm job 通过 `actions/download-artifact@v4` 消费该 payload，验证 `payload-manifest.json` 后只做渠道封装。npm job 只运行一次 `npm pack`；最终 publish 直接使用 clean VM 已测试的同一 `.tgz`。
+上述 job 是 canonical unsigned-alpha payload 的唯一生产者。独立 ZIP 与 npm job 通过 `actions/download-artifact@v4` 消费该 payload，验证 `payload-manifest.json` 后只做渠道封装。npm job 只运行一次 `npm pack`；最终 publish 直接使用 clean VM 已测试的同一 `.tgz`。Authenticode 签名步骤待证书可用后再恢复。
 
 Gate 必须覆盖：
 

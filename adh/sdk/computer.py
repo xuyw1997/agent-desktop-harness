@@ -172,7 +172,7 @@ class Computer:
         if include_actions:
             raise ADHError(ErrorInfo(
                 "platform_not_supported", "observe(include_actions=True) is not ready on Windows.",
-                None, False, {"option": "observe.include_actions"},
+                None, False, {"option": "observe.include_actions", "reason": "not_in_windows_first_usable"},
             ))
         result = self._call("observe", {
             "window_id": window.id, "include_screenshot": include_screenshot,
@@ -202,10 +202,14 @@ class Computer:
     def _action_options(delivery: str, verify: str | None = None) -> None:
         if delivery not in ("auto", "foreground"):
             code = "background_unavailable" if delivery == "background" else "invalid_argument"
-            raise ADHActionError(ErrorInfo(code, f"delivery={delivery!r} is unavailable.", None, False, {"delivery": delivery}))
+            raise ADHActionError(ErrorInfo(code, f"delivery={delivery!r} is unavailable.", None, False, {
+                "delivery": delivery, "reason": "not_in_windows_first_usable"
+            }))
         if verify not in (None, "auto", "none"):
             raise ADHActionError(ErrorInfo(
-                "platform_not_supported", f"verify={verify!r} is unavailable.", None, False, {"verify": verify},
+                "platform_not_supported", f"verify={verify!r} is unavailable.", None, False, {
+                    "verify": verify, "reason": "not_in_windows_first_usable"
+                },
             ))
 
     def _action(self, method: str, params: dict[str, JSONValue]) -> ActionResult:

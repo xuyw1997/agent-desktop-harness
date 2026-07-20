@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from adh.ipc.windows_client import NamedPipeTransport
-from adh.ipc.windows_locator import dev_pipe_name
+from adh.ipc.windows_locator import dev_pipe_name, pipe_name
 from adh.platforms.windows import WindowsBackend
 from adh.smoke_registry import SmokeRegistry
 from adh.smoke_runner import RunnerProbeExecutor
@@ -22,6 +22,12 @@ def test_dev_pipe_identity_contains_sid_and_terminal_session() -> None:
     assert first != second
     with pytest.raises(ValueError):
         dev_pipe_name("not-a-sid", 1)
+
+
+def test_release_pipe_identity_is_distinct_from_dev() -> None:
+    release = pipe_name("S-1-5-21-100", 1, development=False)
+    assert release == r"\\.\pipe\adh-session-S-1-5-21-100-1"
+    assert release != dev_pipe_name("S-1-5-21-100", 1)
 
 
 def test_named_pipe_transport_uses_length_prefixed_framing(monkeypatch: pytest.MonkeyPatch) -> None:

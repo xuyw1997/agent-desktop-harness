@@ -1,0 +1,353 @@
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import struct
+import time
+import tomllib
+import zipfile
+from pathlib import Path
+from typing import Any, Iterable
+
+from tools.packaging.runtime_manifest import build_manifest, canonical_json
+
+ROOT = Path(__file__).resolve().parents[2]
+BINARIES = (
+    "adh.exe",
+    "adhd.exe",
+    "adh-windows-driver.exe",
+    "adh-python-worker.exe",
+)
+PYTHON_EXECUTABLE = "python-runtime/python.exe"
+PAYLOAD_MANIFEST = "payload-manifest.json"
+SBOM = "sbom.spdx.json"
+
+
+def read_json(path: Path) -> dict[str, Any]:
+    value = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(value, dict):
+        raise ValueError(f"{path} must contain a JSON object")
+    return value
+
+
+def write_json(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def relative_files(root: Path, *, exclude: Iterable[str] = ()) -> list[Path]:
+    excluded = {value.replace("\\", "/") for value in exclude}
+    files = []
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(root).as_posix()
+        if relative not in excluded:
+            files.append(path)
+    return sorted(files, key=lambda path: path.relative_to(root).as_posix())
+
+
+def file_records(root: Path, *, exclude: Iterable[str] = ()) -> list[dict[str, Any]]:
+    return [
+        {
+            "path": path.relative_to(root).as_posix(),
+            "size": path.stat().st_size,
+            "sha256": sha256_file(path),
+        }
+        for path in relative_files(root, exclude=exclude)
+    ]
+
+
+def project_version() -> str:
+    with (ROOT / "pyproject.toml").open("rb") as stream:
+        return str(tomllib.load(stream)["project"]["version"])
+
+
+def release_metadata(source_revision: str, source_date_epoch: int) -> dict[str, Any]:
+    runtime = build_manifest()
+    baseline = read_json(ROOT / "packaging/windows-baseline.json")
+    return {
+        "schema_version": 1,
+        "adh_version": project_version(),
+        "runtime_id": runtime["runtime_id"],
+        "source_revision": source_revision,
+        "source_date_epoch": source_date_epoch,
+        "platform": "windows",
+        "architecture": "x86_64",
+        "rust_target": baseline["rust_target"],
+        "minimum_version": baseline["minimum_version"],
+        "minimum_windows_build": baseline["minimum_windows_build"],
+        "crt_linkage": baseline["crt_linkage"],
+        "native_dependencies": baseline["native_dependencies"],
+        "windows_arm64": {
+            "status": baseline["arm64"]["readiness"],
+            "reason": baseline["arm64"]["reason"],
+        },
+        "canonical_payload": True,
+        "authenticode": {
+            "required": False,
+            "status": "held",
+            "reason": "certificate_not_available_for_windows_packaging_alpha",
+        },
+        "binaries": list(BINARIES),
+    }
+
+
+def generate_sbom(payload_root: Path) -> dict[str, Any]:
+    runtime = build_manifest()
+    lock = read_json(ROOT / "packaging/python-base-requirements.lock")
+    files = file_records(payload_root, exclude=(PAYLOAD_MANIFEST, SBOM))
+    packages = [
+        {
+            "SPDXID": f"SPDXRef-Package-{item['name'].replace('_', '-')}",
+            "name": item["name"],
+            "versionInfo": item["version"],
+            "downloadLocation": "NOASSERTION",
+            "filesAnalyzed": False,
+            "checksums": [
+                {"algorithm": "SHA256", "checksumValue": value}
+                for value in item["sha256"]
+            ],
+        }
+        for item in lock["packages"]
+    ]
+    return {
+        "spdxVersion": "SPDX-2.3",
+        "dataLicense": "CC0-1.0",
+        "SPDXID": "SPDXRef-DOCUMENT",
+        "name": f"ADH {project_version()} Windows x64 canonical payload",
+        "documentNamespace": f"https://adh.dev/spdx/{runtime['runtime_id']}",
+        "creationInfo": {"creators": ["Tool: ADH windows_release.py"]},
+        "packages": packages,
+        "files": [
+            {
+                "SPDXID": "SPDXRef-File-" + record["sha256"],
+                "fileName": record["path"],
+                "checksums": [
+                    {"algorithm": "SHA256", "checksumValue": record["sha256"]}
+                ],
+            }
+            for record in files
+        ],
+    }
+
+
+def generate_payload_manifest(
+    payload_root: Path, pe_identities: dict[str, Any]
+) -> dict[str, Any]:
+    runtime = build_manifest()
+    if set(pe_identities) != set(BINARIES):
+        raise ValueError("PE identities must cover exactly the four ADH executables")
+    signing_statuses = {identity.get("signing_status") for identity in pe_identities.values()}
+    if len(signing_statuses) != 1 or signing_statuses.pop() not in {"signed", "unsigned"}:
+        raise ValueError("PE identities must use one consistent signed or unsigned status")
+    signing_status = next(iter(pe_identities.values()))["signing_status"]
+    if signing_status == "signed":
+        publishers = {identity.get("publisher") for identity in pe_identities.values()}
+        if None in publishers or len(publishers) != 1:
+            raise ValueError("signed PE identities must use one publisher")
+        if any(
+            not identity.get("certificate_thumbprint") or identity.get("timestamped") is not True
+            for identity in pe_identities.values()
+        ):
+            raise ValueError("signed PE identities require certificate thumbprints and timestamps")
+    elif any(
+        identity.get("publisher") is not None
+        or identity.get("certificate_thumbprint") is not None
+        or identity.get("timestamped") is not False
+        for identity in pe_identities.values()
+    ):
+        raise ValueError("unsigned PE identities cannot claim a publisher, certificate, or timestamp")
+    return {
+        "schema_version": 1,
+        "adh_version": project_version(),
+        "runtime_id": runtime["runtime_id"],
+        "runtime_upstream_sha256": runtime["upstream_sha256"],
+        "base_packages_lock_sha256": runtime["base_packages_lock_sha256"],
+        "platform": "windows",
+        "architecture": "x86_64",
+        "code_signing": {"required": False, "status": signing_status},
+        "pe_identities": pe_identities,
+        "files": file_records(payload_root, exclude=(PAYLOAD_MANIFEST,)),
+    }
+
+
+def pe_machine(path: Path) -> int:
+    with path.open("rb") as stream:
+        if stream.read(2) != b"MZ":
+            raise ValueError(f"{path} is not a PE image")
+        stream.seek(0x3C)
+        pe_offset = struct.unpack("<I", stream.read(4))[0]
+        stream.seek(pe_offset)
+        if stream.read(4) != b"PE\0\0":
+            raise ValueError(f"{path} has an invalid PE signature")
+        return struct.unpack("<H", stream.read(2))[0]
+
+
+def _records_by_path(records: object) -> dict[str, dict[str, Any]]:
+    if not isinstance(records, list):
+        raise ValueError("manifest files must be an array")
+    result: dict[str, dict[str, Any]] = {}
+    for record in records:
+        if not isinstance(record, dict) or not isinstance(record.get("path"), str):
+            raise ValueError("manifest file record is invalid")
+        path = str(record["path"])
+        if path in result or "\\" in path or path.startswith("/") or ".." in Path(path).parts:
+            raise ValueError(f"unsafe or duplicate manifest path: {path}")
+        result[path] = record
+    return result
+
+
+def verify_payload(payload_root: Path) -> dict[str, Any]:
+    payload_root = payload_root.resolve()
+    manifest_path = payload_root / PAYLOAD_MANIFEST
+    manifest = read_json(manifest_path)
+    expected_runtime = build_manifest()
+    root_runtime = read_json(payload_root / "runtime-manifest.json")
+    embedded_runtime = read_json(payload_root / "python-runtime/runtime-manifest.json")
+    if canonical_json(root_runtime) != canonical_json(expected_runtime):
+        raise ValueError("root runtime manifest does not match the locked runtime identity")
+    if canonical_json(embedded_runtime) != canonical_json(expected_runtime):
+        raise ValueError("embedded runtime manifest does not match the locked runtime identity")
+    if manifest.get("runtime_id") != expected_runtime["runtime_id"]:
+        raise ValueError("payload runtime identity mismatch")
+    actual = _records_by_path(file_records(payload_root, exclude=(PAYLOAD_MANIFEST,)))
+    declared = _records_by_path(manifest.get("files"))
+    if actual != declared:
+        missing = sorted(set(actual) - set(declared))
+        extra = sorted(set(declared) - set(actual))
+        changed = sorted(
+            path for path in set(actual) & set(declared) if actual[path] != declared[path]
+        )
+        raise ValueError(
+            f"payload manifest mismatch: missing={missing}, extra={extra}, changed={changed}"
+        )
+    for name in BINARIES:
+        if pe_machine(payload_root / name) != 0x8664:
+            raise ValueError(f"{name} is not an x64 PE image")
+    if pe_machine(payload_root / PYTHON_EXECUTABLE) != 0x8664:
+        raise ValueError("embedded python.exe is not x64")
+    forbidden = [path for path in relative_files(payload_root) if path.suffix.casefold() == ".pdb"]
+    if forbidden:
+        raise ValueError(f"private symbols leaked into payload: {forbidden}")
+    if any(
+        part.casefold() == "arm64"
+        for path in payload_root.rglob("*")
+        for part in path.relative_to(payload_root).parts
+    ):
+        raise ValueError("Windows alpha payload must not contain an ARM64 placeholder")
+    sbom = read_json(payload_root / SBOM)
+    sbom_paths = {
+        item["fileName"] for item in sbom.get("files", []) if isinstance(item, dict)
+    }
+    expected_sbom_paths = {
+        path.relative_to(payload_root).as_posix()
+        for path in relative_files(payload_root, exclude=(PAYLOAD_MANIFEST, SBOM))
+    }
+    if sbom_paths != expected_sbom_paths:
+        raise ValueError("SBOM does not cover the complete non-recursive payload")
+    metadata = read_json(payload_root / "release-metadata.json")
+    if metadata.get("windows_arm64") != {
+        "status": "unavailable",
+        "reason": "not_in_windows_alpha",
+    }:
+        raise ValueError("release metadata must mark Windows ARM64 unavailable")
+    return {
+        "ok": True,
+        "payload_root": str(payload_root),
+        "file_count": len(actual),
+        "adh_version": manifest["adh_version"],
+        "runtime_id": manifest["runtime_id"],
+    }
+
+
+def compare_payload_copy(payload_root: Path, copy_root: Path) -> dict[str, Any]:
+    source = _records_by_path(read_json(payload_root / PAYLOAD_MANIFEST)["files"])
+    copied = _records_by_path(file_records(copy_root, exclude=(PAYLOAD_MANIFEST,)))
+    copied_manifest = read_json(copy_root / PAYLOAD_MANIFEST)
+    if copied_manifest != read_json(payload_root / PAYLOAD_MANIFEST) or source != copied:
+        raise ValueError("channel payload is not a byte-for-byte copy of the canonical payload")
+    return {"ok": True, "file_count": len(copied), "copy_root": str(copy_root)}
+
+
+def write_checksum(path: Path, output: Path) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(f"{sha256_file(path)}  {path.name}\n", encoding="utf-8", newline="\n")
+
+
+def write_deterministic_zip(payload_root: Path, output: Path, prefix: str) -> None:
+    metadata = read_json(payload_root / "release-metadata.json")
+    epoch = max(int(metadata["source_date_epoch"]), 315532800)
+    date_time = time.gmtime(epoch)[:6]
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(
+        output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
+    ) as archive:
+        for path in relative_files(payload_root):
+            relative = path.relative_to(payload_root).as_posix()
+            info = zipfile.ZipInfo(f"{prefix}/{relative}", date_time=date_time)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o100644 << 16
+            archive.writestr(info, path.read_bytes(), compresslevel=9)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="command", required=True)
+    metadata = sub.add_parser("metadata")
+    metadata.add_argument("--output", type=Path, required=True)
+    metadata.add_argument("--source-revision", required=True)
+    metadata.add_argument("--source-date-epoch", type=int, required=True)
+    finalize = sub.add_parser("finalize")
+    finalize.add_argument("--payload-root", type=Path, required=True)
+    finalize.add_argument("--pe-identities", type=Path, required=True)
+    verify = sub.add_parser("verify")
+    verify.add_argument("--payload-root", type=Path, required=True)
+    compare = sub.add_parser("compare")
+    compare.add_argument("--payload-root", type=Path, required=True)
+    compare.add_argument("--copy-root", type=Path, required=True)
+    checksum = sub.add_parser("checksum")
+    checksum.add_argument("--file", type=Path, required=True)
+    checksum.add_argument("--output", type=Path, required=True)
+    zip_command = sub.add_parser("zip")
+    zip_command.add_argument("--payload-root", type=Path, required=True)
+    zip_command.add_argument("--output", type=Path, required=True)
+    zip_command.add_argument("--prefix", required=True)
+    args = parser.parse_args()
+    if args.command == "metadata":
+        write_json(args.output, release_metadata(args.source_revision, args.source_date_epoch))
+    elif args.command == "finalize":
+        write_json(args.payload_root / SBOM, generate_sbom(args.payload_root))
+        identities = read_json(args.pe_identities)
+        write_json(
+            args.payload_root / PAYLOAD_MANIFEST,
+            generate_payload_manifest(args.payload_root, identities),
+        )
+        print(json.dumps(verify_payload(args.payload_root), sort_keys=True))
+    elif args.command == "verify":
+        print(json.dumps(verify_payload(args.payload_root), sort_keys=True))
+    elif args.command == "compare":
+        print(json.dumps(compare_payload_copy(args.payload_root, args.copy_root), sort_keys=True))
+    elif args.command == "checksum":
+        write_checksum(args.file, args.output)
+    elif args.command == "zip":
+        write_deterministic_zip(args.payload_root, args.output, args.prefix)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

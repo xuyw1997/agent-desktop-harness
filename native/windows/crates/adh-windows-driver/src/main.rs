@@ -43,6 +43,18 @@ struct DriverState {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--identity")) {
+        return match static_identity() {
+            Ok(value) => {
+                println!("{value}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("adh-windows-driver: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -50,6 +62,21 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn static_identity() -> io::Result<Value> {
+    let executable = fs::canonicalize(std::env::current_exe()?)?;
+    let root = executable
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "driver has no parent"))?;
+    let path = root.join("runtime-manifest.json");
+    let bytes = fs::read(&path)?;
+    let manifest: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok(json!({
+        "adh_version": manifest.get("adh_version").and_then(Value::as_str),
+        "runtime_id": manifest.get("runtime_id").and_then(Value::as_str)
+    }))
 }
 
 fn run() -> io::Result<()> {
@@ -73,7 +100,7 @@ fn run() -> io::Result<()> {
         .parse::<u32>()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     let session = current_session_identity()?;
-    if pipe_name != session.driver_pipe_name(true) {
+    if pipe_name != session.driver_pipe_name(true) && pipe_name != session.driver_pipe_name(false) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "driver pipe name does not match the current user and terminal session",
