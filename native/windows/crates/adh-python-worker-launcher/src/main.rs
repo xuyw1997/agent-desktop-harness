@@ -40,8 +40,8 @@ fn run() -> io::Result<u8> {
     let probe = env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--probe"));
     if !probe {
         for name in [
-            "ADH_CONTROL_READ_HANDLE",
-            "ADH_CONTROL_WRITE_HANDLE",
+            "ADH_CONTROL_PIPE",
+            "ADH_DAEMON_PIPE",
             "ADH_WORKER_SESSION_ID",
             "ADH_WORKER_GENERATION",
         ] {

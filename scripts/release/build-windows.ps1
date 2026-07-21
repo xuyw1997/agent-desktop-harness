@@ -65,6 +65,9 @@ Copy-Item -LiteralPath (Join-Path $RepoRoot "packaging\runtime-manifest.dev.json
 Copy-Item -LiteralPath (Join-Path $RepoRoot "packaging\python-runtime.lock.json") -Destination $PayloadRoot
 Copy-Item -LiteralPath (Join-Path $RepoRoot "packaging\python-base-requirements.lock") -Destination $PayloadRoot
 Copy-Item -LiteralPath (Join-Path $RepoRoot "packaging\THIRD_PARTY_NOTICES.txt") -Destination $PayloadRoot
+$SkillDestination = Join-Path $PayloadRoot "skills\adh"
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $SkillDestination) | Out-Null
+Copy-Item -LiteralPath (Join-Path $RepoRoot "skills\adh") -Destination $SkillDestination -Recurse
 
 $Revision = (& git -C $RepoRoot rev-parse HEAD).Trim()
 $Epoch = [int64]((& git -C $RepoRoot show -s --format=%ct HEAD).Trim())

@@ -30,6 +30,7 @@ from adh.sdk.protocol import (
     observation,
     session_info,
     session_lease_result,
+    worker_cell_request,
 )
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -83,15 +84,18 @@ def test_observation_is_immutable_and_element_ref_is_delayed() -> None:
 
 def test_cell_dtos_and_worker_framing_round_trip() -> None:
     request = cell_request(fixture("cell_request.json"))
+    worker_request = worker_cell_request(fixture("worker_cell_request.json"))
     result = cell_result(fixture("cell_result.json"))
     assert request.model_dump() == fixture("cell_request.json")
     assert result.model_dump() == fixture("cell_result.json")
 
-    framed = encode_frame(request) + encode_frame(result)
+    assert worker_request.model_dump() == fixture("worker_cell_request.json")
+
+    framed = encode_frame(worker_request) + encode_frame(result)
     decoder = FrameDecoder()
     decoded = decoder.feed(framed[:3]) + decoder.feed(framed[3:17]) + decoder.feed(framed[17:])
     decoder.finish()
-    assert decoded == [request, result]
+    assert decoded == [worker_request, result]
     with pytest.raises(ValueError):
         CellRequest("pass", timeout_ms=0)
 

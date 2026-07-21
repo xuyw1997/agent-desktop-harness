@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import struct
 
-from adh.sdk.models import CellRequest, CellResult
-from adh.sdk.protocol import cell_request, cell_result, decode_json, encode_json
+from adh.sdk.models import CellResult, WorkerCellRequest
+from adh.sdk.protocol import cell_result, decode_json, encode_json, worker_cell_request
 
 MAX_FRAME_BYTES = 16 * 1024 * 1024
 
@@ -12,7 +12,7 @@ class FramingError(ValueError):
     pass
 
 
-def encode_frame(value: CellRequest | CellResult) -> bytes:
+def encode_frame(value: WorkerCellRequest | CellResult) -> bytes:
     payload = encode_json(value)
     if len(payload) > MAX_FRAME_BYTES:
         raise FramingError(f"frame exceeds {MAX_FRAME_BYTES} bytes")
@@ -26,9 +26,9 @@ class FrameDecoder:
         self._maximum = max_frame_bytes
         self._buffer = bytearray()
 
-    def feed(self, data: bytes) -> list[CellRequest | CellResult]:
+    def feed(self, data: bytes) -> list[WorkerCellRequest | CellResult]:
         self._buffer.extend(data)
-        frames: list[CellRequest | CellResult] = []
+        frames: list[WorkerCellRequest | CellResult] = []
         while len(self._buffer) >= 4:
             size = struct.unpack(">I", self._buffer[:4])[0]
             if size > self._maximum:
@@ -41,8 +41,8 @@ class FrameDecoder:
             value = decode_json(payload)
             if not isinstance(value, dict):
                 raise FramingError("worker frame must contain a JSON object")
-            if "code" in value and "status" not in value:
-                frames.append(cell_request(value))
+            if "request" in value and "capability" in value:
+                frames.append(worker_cell_request(value))
             elif "status" in value and "cell_id" in value:
                 frames.append(cell_result(value))
             else:

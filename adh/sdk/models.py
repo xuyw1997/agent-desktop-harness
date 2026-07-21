@@ -259,6 +259,7 @@ class VerificationResult(ModelMixin):
 @dataclass(frozen=True)
 class StartSessionRequest(ModelMixin):
     entry_adapter: EntryAdapter = "cli"
+    set_current: bool = False
 
     def __post_init__(self) -> None:
         _require_literal("entry_adapter", self.entry_adapter, ("cli", "mcp"))
@@ -290,6 +291,71 @@ class CellRequest(ModelMixin):
             raise ValueError("invalid result_mode")
         if self.entry_adapter not in ("cli", "mcp"):
             raise ValueError("invalid entry_adapter")
+
+
+@dataclass(frozen=True)
+class WorkerCapabilityContext(ModelMixin):
+    """Daemon-issued internal capability for exactly one worker cell."""
+
+    session_id: str
+    worker_generation: int
+    cell_id: str
+    capability_token: str
+
+    def __post_init__(self) -> None:
+        if not self.session_id or not self.cell_id or not self.capability_token:
+            raise ValueError("worker capability identity must not be empty")
+        if self.worker_generation <= 0:
+            raise ValueError("worker_generation must be greater than zero")
+
+
+@dataclass(frozen=True)
+class WorkerCellRequest(ModelMixin):
+    """Internal daemon-to-worker execution envelope."""
+
+    request: CellRequest
+    capability: WorkerCapabilityContext
+
+    def __post_init__(self) -> None:
+        if self.request.session_id not in (None, self.capability.session_id):
+            raise ValueError("cell request and capability session_id must match")
+
+
+@dataclass(frozen=True)
+class WorkerChildRequest(ModelMixin):
+    id: str
+    session_id: str
+    worker_generation: int
+    cell_id: str
+    capability_token: str
+    method: str
+    params: Mapping[str, JSONValue]
+
+    def __post_init__(self) -> None:
+        if not self.id or not self.session_id or not self.cell_id or not self.capability_token:
+            raise ValueError("worker child request identity must not be empty")
+        if self.worker_generation <= 0:
+            raise ValueError("worker_generation must be greater than zero")
+        if not self.method.startswith("computer."):
+            raise ValueError("worker child request must target computer.*")
+
+
+@dataclass(frozen=True)
+class WorkerChildResult(ModelMixin):
+    id: str
+    ok: bool
+    result: JSONValue
+    error: "ErrorInfo | None"
+    event_id: str | None
+    is_action: bool
+
+    def __post_init__(self) -> None:
+        if not self.id:
+            raise ValueError("worker child result id must not be empty")
+        if self.ok and self.error is not None:
+            raise ValueError("successful worker child result cannot contain error")
+        if not self.ok and self.error is None:
+            raise ValueError("failed worker child result must contain error")
 
 
 @dataclass(frozen=True)

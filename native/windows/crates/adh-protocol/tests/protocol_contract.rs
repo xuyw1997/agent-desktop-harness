@@ -1,6 +1,6 @@
 use adh_protocol::{
     CellRequest, CellResult, DoctorReport, Observation, RequestEnvelope, ResponseEnvelope,
-    SessionInfo, SessionLeaseResult, VersionIdentity,
+    SessionInfo, SessionLeaseResult, VersionIdentity, WorkerCellRequest,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -46,6 +46,9 @@ fn execution_dtos_match_golden_semantics() {
     ));
     round_trip::<CellResult>(include_str!(
         "../../../../../tests/contract/windows_protocol/fixtures/cell_result.json"
+    ));
+    round_trip::<WorkerCellRequest>(include_str!(
+        "../../../../../tests/contract/windows_protocol/fixtures/worker_cell_request.json"
     ));
     round_trip::<SessionInfo>(include_str!(
         "../../../../../tests/contract/windows_protocol/fixtures/session_info.json"

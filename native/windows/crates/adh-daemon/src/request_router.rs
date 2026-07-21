@@ -4,12 +4,14 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use adh_protocol::{
-    ActionResult, ArtifactType, AttachSessionRequest, CloseSessionRequest, CoordinateSpace,
-    DriverAction, DriverActionRequest, DriverActionResponse, DriverElementTarget,
-    DriverGetWindowRequest, DriverLaunchRequest, DriverLaunchResponse, DriverListWindowsRequest,
-    DriverObservation, DriverObserveRequest, DriverWindow, ElementRef, ErrorInfo, LaunchResult,
-    LeaseOwner, Observation, Platform, Point, ReleaseSessionLeaseRequest, RequestEnvelope,
-    ResponseEnvelope, ScreenInfo, SessionLeaseRequest, VersionIdentity, WindowId, WindowRef,
+    ActionResult, ArtifactType, AttachSessionRequest, CellRequest, CellResult, CellStatus,
+    CloseSessionRequest, CoordinateSpace, DriverAction, DriverActionRequest, DriverActionResponse,
+    DriverElementTarget, DriverGetWindowRequest, DriverLaunchRequest, DriverLaunchResponse,
+    DriverListWindowsRequest, DriverObservation, DriverObserveRequest, DriverWindow, ElementRef,
+    ErrorInfo, LaunchResult, LeaseOwner, Observation, Platform, Point, ReleaseSessionLeaseRequest,
+    RequestEnvelope, ResponseEnvelope, ScreenInfo, SessionLeaseRequest, StartSessionRequest,
+    VersionIdentity, WindowId, WindowRef, WorkerCapabilityContext, WorkerCellRequest,
+    WorkerChildRequest, WorkerChildResult,
 };
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -153,6 +155,26 @@ pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
             .sessions
             .create()
             .and_then(|value| serde_json::to_value(value).map_err(protocol_error)),
+        "python.session.start" => decode::<StartSessionRequest>(&request.params)
+            .and_then(|params| start_python_session(state, params)),
+        "python.session.current" => current_python_session(state),
+        "python.session.list" => state
+            .sessions
+            .list()
+            .and_then(|value| serde_json::to_value(value).map_err(protocol_error)),
+        "python.session.use" => {
+            decode::<AttachSessionRequest>(&request.params).and_then(|params| {
+                state
+                    .sessions
+                    .use_as_current_cli(&params.session_id)
+                    .and_then(|value| session_status(state, value))
+            })
+        }
+        "python.run" => {
+            decode::<CellRequest>(&request.params).and_then(|params| run_python_cell(state, params))
+        }
+        "python.child" => decode::<WorkerChildRequest>(&request.params)
+            .and_then(|params| run_worker_child(state, params)),
         "session.attach" => decode::<AttachSessionRequest>(&request.params).and_then(|params| {
             state
                 .sessions
@@ -161,16 +183,10 @@ pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
         }),
         "session.close" => decode::<CloseSessionRequest>(&request.params)
             .and_then(|params| close_session(state, &params)),
-        "session.reset" => decode::<CloseSessionRequest>(&request.params).and_then(|params| {
-            state
-                .python_workers
-                .terminate(&params.session_id)
-                .map_err(worker_supervisor_error)?;
-            state
-                .sessions
-                .reset(&params.session_id)
-                .and_then(|value| serde_json::to_value(value).map_err(protocol_error))
-        }),
+        "session.reset" | "python.session.reset" => decode::<CloseSessionRequest>(&request.params)
+            .and_then(|params| reset_python_session(state, &params)),
+        "python.session.close" => decode::<CloseSessionRequest>(&request.params)
+            .and_then(|params| close_session(state, &params)),
         "session.acquire" => decode::<SessionLeaseRequest>(&request.params).and_then(|params| {
             state
                 .sessions
@@ -186,38 +202,41 @@ pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
             })
         }
         "computer.list_windows" => decode::<ListWindowsRequest>(&request.params)
-            .and_then(|params| list_windows(state, params)),
-        "computer.get_window" => {
-            decode::<GetWindowRequest>(&request.params).and_then(|params| get_window(state, params))
-        }
-        "computer.launch_app" => {
-            decode::<LaunchAppRequest>(&request.params).and_then(|params| launch_app(state, params))
-        }
-        "computer.observe" => {
-            decode::<ObserveRequest>(&request.params).and_then(|params| observe(state, params))
-        }
+            .and_then(|params| list_windows(state, params, true)),
+        "computer.get_window" => decode::<GetWindowRequest>(&request.params)
+            .and_then(|params| get_window(state, params, true)),
+        "computer.launch_app" => decode::<LaunchAppRequest>(&request.params)
+            .and_then(|params| launch_app(state, params, true)),
+        "computer.observe" => decode::<ObserveRequest>(&request.params)
+            .and_then(|params| observe(state, params, true)),
         "computer.click" => decode::<ActionRequest>(&request.params)
-            .and_then(|params| action(state, "click", params, DriverAction::Click)),
+            .and_then(|params| action(state, "click", params, DriverAction::Click, true)),
         "computer.type_text" => decode::<ActionRequest>(&request.params).and_then(|params| {
             let text = params
                 .text
                 .clone()
                 .ok_or_else(|| invalid_argument("text is required"))?;
-            action(state, "type_text", params, DriverAction::TypeText { text })
+            action(
+                state,
+                "type_text",
+                params,
+                DriverAction::TypeText { text },
+                true,
+            )
         }),
         "computer.press_key" => decode::<ActionRequest>(&request.params).and_then(|params| {
             let action_value = DriverAction::PressKey {
                 key: params.key.clone(),
                 keys: params.keys.clone(),
             };
-            action(state, "press_key", params, action_value)
+            action(state, "press_key", params, action_value, true)
         }),
         "computer.scroll" => decode::<ActionRequest>(&request.params).and_then(|params| {
             let action_value = DriverAction::Scroll {
                 dx: params.dx,
                 dy: params.dy,
             };
-            action(state, "scroll", params, action_value)
+            action(state, "scroll", params, action_value, true)
         }),
         "daemon.shutdown" => {
             state.python_workers.terminate_all();
@@ -258,8 +277,353 @@ fn worker_supervisor_error(error: std::io::Error) -> ErrorInfo {
     }
 }
 
-fn list_windows(state: &DaemonState, request: ListWindowsRequest) -> Result<Value, ErrorInfo> {
-    with_sdk_lease(state, &request.session_id, || {
+fn start_python_session(
+    state: &DaemonState,
+    request: StartSessionRequest,
+) -> Result<Value, ErrorInfo> {
+    let info = state.sessions.create()?;
+    if let Err(error) = ensure_worker(state, &info) {
+        let _ = state.sessions.close(&info.session_id);
+        return Err(error);
+    }
+    if request.set_current {
+        state.sessions.use_as_current_cli(&info.session_id)?;
+    }
+    session_status(state, info)
+}
+
+fn current_python_session(state: &DaemonState) -> Result<Value, ErrorInfo> {
+    match state.sessions.current_cli()? {
+        Some(info) => session_status(state, info),
+        None => Ok(json!({"current": null})),
+    }
+}
+
+fn session_status(
+    state: &DaemonState,
+    info: adh_protocol::SessionInfo,
+) -> Result<Value, ErrorInfo> {
+    let worker_pid = state
+        .python_workers
+        .pid(&info.session_id)
+        .map_err(worker_supervisor_error)?;
+    Ok(json!({
+        "session_id": info.session_id,
+        "platform": info.platform,
+        "worker_generation": info.worker_generation,
+        "worker_pid": worker_pid,
+        "status": info.status,
+        "started_at": info.started_at,
+    }))
+}
+
+fn ensure_worker(state: &DaemonState, info: &adh_protocol::SessionInfo) -> Result<(), ErrorInfo> {
+    if state
+        .python_workers
+        .generation(&info.session_id)
+        .map_err(worker_supervisor_error)?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let generation = info.worker_generation.unwrap_or(1);
+    let pid = state
+        .python_workers
+        .spawn(
+            &info.session_id,
+            generation,
+            &state.session.user_sid,
+            &state.pipe_name,
+        )
+        .map_err(worker_supervisor_error)?;
+    state.sessions.bind_worker(&info.session_id, pid)?;
+    Ok(())
+}
+
+fn resolve_python_session(
+    state: &DaemonState,
+    requested: Option<&str>,
+) -> Result<adh_protocol::SessionInfo, ErrorInfo> {
+    let info = if let Some(session_id) = requested {
+        state.sessions.attach(session_id)?
+    } else if let Some(current) = state.sessions.current_cli()? {
+        current
+    } else {
+        let info = state.sessions.create()?;
+        state.sessions.use_as_current_cli(&info.session_id)?;
+        info
+    };
+    if let Err(error) = ensure_worker(state, &info) {
+        if requested.is_none() {
+            let _ = state.sessions.close(&info.session_id);
+        }
+        return Err(error);
+    }
+    Ok(info)
+}
+
+fn run_python_cell(state: &DaemonState, mut request: CellRequest) -> Result<Value, ErrorInfo> {
+    let info = resolve_python_session(state, request.session_id.as_deref())?;
+    request.session_id = Some(info.session_id.clone());
+    let lease = state.sessions.begin_cell(&info.session_id)?;
+    let worker_request = WorkerCellRequest {
+        request: request.clone(),
+        capability: WorkerCapabilityContext {
+            session_id: info.session_id.clone(),
+            worker_generation: lease.worker_generation,
+            cell_id: lease.cell_id.clone(),
+            capability_token: lease.capability.token.clone(),
+        },
+    };
+    let started = Instant::now();
+    state
+        .event_log
+        .append(&json!({
+            "adh_version": state.identity.adh_version,
+            "runtime_id": state.identity.runtime_id,
+            "event": "python.cell.start",
+            "session_id": info.session_id,
+            "worker_generation": lease.worker_generation,
+            "cell_id": lease.cell_id,
+            "entry_adapter": request.entry_adapter,
+            "source_redacted": true,
+            "source_length": request.code.len(),
+        }))
+        .map_err(event_error)?;
+
+    match state.python_workers.execute(
+        &info.session_id,
+        &worker_request,
+        Duration::from_millis(request.timeout_ms),
+    ) {
+        Ok(mut result) => {
+            if result.session_id != info.session_id
+                || result.worker_generation != lease.worker_generation
+                || result.cell_id != lease.cell_id
+            {
+                let worker_pid = state.sessions.worker_pid(&info.session_id)?;
+                let _ = state.python_workers.terminate(&info.session_id);
+                if let Some(pid) = worker_pid {
+                    let _ = state.sessions.worker_exited(&info.session_id, pid);
+                }
+                return Err(protocol_contract_error(
+                    "worker CellResult identity did not match the active cell lease",
+                ));
+            }
+            let progress = state.sessions.cell_progress(&lease)?;
+            result.completed_action_count = progress.completed_action_count;
+            result.has_side_effects = progress.completed_action_count > 0;
+            result.partial_effects = result.status != CellStatus::Ok && result.has_side_effects;
+            result.child_event_ids = progress.child_event_ids;
+            state.sessions.finish_cell(&lease)?;
+            state
+                .event_log
+                .append(&json!({
+                    "adh_version": state.identity.adh_version,
+                    "runtime_id": state.identity.runtime_id,
+                    "event": if result.status == CellStatus::Ok { "python.cell.end" } else { "python.cell.error" },
+                    "session_id": info.session_id,
+                    "worker_generation": result.worker_generation,
+                    "cell_id": result.cell_id,
+                    "status": result.status,
+                    "completed_action_count": result.completed_action_count,
+                    "has_side_effects": result.has_side_effects,
+                    "partial_effects": result.partial_effects,
+                    "source_redacted": true,
+                }))
+                .map_err(event_error)?;
+            to_value(result)
+        }
+        Err(error) => {
+            let timed_out = error.kind() == std::io::ErrorKind::TimedOut;
+            let progress = state.sessions.cell_progress(&lease).unwrap_or_default();
+            let worker_pid = state.sessions.worker_pid(&info.session_id)?;
+            let _ = state.python_workers.terminate(&info.session_id);
+            if let Some(pid) = worker_pid {
+                let _ = state.sessions.worker_exited(&info.session_id, pid);
+            }
+            let refreshed = state.sessions.attach(&info.session_id)?;
+            let _ = ensure_worker(state, &refreshed);
+            let result = CellResult {
+                adh_version: state.identity.adh_version.clone(),
+                runtime_id: state.identity.runtime_id.clone(),
+                entry_adapter: request.entry_adapter,
+                session_id: info.session_id.clone(),
+                worker_generation: lease.worker_generation,
+                cell_id: lease.cell_id.clone(),
+                status: if timed_out {
+                    CellStatus::Timeout
+                } else {
+                    CellStatus::Error
+                },
+                completed_action_count: progress.completed_action_count,
+                has_side_effects: progress.completed_action_count > 0,
+                partial_effects: progress.completed_action_count > 0,
+                last_value: Value::Null,
+                emitted: Vec::new(),
+                stdout: String::new(),
+                stderr: String::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+                child_event_ids: progress.child_event_ids,
+                artifacts: Vec::new(),
+                duration_ms: duration_ms(started),
+                error: Some(ErrorInfo {
+                    code: if timed_out {
+                        "timeout"
+                    } else {
+                        "worker_crashed"
+                    }
+                    .into(),
+                    message: error.to_string(),
+                    recovery: Some("reset_session".into()),
+                    retryable: true,
+                    details: Default::default(),
+                }),
+            };
+            state
+                .event_log
+                .append(&json!({
+                    "adh_version": state.identity.adh_version,
+                    "runtime_id": state.identity.runtime_id,
+                    "event": if timed_out { "python.cell.timeout" } else { "python.cell.error" },
+                    "session_id": info.session_id,
+                    "worker_generation": result.worker_generation,
+                    "cell_id": lease.cell_id,
+                    "status": result.status,
+                    "source_redacted": true,
+                }))
+                .map_err(event_error)?;
+            to_value(result)
+        }
+    }
+}
+
+fn run_worker_child(state: &DaemonState, request: WorkerChildRequest) -> Result<Value, ErrorInfo> {
+    state.sessions.validate_child(
+        &request.capability_token,
+        &request.session_id,
+        request.worker_generation,
+        &request.cell_id,
+    )?;
+    let is_action = matches!(
+        request.method.as_str(),
+        "computer.launch_app"
+            | "computer.click"
+            | "computer.type_text"
+            | "computer.press_key"
+            | "computer.scroll"
+    );
+    let result = dispatch_worker_child(state, &request);
+    let event_id = state
+        .event_log
+        .append_with_id(&json!({
+            "adh_version": state.identity.adh_version,
+            "runtime_id": state.identity.runtime_id,
+            "event": if result.is_ok() { "python.child.end" } else { "python.child.error" },
+            "session_id": request.session_id,
+            "worker_generation": request.worker_generation,
+            "cell_id": request.cell_id,
+            "method": request.method,
+            "is_action": is_action,
+            "ok": result.is_ok(),
+        }))
+        .map_err(event_error)?;
+    state.sessions.record_child(
+        &request.session_id,
+        request.worker_generation,
+        &request.cell_id,
+        event_id.clone(),
+        is_action && result.is_ok(),
+    )?;
+    let response = match result {
+        Ok(value) => WorkerChildResult {
+            id: request.id,
+            ok: true,
+            result: value,
+            error: None,
+            event_id: Some(event_id),
+            is_action,
+        },
+        Err(error) => WorkerChildResult {
+            id: request.id,
+            ok: false,
+            result: Value::Null,
+            error: Some(error),
+            event_id: Some(event_id),
+            is_action,
+        },
+    };
+    to_value(response)
+}
+
+fn dispatch_worker_child(
+    state: &DaemonState,
+    request: &WorkerChildRequest,
+) -> Result<Value, ErrorInfo> {
+    let mut params = request
+        .params
+        .as_object()
+        .cloned()
+        .ok_or_else(|| invalid_argument("worker child params must be an object"))?;
+    params.insert(
+        "session_id".into(),
+        Value::String(request.session_id.clone()),
+    );
+    let params = Value::Object(params);
+    match request.method.as_str() {
+        "computer.list_windows" => decode::<ListWindowsRequest>(&params)
+            .and_then(|value| list_windows(state, value, false)),
+        "computer.get_window" => {
+            decode::<GetWindowRequest>(&params).and_then(|value| get_window(state, value, false))
+        }
+        "computer.launch_app" => {
+            decode::<LaunchAppRequest>(&params).and_then(|value| launch_app(state, value, false))
+        }
+        "computer.observe" => {
+            decode::<ObserveRequest>(&params).and_then(|value| observe(state, value, false))
+        }
+        "computer.click" => decode::<ActionRequest>(&params)
+            .and_then(|value| action(state, "click", value, DriverAction::Click, false)),
+        "computer.type_text" => decode::<ActionRequest>(&params).and_then(|value| {
+            let text = value
+                .text
+                .clone()
+                .ok_or_else(|| invalid_argument("text is required"))?;
+            action(
+                state,
+                "type_text",
+                value,
+                DriverAction::TypeText { text },
+                false,
+            )
+        }),
+        "computer.press_key" => decode::<ActionRequest>(&params).and_then(|value| {
+            let action_value = DriverAction::PressKey {
+                key: value.key.clone(),
+                keys: value.keys.clone(),
+            };
+            action(state, "press_key", value, action_value, false)
+        }),
+        "computer.scroll" => decode::<ActionRequest>(&params).and_then(|value| {
+            let action_value = DriverAction::Scroll {
+                dx: value.dx,
+                dy: value.dy,
+            };
+            action(state, "scroll", value, action_value, false)
+        }),
+        _ => Err(invalid_argument(
+            "worker child method must be a ready computer.* method",
+        )),
+    }
+}
+
+fn list_windows(
+    state: &DaemonState,
+    request: ListWindowsRequest,
+    lease: bool,
+) -> Result<Value, ErrorInfo> {
+    with_optional_sdk_lease(state, &request.session_id, lease, || {
         let params = to_value(DriverListWindowsRequest { app: request.app })?;
         let result = state.driver_request("computer.list_windows", params)?;
         let windows: Vec<DriverWindow> = from_value(result)?;
@@ -272,8 +636,12 @@ fn list_windows(state: &DaemonState, request: ListWindowsRequest) -> Result<Valu
     })
 }
 
-fn get_window(state: &DaemonState, request: GetWindowRequest) -> Result<Value, ErrorInfo> {
-    with_sdk_lease(state, &request.session_id, || {
+fn get_window(
+    state: &DaemonState,
+    request: GetWindowRequest,
+    lease: bool,
+) -> Result<Value, ErrorInfo> {
+    with_optional_sdk_lease(state, &request.session_id, lease, || {
         let params = to_value(DriverGetWindowRequest {
             window_id: request.window_id,
             app: request.app,
@@ -286,8 +654,12 @@ fn get_window(state: &DaemonState, request: GetWindowRequest) -> Result<Value, E
     })
 }
 
-fn launch_app(state: &DaemonState, request: LaunchAppRequest) -> Result<Value, ErrorInfo> {
-    with_sdk_lease(state, &request.session_id, || {
+fn launch_app(
+    state: &DaemonState,
+    request: LaunchAppRequest,
+    lease: bool,
+) -> Result<Value, ErrorInfo> {
+    with_optional_sdk_lease(state, &request.session_id, lease, || {
         let started = Instant::now();
         let path = if request.aumid.is_some() {
             "windows.shell.activate_application"
@@ -381,7 +753,7 @@ fn launch_app(state: &DaemonState, request: LaunchAppRequest) -> Result<Value, E
     })
 }
 
-fn observe(state: &DaemonState, request: ObserveRequest) -> Result<Value, ErrorInfo> {
+fn observe(state: &DaemonState, request: ObserveRequest, lease: bool) -> Result<Value, ErrorInfo> {
     if request.include_actions {
         return Err(ErrorInfo {
             code: "platform_not_supported".into(),
@@ -394,7 +766,7 @@ fn observe(state: &DaemonState, request: ObserveRequest) -> Result<Value, ErrorI
         });
     }
     let window_id = windows_window_id(request.window_id)?;
-    with_sdk_lease(state, &request.session_id, || {
+    with_optional_sdk_lease(state, &request.session_id, lease, || {
         cleanup_artifacts(state)?;
         let screenshot = if request.include_screenshot {
             Some(state.artifacts.allocate("bmp").map_err(artifact_error)?)
@@ -552,10 +924,11 @@ fn action(
     method: &str,
     request: ActionRequest,
     action_value: DriverAction,
+    lease: bool,
 ) -> Result<Value, ErrorInfo> {
     validate_action(method, &request)?;
     let window_id = windows_window_id(request.window.id.clone())?;
-    with_sdk_lease(state, &request.session_id, || {
+    with_optional_sdk_lease(state, &request.session_id, lease, || {
         let started = Instant::now();
         let input = action_input(&request, &action_value);
         append_action_event(
@@ -774,11 +1147,29 @@ fn close_session(state: &DaemonState, request: &CloseSessionRequest) -> Result<V
     to_value(result)
 }
 
-fn with_sdk_lease<T>(
+fn reset_python_session(
+    state: &DaemonState,
+    request: &CloseSessionRequest,
+) -> Result<Value, ErrorInfo> {
+    state
+        .python_workers
+        .terminate(&request.session_id)
+        .map_err(worker_supervisor_error)?;
+    let reset = state.sessions.reset(&request.session_id)?;
+    let info = state.sessions.attach(&request.session_id)?;
+    ensure_worker(state, &info)?;
+    to_value(reset)
+}
+
+fn with_optional_sdk_lease<T>(
     state: &DaemonState,
     session_id: &str,
+    acquire: bool,
     operation: impl FnOnce() -> Result<T, ErrorInfo>,
 ) -> Result<T, ErrorInfo> {
+    if !acquire {
+        return operation();
+    }
     let lease = state.sessions.acquire(session_id, LeaseOwner::Sdk)?;
     let result = operation();
     let release = state.sessions.release(session_id, &lease.lease_id);

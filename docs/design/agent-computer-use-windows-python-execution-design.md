@@ -115,6 +115,9 @@ adh-python-worker.exe
 
 ```text
 adh python --code / --file
+  → daemon-scoped current CLI session；不存在时惰性创建，globals 跨独立 CLI 进程保留
+
+adh python --ephemeral --code / --file
   → 一次性 session，结束后关闭 worker
 
 adh python
@@ -124,7 +127,7 @@ MCP run_python
   → connection-scoped default session，或由 start_session 显式创建的 session
 ```
 
-显式 session 不设自动 TTL，只由 `close_session` 或 daemon shutdown 清理；daemon restart 后旧 id 返回 `session_not_found`。MCP default session 在连接关闭时释放，CLI REPL session 在 REPL 退出时释放。允许下面的对象在 persistent session 内跨 cell 存活：
+显式 session 不设自动 TTL，只由 `close_session` 或 daemon shutdown 清理；daemon restart 后旧 id 返回 `session_not_found`。MCP default session 在连接关闭时释放。current CLI session 由 daemon 按当前用户、Terminal Session 与 dev/release identity 保存，显式 `session close` 或 daemon shutdown 时释放；CLI adapter 进程退出不释放它。CLI REPL 默认复用 current CLI session，`:quit` 只退出前端，显式 `:close` 才关闭 session。允许下面的对象在 persistent session 内跨 cell 存活：
 
 ```python
 window
@@ -350,11 +353,18 @@ adh python
 adh python --code "computer.list_windows()"
 adh python --file workflow.py
 adh python --session s_001 --file workflow.py
+adh python --ephemeral --file one-shot.py
 adh python session start
-adh python session close <session_id>
+adh python session current
+adh python session use <session_id>
+adh python session list
+adh python session reset [<session_id>]
+adh python session close [<session_id>]
 ```
 
-`--code` / `--file` 默认使用与 MCP 相同的 trusted worker。它们允许完整 Python，包括 import、文件、网络、subprocess 和 ctypes；是否成功由 agent host/OS 权限决定。REPL 的 reset 命令调用 `PythonExecutionService.reset_session()`。
+无 `--session` 的 `--code` / `--file` 默认使用 daemon-scoped current CLI session，不存在时惰性创建；不同 `adh.exe` 进程必须复用同一 daemon-owned worker 和 globals。`--session` 使用显式 persistent session；只有 `--ephemeral` 创建、执行并关闭一次性 session。它们允许完整 Python，包括 import、文件、网络、subprocess 和 ctypes；是否成功由 agent host/OS 权限决定。REPL 的 reset 命令调用 `PythonExecutionService.reset_session()`；退出 REPL 不自动关闭 current CLI session。
+
+CLI session lifecycle 的修复实施顺序和跨进程 gate 由 `agent-computer-use-windows-implementation-plan.md` Stage 8 唯一定义。只缓存 session id、在 adapter 内重新创建 `TrustedWorker` 不构成 persistent session。
 
 ### 4.3 MCP `run_python`
 

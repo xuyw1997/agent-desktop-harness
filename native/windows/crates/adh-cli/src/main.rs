@@ -24,6 +24,22 @@ fn main() -> ExitCode {
         .unwrap_or_else(|_| std::env::temp_dir().join("ADH-crash"));
     install_crash_handler("adh", &crash_root);
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if should_run_native_python(&arguments) {
+        return match run_native_python(&arguments[1..]) {
+            Ok(outcome) => {
+                print_json(&outcome.value);
+                ExitCode::from(outcome.exit_code)
+            }
+            Err(error) => {
+                print_json(&json!({
+                    "ok": false,
+                    "error": error.code,
+                    "message": error.message
+                }));
+                ExitCode::from(error.exit_code)
+            }
+        };
+    }
     if should_run_embedded_adapter(&arguments) {
         return match run_embedded_adapter(&arguments) {
             Ok(code) => ExitCode::from(code),
@@ -49,6 +65,19 @@ fn main() -> ExitCode {
             ExitCode::from(error.exit_code)
         }
     }
+}
+
+fn should_run_native_python(arguments: &[std::ffi::OsString]) -> bool {
+    if arguments.first().and_then(|value| value.to_str()) != Some("python") {
+        return false;
+    }
+    arguments.get(1).and_then(|value| value.to_str()) == Some("session")
+        || arguments.iter().any(|value| {
+            matches!(
+                value.to_str(),
+                Some("--code" | "--file" | "--session" | "--ephemeral")
+            )
+        })
 }
 
 fn should_run_embedded_adapter(arguments: &[std::ffi::OsString]) -> bool {
@@ -102,6 +131,11 @@ struct CliFailure {
     exit_code: u8,
 }
 
+struct NativePythonOutcome {
+    value: Value,
+    exit_code: u8,
+}
+
 impl CliFailure {
     fn new(code: &str, error: impl std::fmt::Display) -> Self {
         Self {
@@ -110,6 +144,211 @@ impl CliFailure {
             exit_code: 1,
         }
     }
+
+    fn usage(error: impl std::fmt::Display) -> Self {
+        Self {
+            code: "invalid_argument".to_owned(),
+            message: error.to_string(),
+            exit_code: 2,
+        }
+    }
+}
+
+fn run_native_python(arguments: &[std::ffi::OsString]) -> Result<NativePythonOutcome, CliFailure> {
+    let arguments = arguments
+        .iter()
+        .filter(|argument| argument.as_os_str() != OsStr::new("--json"))
+        .collect::<Vec<_>>();
+    if arguments.first().and_then(|value| value.to_str()) == Some("session") {
+        return run_native_python_session(&arguments[1..]);
+    }
+
+    let mut code = None;
+    let mut file = None;
+    let mut session_id = None;
+    let mut ephemeral = false;
+    let mut timeout_ms = 30_000_u64;
+    let mut result_mode = "last_expression".to_owned();
+    let mut index = 0;
+    while index < arguments.len() {
+        let name = arguments[index]
+            .to_str()
+            .ok_or_else(|| CliFailure::usage("Python command arguments must be valid Unicode."))?;
+        match name {
+            "--code" | "--file" | "--session" | "--timeout-ms" | "--result-mode" => {
+                let value = arguments
+                    .get(index + 1)
+                    .ok_or_else(|| CliFailure::usage(format!("{name} requires a value")))?;
+                match name {
+                    "--code" => code = Some(value.to_string_lossy().into_owned()),
+                    "--file" => file = Some(value.as_os_str()),
+                    "--session" => session_id = Some(value.to_string_lossy().into_owned()),
+                    "--timeout-ms" => {
+                        timeout_ms = value
+                            .to_str()
+                            .ok_or_else(|| CliFailure::usage("--timeout-ms must be an integer"))?
+                            .parse::<u64>()
+                            .map_err(|_| {
+                                CliFailure::usage("--timeout-ms must be a positive integer")
+                            })?;
+                        if timeout_ms == 0 || timeout_ms > u64::from(u32::MAX - 5_000) {
+                            return Err(CliFailure::usage("--timeout-ms is out of range"));
+                        }
+                    }
+                    "--result-mode" => {
+                        result_mode = value.to_string_lossy().into_owned();
+                        if !matches!(result_mode.as_str(), "last_expression" | "none") {
+                            return Err(CliFailure::usage(
+                                "--result-mode must be last_expression or none",
+                            ));
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                index += 2;
+            }
+            "--ephemeral" => {
+                ephemeral = true;
+                index += 1;
+            }
+            _ => {
+                return Err(CliFailure::usage(format!(
+                    "unknown Python argument: {name}"
+                )))
+            }
+        }
+    }
+    if code.is_some() == file.is_some() {
+        return Err(CliFailure::usage(
+            "exactly one of --code or --file is required for non-interactive execution",
+        ));
+    }
+    if ephemeral && session_id.is_some() {
+        return Err(CliFailure::usage(
+            "--ephemeral and --session cannot be used together",
+        ));
+    }
+    let code = match (code, file) {
+        (Some(code), None) => code,
+        (None, Some(path)) => fs::read_to_string(path)
+            .map_err(|error| CliFailure::new("source_unavailable", error))?,
+        _ => unreachable!(),
+    };
+
+    let temporary_session = if ephemeral {
+        let value = daemon_request(
+            "python.session.start",
+            json!({
+                "entry_adapter": "cli",
+                "set_current": false,
+            }),
+        )?;
+        Some(
+            value
+                .get("session_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    CliFailure::new("protocol_error", "session start returned no session_id")
+                })?
+                .to_owned(),
+        )
+    } else {
+        None
+    };
+    let requested_session = temporary_session.as_ref().or(session_id.as_ref());
+    if let Some(session_id) = session_id.as_ref() {
+        daemon_request("session.attach", json!({"session_id": session_id}))?;
+    }
+
+    let result = daemon_request_with_timeout(
+        "python.run",
+        json!({
+            "code": code,
+            "session_id": requested_session,
+            "timeout_ms": timeout_ms,
+            "result_mode": result_mode,
+            "entry_adapter": "cli",
+        }),
+        timeout_ms.saturating_add(5_000) as u32,
+    );
+    if let Some(session_id) = temporary_session {
+        let close_result =
+            daemon_request("python.session.close", json!({"session_id": session_id}));
+        if result.is_ok() {
+            close_result?;
+        }
+    }
+    let value = result?;
+    let exit_code = match value.get("status").and_then(Value::as_str) {
+        Some("ok") => 0,
+        Some("timeout") => 124,
+        _ => 1,
+    };
+    Ok(NativePythonOutcome { value, exit_code })
+}
+
+fn run_native_python_session(
+    arguments: &[&std::ffi::OsString],
+) -> Result<NativePythonOutcome, CliFailure> {
+    let command = arguments
+        .first()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| CliFailure::usage("missing python session command"))?;
+    let value = match command {
+        "start" if arguments.len() == 1 => daemon_request(
+            "python.session.start",
+            json!({"entry_adapter": "cli", "set_current": true}),
+        )?,
+        "current" if arguments.len() == 1 => daemon_request("python.session.current", json!({}))?,
+        "list" if arguments.len() == 1 => daemon_request("python.session.list", json!({}))?,
+        "use" if arguments.len() == 2 => {
+            let session_id = arguments[1]
+                .to_str()
+                .ok_or_else(|| CliFailure::usage("session id must be valid Unicode"))?;
+            daemon_request("python.session.use", json!({"session_id": session_id}))?
+        }
+        "reset" | "close" if arguments.len() <= 2 => {
+            let Some(session_id) = resolve_session_argument(arguments.get(1).copied())? else {
+                return Ok(NativePythonOutcome {
+                    value: json!({"ok": true, "status": "no_current", "session_id": null}),
+                    exit_code: 0,
+                });
+            };
+            daemon_request(
+                if command == "reset" {
+                    "python.session.reset"
+                } else {
+                    "python.session.close"
+                },
+                json!({"session_id": session_id}),
+            )?
+        }
+        _ => {
+            return Err(CliFailure::usage(
+                "usage: adh python session <start|current|list|use|reset|close> [session_id]",
+            ))
+        }
+    };
+    Ok(NativePythonOutcome {
+        value,
+        exit_code: 0,
+    })
+}
+
+fn resolve_session_argument(
+    argument: Option<&std::ffi::OsString>,
+) -> Result<Option<String>, CliFailure> {
+    if let Some(value) = argument {
+        return value
+            .to_str()
+            .map(|value| Some(value.to_owned()))
+            .ok_or_else(|| CliFailure::usage("session id must be valid Unicode"));
+    }
+    let current = daemon_request("python.session.current", json!({}))?;
+    Ok(current
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned))
 }
 
 fn run(arguments: Vec<std::ffi::OsString>) -> Result<Value, CliFailure> {
@@ -256,6 +495,7 @@ fn install_windows() -> Result<Value, CliFailure> {
         &source.python_runtime_path(),
         &staging.join("python-runtime"),
     )?;
+    copy_directory_required(&source.install_root.join("skills"), &staging.join("skills"))?;
     copy_required(
         &source.manifest_path,
         &staging.join(DEV_RUNTIME_MANIFEST_NAME),
@@ -539,6 +779,14 @@ fn fallback_doctor(error: CliFailure) -> Result<Value, CliFailure> {
 }
 
 fn daemon_request(method: &str, params: Value) -> Result<Value, CliFailure> {
+    daemon_request_with_timeout(method, params, 5_000)
+}
+
+fn daemon_request_with_timeout(
+    method: &str,
+    params: Value,
+    timeout_ms: u32,
+) -> Result<Value, CliFailure> {
     let layout = installed_layout().or_else(|_| {
         InstallLayout::from_current_executable()
             .map_err(|error| CliFailure::new("install_stable_binaries", error))
@@ -548,6 +796,7 @@ fn daemon_request(method: &str, params: Value) -> Result<Value, CliFailure> {
     let session =
         current_session_identity().map_err(|error| CliFailure::new("permission_denied", error))?;
     DaemonClient::new(&session, manifest.identity(), layout.is_development())
+        .with_timeout(timeout_ms)
         .request(method, params)
         .map_err(map_client_error)
 }

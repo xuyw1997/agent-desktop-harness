@@ -23,6 +23,16 @@ BINARIES = (
 PYTHON_EXECUTABLE = "python-runtime/python.exe"
 PAYLOAD_MANIFEST = "payload-manifest.json"
 SBOM = "sbom.spdx.json"
+SKILL_REQUIRED_FILES = (
+    "skills/adh/SKILL.md",
+    "skills/adh/references/basic-workflows.md",
+    "skills/adh/references/confirmations.md",
+    "skills/adh/references/api.md",
+    "skills/adh/references/action-path-diagnostics.md",
+    "skills/adh/references/platform-diagnostics.md",
+    "skills/adh/references/rpa-generation.md",
+    "skills/adh/references/development-practice.md",
+)
 
 
 def read_json(path: Path) -> dict[str, Any]:
@@ -216,6 +226,9 @@ def verify_payload(payload_root: Path) -> dict[str, Any]:
     payload_root = payload_root.resolve()
     manifest_path = payload_root / PAYLOAD_MANIFEST
     manifest = read_json(manifest_path)
+    missing_skill_files = [path for path in SKILL_REQUIRED_FILES if not (payload_root / path).is_file()]
+    if missing_skill_files:
+        raise ValueError(f"required ADH agent skill files are missing: {missing_skill_files}")
     expected_runtime = build_manifest()
     root_runtime = read_json(payload_root / "runtime-manifest.json")
     embedded_runtime = read_json(payload_root / "python-runtime/runtime-manifest.json")

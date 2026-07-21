@@ -9,14 +9,15 @@ import sys
 import time
 import traceback
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Callable
 
-from adh.python_runtime.bindings import AdhBindings, CapabilityClient
+from adh.python_runtime.bindings import AdhBindings, CapabilityClient, CapabilityContext
+from adh.ipc.windows_client import NamedPipeTransport, WindowsPipeClient
 from adh.python_runtime.cell_compiler import compile_cell, execute_compiled
 from adh.python_runtime.serializer import SerializationError, ensure_json_value
 from adh.sdk.errors import ADHError
-from adh.sdk.models import CellRequest
-from adh.sdk.protocol import cell_request
+from adh.sdk.models import CellRequest, WorkerCapabilityContext
+from adh.sdk.protocol import VersionIdentity, worker_cell_request
 
 MAX_OUTPUT_CHARS = 64 * 1024
 MAX_FRAME_BYTES = 16 * 1024 * 1024
@@ -46,13 +47,20 @@ class TrustedWorker:
         self.namespace: dict[str, Any] = {"__name__": "__adh_cell__"}
         self._sequence = 0
 
-    def execute(self, request: CellRequest) -> dict[str, Any]:
+    def execute(
+        self,
+        request: CellRequest,
+        *,
+        cell_id: str | None = None,
+        capability: CapabilityClient | None = None,
+    ) -> dict[str, Any]:
         self._sequence += 1
-        cell_id = f"cell_{self.generation}_{self._sequence:08}"
+        cell_id = cell_id or f"cell_{self.generation}_{self._sequence:08}"
         started = time.monotonic()
         stdout = io.StringIO()
         stderr = io.StringIO()
-        bindings = AdhBindings(self.capability)
+        active_capability = capability if capability is not None else self.capability
+        bindings = AdhBindings(active_capability, self.session_id)
         self.namespace["adh"] = bindings
         self.namespace["computer"] = bindings.computer
         self.namespace["session"] = self.session_id
@@ -101,16 +109,16 @@ class TrustedWorker:
             "worker_generation": self.generation,
             "cell_id": cell_id,
             "status": status,
-            "completed_action_count": 0,
-            "has_side_effects": False,
-            "partial_effects": False,
+            "completed_action_count": getattr(active_capability, "completed_action_count", 0),
+            "has_side_effects": getattr(active_capability, "completed_action_count", 0) > 0,
+            "partial_effects": status != "ok" and getattr(active_capability, "completed_action_count", 0) > 0,
             "last_value": last_value,
             "emitted": emitted,
             "stdout": stdout_value,
             "stderr": stderr_value,
             "stdout_truncated": stdout_truncated,
             "stderr_truncated": stderr_truncated,
-            "child_event_ids": [],
+            "child_event_ids": list(getattr(active_capability, "child_event_ids", ())),
             "artifacts": [],
             "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
             "error": error,
@@ -126,7 +134,15 @@ def _bounded(value: str) -> tuple[str, bool]:
     return (value[:MAX_OUTPUT_CHARS], True) if len(value) > MAX_OUTPUT_CHARS else (value, False)
 
 
-def serve(reader: BinaryIO, writer: BinaryIO, worker: TrustedWorker) -> None:
+CapabilityFactory = Callable[[WorkerCapabilityContext], CapabilityClient]
+
+
+def serve(
+    reader: BinaryIO,
+    writer: BinaryIO,
+    worker: TrustedWorker,
+    capability_factory: CapabilityFactory | None = None,
+) -> None:
     while True:
         header = reader.read(4)
         if not header:
@@ -140,7 +156,21 @@ def serve(reader: BinaryIO, writer: BinaryIO, worker: TrustedWorker) -> None:
         raw = json.loads(payload)
         if not isinstance(raw, dict):
             raise WorkerProtocolError("worker request must be an object")
-        result = worker.execute(cell_request(raw))
+        envelope = worker_cell_request(raw)
+        if envelope.capability.session_id != worker.session_id:
+            raise WorkerProtocolError("worker request session_id does not match worker identity")
+        if envelope.capability.worker_generation != worker.generation:
+            raise WorkerProtocolError("worker request generation does not match worker identity")
+        capability = (
+            capability_factory(envelope.capability)
+            if capability_factory is not None
+            else worker.capability
+        )
+        result = worker.execute(
+            envelope.request,
+            cell_id=envelope.capability.cell_id,
+            capability=capability,
+        )
         encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         writer.write(struct.pack(">I", len(encoded)))
         writer.write(encoded)
@@ -179,18 +209,47 @@ def main() -> int:
     generation = int(os.environ.pop("ADH_WORKER_GENERATION", "0"))
     if not session_id or generation <= 0:
         raise WorkerProtocolError("worker session identity was not supplied by the daemon")
-    reader = _open_control_handle("ADH_CONTROL_READ_HANDLE", "rb")
-    writer = _open_control_handle("ADH_CONTROL_WRITE_HANDLE", "wb")
-    serve(
-        reader,
-        writer,
-        TrustedWorker(
-            adh_version=str(manifest["adh_version"]),
-            runtime_id=str(manifest["runtime_id"]),
-            session_id=session_id,
-            generation=generation,
-        ),
-    )
+    control_pipe = os.environ.pop("ADH_CONTROL_PIPE", "")
+    daemon_pipe = os.environ.pop("ADH_DAEMON_PIPE", "")
+    if control_pipe:
+        if not daemon_pipe:
+            raise WorkerProtocolError("worker daemon pipe was not supplied")
+        identity = VersionIdentity(
+            str(manifest["adh_version"]), str(manifest["runtime_id"])
+        )
+        daemon_client = WindowsPipeClient(NamedPipeTransport(daemon_pipe), identity)
+
+        def capability_factory(context: WorkerCapabilityContext) -> CapabilityClient:
+            return CapabilityClient.for_daemon(
+                daemon_client,
+                CapabilityContext(
+                    session_id=context.session_id,
+                    worker_generation=context.worker_generation,
+                    cell_id=context.cell_id,
+                    token=context.capability_token,
+                ),
+            )
+
+        with NamedPipeTransport(control_pipe).connect_stream() as stream:
+            serve(stream, stream, TrustedWorker(
+                adh_version=str(manifest["adh_version"]),
+                runtime_id=str(manifest["runtime_id"]),
+                session_id=session_id,
+                generation=generation,
+            ), capability_factory)
+    else:
+        reader = _open_control_handle("ADH_CONTROL_READ_HANDLE", "rb")
+        writer = _open_control_handle("ADH_CONTROL_WRITE_HANDLE", "wb")
+        serve(
+            reader,
+            writer,
+            TrustedWorker(
+                adh_version=str(manifest["adh_version"]),
+                runtime_id=str(manifest["runtime_id"]),
+                session_id=session_id,
+                generation=generation,
+            ),
+        )
     return 0
 
 

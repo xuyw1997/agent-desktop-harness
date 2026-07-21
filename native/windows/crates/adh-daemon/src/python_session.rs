@@ -18,15 +18,23 @@ pub struct PythonCellLease {
     pub capability: CapabilityBinding,
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PythonCellProgress {
+    pub completed_action_count: u64,
+    pub child_event_ids: Vec<String>,
+}
+
 struct SessionRecord {
     info: SessionInfo,
     lease: Option<SessionLeaseResult>,
     active_cell: Option<PythonCellLease>,
+    active_cell_progress: PythonCellProgress,
     worker_pid: Option<u32>,
 }
 
 pub struct PythonSessionRegistry {
     sessions: Mutex<HashMap<String, SessionRecord>>,
+    current_cli_session: Mutex<Option<String>>,
     capabilities: PythonCapabilityRegistry,
     next_id: AtomicU64,
 }
@@ -42,6 +50,7 @@ impl PythonSessionRegistry {
     pub fn new() -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),
+            current_cli_session: Mutex::new(None),
             capabilities: PythonCapabilityRegistry::default(),
             next_id: AtomicU64::new(1),
         }
@@ -63,6 +72,7 @@ impl PythonSessionRegistry {
                 info: info.clone(),
                 lease: None,
                 active_cell: None,
+                active_cell_progress: PythonCellProgress::default(),
                 worker_pid: None,
             },
         );
@@ -78,6 +88,37 @@ impl PythonSessionRegistry {
             .ok_or_else(|| session_not_found(session_id))
     }
 
+    pub fn list(&self) -> Result<Vec<SessionInfo>, ErrorInfo> {
+        let sessions = self.sessions.lock().map_err(lock_error)?;
+        let mut values = sessions
+            .values()
+            .map(|record| record.info.clone())
+            .collect::<Vec<_>>();
+        values.sort_by(|left, right| left.session_id.cmp(&right.session_id));
+        Ok(values)
+    }
+
+    pub fn current_cli(&self) -> Result<Option<SessionInfo>, ErrorInfo> {
+        let current = self.current_cli_session.lock().map_err(lock_error)?.clone();
+        let Some(session_id) = current else {
+            return Ok(None);
+        };
+        match self.attach(&session_id) {
+            Ok(info) => Ok(Some(info)),
+            Err(error) if error.code == "session_not_found" => {
+                *self.current_cli_session.lock().map_err(lock_error)? = None;
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn use_as_current_cli(&self, session_id: &str) -> Result<SessionInfo, ErrorInfo> {
+        let info = self.attach(session_id)?;
+        *self.current_cli_session.lock().map_err(lock_error)? = Some(session_id.to_owned());
+        Ok(info)
+    }
+
     pub fn close(&self, session_id: &str) -> Result<CloseSessionResult, ErrorInfo> {
         let mut sessions = self.sessions.lock().map_err(lock_error)?;
         let record = sessions
@@ -88,6 +129,11 @@ impl PythonSessionRegistry {
         }
         sessions.remove(session_id);
         drop(sessions);
+        let mut current = self.current_cli_session.lock().map_err(lock_error)?;
+        if current.as_deref() == Some(session_id) {
+            *current = None;
+        }
+        drop(current);
         self.capabilities.revoke_session(session_id);
         Ok(CloseSessionResult {
             session_id: session_id.to_owned(),
@@ -124,6 +170,15 @@ impl PythonSessionRegistry {
         Ok(record.info.worker_generation.unwrap_or(1))
     }
 
+    pub fn worker_pid(&self, session_id: &str) -> Result<Option<u32>, ErrorInfo> {
+        self.sessions
+            .lock()
+            .map_err(lock_error)?
+            .get(session_id)
+            .map(|record| record.worker_pid)
+            .ok_or_else(|| session_not_found(session_id))
+    }
+
     pub fn begin_cell(&self, session_id: &str) -> Result<PythonCellLease, ErrorInfo> {
         let mut sessions = self.sessions.lock().map_err(lock_error)?;
         let record = sessions
@@ -143,7 +198,42 @@ impl PythonSessionRegistry {
             capability,
         };
         record.active_cell = Some(lease.clone());
+        record.active_cell_progress = PythonCellProgress::default();
         Ok(lease)
+    }
+
+    pub fn record_child(
+        &self,
+        session_id: &str,
+        generation: u64,
+        cell_id: &str,
+        event_id: String,
+        completed_action: bool,
+    ) -> Result<(), ErrorInfo> {
+        let mut sessions = self.sessions.lock().map_err(lock_error)?;
+        let record = sessions
+            .get_mut(session_id)
+            .ok_or_else(|| session_not_found(session_id))?;
+        let active = record.active_cell.as_ref().ok_or_else(capability_denied)?;
+        if active.worker_generation != generation || active.cell_id != cell_id {
+            return Err(capability_denied());
+        }
+        record.active_cell_progress.child_event_ids.push(event_id);
+        if completed_action {
+            record.active_cell_progress.completed_action_count += 1;
+        }
+        Ok(())
+    }
+
+    pub fn cell_progress(&self, lease: &PythonCellLease) -> Result<PythonCellProgress, ErrorInfo> {
+        let sessions = self.sessions.lock().map_err(lock_error)?;
+        let record = sessions
+            .get(&lease.session_id)
+            .ok_or_else(|| session_not_found(&lease.session_id))?;
+        match &record.active_cell {
+            Some(active) if active == lease => Ok(record.active_cell_progress.clone()),
+            _ => Err(capability_denied()),
+        }
     }
 
     pub fn validate_child(
@@ -176,6 +266,7 @@ impl PythonSessionRegistry {
             Some(active) if active == lease => record.active_cell = None,
             _ => return Err(capability_denied()),
         }
+        record.active_cell_progress = PythonCellProgress::default();
         drop(sessions);
         self.capabilities
             .revoke_cell(&lease.session_id, lease.worker_generation, &lease.cell_id);
@@ -192,6 +283,7 @@ impl PythonSessionRegistry {
         }
         record.worker_pid = None;
         record.active_cell = None;
+        record.active_cell_progress = PythonCellProgress::default();
         let generation = record.info.worker_generation.unwrap_or(1) + 1;
         record.info.worker_generation = Some(generation);
         drop(sessions);
@@ -390,6 +482,36 @@ mod tests {
                 &cell.cell_id,
             )
             .is_err());
+    }
+
+    #[test]
+    fn daemon_tracks_completed_child_actions_until_cell_finishes() {
+        let registry = PythonSessionRegistry::new();
+        let session = registry.create().unwrap();
+        let cell = registry.begin_cell(&session.session_id).unwrap();
+        registry
+            .record_child(
+                &session.session_id,
+                cell.worker_generation,
+                &cell.cell_id,
+                "event_1".into(),
+                false,
+            )
+            .unwrap();
+        registry
+            .record_child(
+                &session.session_id,
+                cell.worker_generation,
+                &cell.cell_id,
+                "event_2".into(),
+                true,
+            )
+            .unwrap();
+        let progress = registry.cell_progress(&cell).unwrap();
+        assert_eq!(progress.completed_action_count, 1);
+        assert_eq!(progress.child_event_ids, ["event_1", "event_2"]);
+        registry.finish_cell(&cell).unwrap();
+        assert!(registry.cell_progress(&cell).is_err());
     }
 
     #[test]

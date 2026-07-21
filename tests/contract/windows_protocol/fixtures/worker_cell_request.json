@@ -1,0 +1,15 @@
+{
+  "request": {
+    "code": "value = 40\nvalue + 2",
+    "session_id": "session_000123",
+    "timeout_ms": 30000,
+    "result_mode": "last_expression",
+    "entry_adapter": "cli"
+  },
+  "capability": {
+    "session_id": "session_000123",
+    "worker_generation": 1,
+    "cell_id": "cell_1_000001",
+    "capability_token": "0123456789abcdef"
+  }
+}

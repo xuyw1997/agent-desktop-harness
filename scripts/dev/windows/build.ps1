@@ -15,10 +15,10 @@ if (-not (Test-Path -LiteralPath $VsDevCmd)) {
     throw "Visual Studio Build Tools developer command file was not found: $VsDevCmd"
 }
 
-$Manifest = Join-Path $RepoRoot "native\windows\Cargo.toml"
+$NativeWorkspace = Join-Path $RepoRoot "native\windows"
 $Target = Join-Path $RepoRoot "native\windows\target"
 $RustTarget = "x86_64-pc-windows-msvc"
-$Command = 'call "{0}" -arch=amd64 -host_arch=amd64 >nul && set "CARGO_TARGET_DIR={1}" && "{2}" build --manifest-path "{3}" --workspace --target {4}' -f $VsDevCmd, $Target, $Cargo, $Manifest, $RustTarget
+$Command = 'call "{0}" -arch=amd64 -host_arch=amd64 >nul && set "CARGO_TARGET_DIR={1}" && cd /d "{2}" && "{3}" build --locked --manifest-path Cargo.toml --workspace --target {4}' -f $VsDevCmd, $Target, $NativeWorkspace, $Cargo, $RustTarget
 & cmd.exe /d /s /c $Command
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
@@ -35,3 +35,11 @@ if (Test-Path -LiteralPath $RuntimeDestination) {
 }
 Copy-Item -LiteralPath $RuntimeSource -Destination $RuntimeDestination -Recurse
 Copy-Item -LiteralPath (Join-Path $RepoRoot "packaging\runtime-manifest.dev.json") -Destination (Join-Path $PayloadRoot "runtime-manifest.dev.json")
+
+$SkillSource = Join-Path $RepoRoot "skills\adh"
+$SkillDestination = Join-Path $PayloadRoot "skills\adh"
+if (Test-Path -LiteralPath $SkillDestination) {
+    Remove-Item -LiteralPath $SkillDestination -Recurse -Force
+}
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $SkillDestination) | Out-Null
+Copy-Item -LiteralPath $SkillSource -Destination $SkillDestination -Recurse

@@ -48,6 +48,10 @@ class NamedPipeTransport:
         finally:
             self._close(handle)
 
+    def connect_stream(self, timeout_ms: int = 5_000) -> "NamedPipeStream":
+        """Open one persistent full-duplex connection for internal worker control."""
+        return NamedPipeStream(self._open(timeout_ms))
+
     def _open(self, timeout_ms: int) -> wintypes.HANDLE:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         GENERIC_READ = 0x80000000
@@ -131,6 +135,40 @@ class NamedPipeTransport:
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
         kernel32.CloseHandle.restype = wintypes.BOOL
         kernel32.CloseHandle(handle)
+
+
+class NamedPipeStream:
+    """Minimal unbuffered binary stream over one connected Windows named pipe."""
+
+    def __init__(self, handle: wintypes.HANDLE):
+        self._handle = handle
+        self._closed = False
+
+    def read(self, size: int) -> bytes:
+        if self._closed:
+            return b""
+        return NamedPipeTransport._read_exact(self._handle, size)
+
+    def write(self, payload: bytes) -> int:
+        if self._closed:
+            raise OSError("named pipe stream is closed")
+        NamedPipeTransport._write_all(self._handle, payload)
+        return len(payload)
+
+    @staticmethod
+    def flush() -> None:
+        return None
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            NamedPipeTransport._close(self._handle)
+
+    def __enter__(self) -> "NamedPipeStream":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
 
 
 class WindowsPipeClient:

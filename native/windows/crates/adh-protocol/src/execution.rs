@@ -43,6 +43,8 @@ pub enum ResetStatus {
 pub struct StartSessionRequest {
     #[serde(default)]
     pub entry_adapter: EntryAdapter,
+    #[serde(default)]
+    pub set_current: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -69,6 +71,47 @@ pub struct CellRequest {
     pub result_mode: ResultMode,
     #[serde(default)]
     pub entry_adapter: EntryAdapter,
+}
+
+/// Daemon-issued capability bound to exactly one worker cell.
+///
+/// This is an internal daemon/worker DTO. Frontend adapters must never mint it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct WorkerCapabilityContext {
+    pub session_id: String,
+    pub worker_generation: u64,
+    pub cell_id: String,
+    pub capability_token: String,
+}
+
+/// Internal envelope sent by the daemon to the persistent Python worker.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct WorkerCellRequest {
+    pub request: CellRequest,
+    pub capability: WorkerCapabilityContext,
+}
+
+/// Internal worker child call routed back through the daemon while a cell lease is active.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct WorkerChildRequest {
+    pub id: String,
+    pub session_id: String,
+    pub worker_generation: u64,
+    pub cell_id: String,
+    pub capability_token: String,
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct WorkerChildResult {
+    pub id: String,
+    pub ok: bool,
+    pub result: Value,
+    pub error: Option<ErrorInfo>,
+    pub event_id: Option<String>,
+    pub is_action: bool,
 }
 
 const fn default_timeout_ms() -> u64 {

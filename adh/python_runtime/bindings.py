@@ -5,7 +5,12 @@ import secrets
 import struct
 import threading
 from dataclasses import dataclass
-from typing import Any, BinaryIO, Callable
+from typing import Any, BinaryIO, Callable, TYPE_CHECKING
+
+from adh.sdk.models import WorkerChildRequest
+
+if TYPE_CHECKING:
+    from adh.ipc.windows_client import WindowsPipeClient
 
 
 class CapabilityError(RuntimeError):
@@ -23,30 +28,61 @@ class CapabilityContext:
 class CapabilityClient:
     """Synchronous child-call client on a channel independent of worker control."""
 
-    def __init__(self, reader: BinaryIO, writer: BinaryIO, context: CapabilityContext):
+    def __init__(
+        self,
+        reader: BinaryIO | None,
+        writer: BinaryIO | None,
+        context: CapabilityContext,
+        *,
+        daemon_client: "WindowsPipeClient | None" = None,
+    ):
         self._reader = reader
         self._writer = writer
         self._context = context
+        self._daemon_client = daemon_client
         self._lock = threading.Lock()
+        self.completed_action_count = 0
+        self.child_event_ids: list[str] = []
+
+    @classmethod
+    def for_daemon(
+        cls,
+        client: "WindowsPipeClient",
+        context: CapabilityContext,
+    ) -> "CapabilityClient":
+        return cls(None, None, context, daemon_client=client)
 
     def call(self, method: str, params: dict[str, Any]) -> Any:
-        request = {
-            "id": "child_" + secrets.token_hex(12),
-            "session_id": self._context.session_id,
-            "worker_generation": self._context.worker_generation,
-            "cell_id": self._context.cell_id,
-            "capability_token": self._context.token,
-            "method": method,
-            "params": params,
-        }
+        request = WorkerChildRequest(
+            id="child_" + secrets.token_hex(12),
+            session_id=self._context.session_id,
+            worker_generation=self._context.worker_generation,
+            cell_id=self._context.cell_id,
+            capability_token=self._context.token,
+            method=method,
+            params=params,
+        ).model_dump()
         with self._lock:
-            _write_json(self._writer, request)
-            response = _read_json(self._reader)
+            if self._daemon_client is not None:
+                raw = self._daemon_client.request("python.child", request)
+                if not isinstance(raw, dict):
+                    raise CapabilityError("daemon capability response must be an object")
+                response = raw
+            else:
+                if self._reader is None or self._writer is None:
+                    raise CapabilityError("capability transport is unavailable")
+                _write_json(self._writer, request)
+                response = _read_json(self._reader)
         if response.get("id") != request["id"]:
             raise CapabilityError("capability response correlation mismatch")
         if not response.get("ok", False):
             error = response.get("error") or {}
             raise CapabilityError(str(error.get("message", "capability call failed")))
+        event_id = response.get("event_id")
+        if event_id is not None:
+            self.child_event_ids.append(str(event_id))
+        if response.get("is_action", False):
+            self.completed_action_count += 1
         return response.get("result")
 
 
@@ -65,10 +101,23 @@ class ComputerBinding:
         return invoke
 
 
+class _CapabilityComputerClient:
+    def __init__(self, capability: Any):
+        self._capability = capability
+
+    def request(self, method: str, params: dict[str, Any]) -> Any:
+        return self._capability.call(method, params)
+
+
 class AdhBindings:
-    def __init__(self, capability: CapabilityClient | None = None):
+    def __init__(self, capability: CapabilityClient | None = None, session_id: str | None = None):
         self._emitted: list[dict[str, Any]] = []
-        self.computer = ComputerBinding(self._unavailable if capability is None else capability.call)
+        if capability is None:
+            self.computer = ComputerBinding(self._unavailable)
+        else:
+            from adh.sdk.computer import Computer
+
+            self.computer = Computer(_CapabilityComputerClient(capability), session_id)
 
     def emit(self, value: Any, *, type: str = "json") -> None:
         if type not in {"text", "json", "image", "artifact"}:

@@ -2,6 +2,13 @@
 
 Stage 7 produces one canonical Windows x64 payload that can be distributed and installed through ZIP and npm. ZIP and npm jobs consume that payload byte-for-byte; they never rebuild it.
 
+The canonical payload includes the `skills/adh` agent reference skill. ZIP and
+npm consumers receive the same skill files covered by the payload manifest and
+SBOM; `adh dev install-windows --user` copies them to the stable install root.
+The payload also includes the Stage 8 daemon-owned persistent worker and native
+noninteractive CLI fast path. Package verification must exercise separate CLI
+processes that preserve the same session, worker generation, and globals.
+
 Authenticode is explicitly on hold for this alpha. The payload manifest records `code_signing.required=false` and the actual `signed` or `unsigned` state of every ADH executable. An unsigned payload is allowed, but mixed or invalid signing states are rejected. SHA-256 checksums, the payload manifest, SBOM, pinned runtime inputs, and clean-VM installation tests remain mandatory.
 
 Required release inputs:
@@ -28,6 +35,7 @@ Outputs:
 
 ```text
 dist/release/windows/x64/              canonical unsigned-alpha payload
+dist/release/windows/x64/skills/adh/   agent reference skill
 dist/release/symbols/windows/x64/      private PDB artifact
 dist/release/github/*.zip              deterministic Windows ZIP
 dist/npm-staging/adh/                  npm staging tree

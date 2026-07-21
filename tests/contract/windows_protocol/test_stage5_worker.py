@@ -14,7 +14,7 @@ from adh.python_runtime.environment import (
     sanitize_environment,
 )
 from adh.python_runtime.worker import TrustedWorker, WorkerProtocolError, serve
-from adh.sdk.models import CellRequest
+from adh.sdk.models import CellRequest, WorkerCapabilityContext, WorkerCellRequest
 
 
 def worker() -> TrustedWorker:
@@ -48,7 +48,15 @@ def test_worker_prebinds_adh_and_serializes_failures() -> None:
 
 
 def test_control_channel_is_not_user_stdout() -> None:
-    request = json.dumps({"code": "import os\nos.write(1, b'user-bytes')\n7"}).encode()
+    request = json.dumps(WorkerCellRequest(
+        request=CellRequest("import os\nos.write(1, b'user-bytes')\n7", session_id="session-test"),
+        capability=WorkerCapabilityContext(
+            session_id="session-test",
+            worker_generation=1,
+            cell_id="cell-test",
+            capability_token="token-test",
+        ),
+    ).model_dump()).encode()
     reader = io.BytesIO(struct.pack(">I", len(request)) + request)
     writer = io.BytesIO()
     serve(reader, writer, worker())
@@ -56,6 +64,7 @@ def test_control_channel_is_not_user_stdout() -> None:
     size = struct.unpack(">I", framed[:4])[0]
     result = json.loads(framed[4 : 4 + size])
     assert result["last_value"] == 7
+    assert result["cell_id"] == "cell-test"
     assert len(framed) == size + 4
 
 
@@ -92,9 +101,9 @@ def test_unbound_capability_is_explicitly_unavailable() -> None:
 def test_fake_daemon_capability_is_prebound_to_computer() -> None:
     class FakeCapability:
         def call(self, method: str, params: dict[str, object]) -> object:
-            assert method == "computer.observe"
-            assert params == {"session_id": "session-test"}
-            return {"snapshot_id": "snapshot-test"}
+            assert method == "computer.list_windows"
+            assert params == {"app": None, "session_id": "session-test"}
+            return []
 
     current = TrustedWorker(
         adh_version="0.1.0",
@@ -104,7 +113,7 @@ def test_fake_daemon_capability_is_prebound_to_computer() -> None:
         capability=FakeCapability(),  # type: ignore[arg-type]
     )
     result = current.execute(
-        CellRequest("adh.computer.observe(session_id='session-test')['snapshot_id']")
+        CellRequest("adh.computer.list_windows()")
     )
     assert result["status"] == "ok"
-    assert result["last_value"] == "snapshot-test"
+    assert result["last_value"] == []

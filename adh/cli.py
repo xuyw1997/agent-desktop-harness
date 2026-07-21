@@ -36,6 +36,7 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument("--code")
     source.add_argument("--file", type=Path)
     python_command.add_argument("--session")
+    python_command.add_argument("--ephemeral", action="store_true")
     python_command.add_argument("--timeout-ms", type=int, default=30_000)
     python_command.add_argument("--result-mode", choices=["last_expression", "none"], default="last_expression")
     python_command.add_argument("--json", action="store_true", dest="json_output")
@@ -43,10 +44,14 @@ def build_parser() -> argparse.ArgumentParser:
     python_session_root = python_session.add_parser("session")
     python_session_sub = python_session_root.add_subparsers(dest="session_command")
     python_session_sub.add_parser("start")
+    python_session_sub.add_parser("current")
+    python_session_sub.add_parser("list")
+    use = python_session_sub.add_parser("use")
+    use.add_argument("session_id")
     reset = python_session_sub.add_parser("reset")
-    reset.add_argument("session_id")
+    reset.add_argument("session_id", nargs="?")
     close = python_session_sub.add_parser("close")
-    close.add_argument("session_id")
+    close.add_argument("session_id", nargs="?")
 
     sub.add_parser("mcp", help="Serve the four ADH Python execution tools over MCP stdio.")
     install = sub.add_parser("install")
@@ -374,13 +379,30 @@ def handle_python(
     try:
         if getattr(args, "python_command", None) == "session":
             if args.session_command == "start":
-                emit(service.start_session(entry_adapter="cli"), as_json=True)
+                emit(service.start_session(entry_adapter="cli", set_current=True), as_json=True)
+                return 0
+            if args.session_command == "current":
+                emit(service.current_session(), as_json=True)
+                return 0
+            if args.session_command == "list":
+                emit(service.list_sessions(), as_json=True)
+                return 0
+            if args.session_command == "use":
+                emit(service.use_session(args.session_id), as_json=True)
                 return 0
             if args.session_command == "reset":
-                emit(service.reset_python(args.session_id), as_json=True)
+                session_id = args.session_id or _current_session_id(service)
+                if session_id is None:
+                    emit({"ok": True, "status": "no_current", "session_id": None}, as_json=True)
+                    return 0
+                emit(service.reset_python(session_id), as_json=True)
                 return 0
             if args.session_command == "close":
-                emit(service.close_session(args.session_id), as_json=True)
+                session_id = args.session_id or _current_session_id(service)
+                if session_id is None:
+                    emit({"ok": True, "status": "no_current", "session_id": None}, as_json=True)
+                    return 0
+                emit(service.close_session(session_id), as_json=True)
                 return 0
             parser.error("missing python session command")
         code = getattr(args, "code", None)
@@ -390,11 +412,17 @@ def handle_python(
         if code is None and file is None:
             parser.error("run_python requires --code or --file")
         session_id = getattr(args, "session", None)
-        ephemeral = session_id is None
+        ephemeral = bool(getattr(args, "ephemeral", False))
+        if ephemeral and session_id is not None:
+            parser.error("--ephemeral and --session are mutually exclusive")
         if ephemeral:
             session_id = str(service.start_session(entry_adapter="cli")["session_id"])
-        else:
+        elif session_id is not None:
             service.attach_session(session_id)
+        else:
+            session_id = _current_session_id(service)
+            if session_id is None:
+                session_id = str(service.start_session(entry_adapter="cli", set_current=True)["session_id"])
         try:
             result = service.run_python(
                 code=code,
@@ -422,27 +450,35 @@ def handle_python(
 
 
 def _python_repl(service: Any) -> int:
-    session = service.start_session(entry_adapter="cli")
-    session_id = str(session["session_id"])
-    print(f"ADH trusted Python session {session_id}; :reset and :quit are available.")
-    try:
-        while True:
-            try:
-                source = input(">>> ")
-            except EOFError:
-                break
-            if source.strip() in {":quit", ":exit"}:
-                break
-            if source.strip() == ":reset":
-                emit(service.reset_python(session_id), as_json=True)
-                continue
-            result = service.run_python(code=source, session_id=session_id, entry_adapter="cli")
-            if result["stdout"]:
-                print(result["stdout"], end="")
-            if result["stderr"]:
-                print(result["stderr"], end="", file=sys.stderr)
-            if result["status"] == "ok" and result["last_value"] is not None:
-                emit(result["last_value"], as_json=isinstance(result["last_value"], (dict, list)))
-    finally:
-        service.close_session(session_id)
+    session_id = _current_session_id(service)
+    if session_id is None:
+        session = service.start_session(entry_adapter="cli", set_current=True)
+        session_id = str(session["session_id"])
+    print(f"ADH trusted Python session {session_id}; :reset, :close and :quit are available.")
+    while True:
+        try:
+            source = input(">>> ")
+        except EOFError:
+            break
+        if source.strip() in {":quit", ":exit"}:
+            break
+        if source.strip() == ":reset":
+            emit(service.reset_python(session_id), as_json=True)
+            continue
+        if source.strip() == ":close":
+            emit(service.close_session(session_id), as_json=True)
+            break
+        result = service.run_python(code=source, session_id=session_id, entry_adapter="cli")
+        if result["stdout"]:
+            print(result["stdout"], end="")
+        if result["stderr"]:
+            print(result["stderr"], end="", file=sys.stderr)
+        if result["status"] == "ok" and result["last_value"] is not None:
+            emit(result["last_value"], as_json=isinstance(result["last_value"], (dict, list)))
     return 0
+
+
+def _current_session_id(service: Any) -> str | None:
+    current = service.current_session()
+    value = current.get("session_id")
+    return None if value is None else str(value)

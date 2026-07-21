@@ -6,12 +6,14 @@ The project focuses on a cross-platform CLI/MCP architecture for controlling rea
 
 ## Current Status
 
-The Windows M2/Stage 6 runtime and the Stage 7 Windows x64 packaging implementation are present: Rust daemon/driver, pinned trusted Python, shared CLI/MCP execution, canonical event chains, PE version resources, explicit unsigned-alpha identity, layered manifests, SBOM/notices, deterministic ZIP packaging, npm staging, and clean-VM gates. Authenticode is on hold; Stage 7 currently requires distributable/installable ZIP and npm artifacts, pinned Node 24/npm 11, checksums, and the fixed Windows 11 build 26100 interactive VM gate.
+The Windows Stage 8 runtime and Stage 7 Windows x64 packaging implementation are present: Rust daemon/driver, daemon-owned persistent Python workers, a native noninteractive CLI fast path, shared CLI/MCP execution, canonical event chains, a progressively disclosed `skills/adh` agent reference, PE version resources, explicit unsigned-alpha identity, layered manifests, SBOM/notices, deterministic ZIP packaging, npm staging, and clean-VM gates. Separate `adh.exe` invocations reuse the current CLI session by default; explicit and ephemeral session modes remain available. Authenticode is on hold; the Windows alpha currently requires distributable/installable ZIP and npm artifacts, pinned Node 24/npm 11, checksums, and the fixed Windows 11 build 26100 interactive VM gate.
 
 Key Windows development checks:
 
 ```text
 adh python --code "6 * 7"
+adh python session current
+scripts/dev/windows/benchmark.cmd
 adh dev run_python --file tests/smoke/scripts/S1-06.py
 adh dev smoke run --tier S0 --platform windows
 adh dev smoke run --tier S1 --platform windows

@@ -56,6 +56,7 @@ def _payload(root: Path) -> Path:
     _pe(root / windows_release.PYTHON_EXECUTABLE)
     (root / "python-runtime/python312.dll").write_bytes(b"runtime")
     (root / "THIRD_PARTY_NOTICES.txt").write_text("notices\n", encoding="utf-8")
+    shutil.copytree(ROOT / "skills/adh", root / "skills/adh")
     write_json(root / "release-metadata.json", release_metadata("a" * 40, 1_700_000_000))
     identities = {
         name: {
@@ -106,6 +107,24 @@ def test_windows_zip_is_deterministic_and_contains_manifest(stage7_root: Path) -
     assert first.read_bytes() == second.read_bytes()
     with zipfile.ZipFile(first) as archive:
         assert "adh-0.1.0-windows-x64/payload-manifest.json" in archive.namelist()
+        assert "adh-0.1.0-windows-x64/skills/adh/SKILL.md" in archive.namelist()
+
+
+def test_payload_requires_complete_agent_skill(stage7_root: Path) -> None:
+    payload = _payload(stage7_root / "payload")
+    (payload / "skills/adh/references/api.md").unlink()
+    with pytest.raises(ValueError, match="required ADH agent skill files are missing"):
+        verify_payload(payload)
+
+
+def test_agent_skill_is_release_ready() -> None:
+    skill_root = ROOT / "skills/adh"
+    for relative in windows_release.SKILL_REQUIRED_FILES:
+        assert (ROOT / relative).is_file(), relative
+    skill = (skill_root / "SKILL.md").read_text(encoding="utf-8")
+    assert skill.startswith("---\nname: adh\ndescription: ")
+    assert "[TODO" not in skill
+    assert not (skill_root / "agents/openai.yaml").exists()
 
 
 def test_unsigned_alpha_is_default_and_future_signing_stays_strict() -> None:
@@ -122,6 +141,11 @@ def test_unsigned_alpha_is_default_and_future_signing_stays_strict() -> None:
     assert "ADH_WINDOWS_SIGN_CERT_BASE64" not in workflow
     assert 'cd /d "{4}"' in build
     assert "$NativeWorkspace" in build
+    assert '"skills\\adh"' in build
+    dev_build = (ROOT / "scripts/dev/windows/build.ps1").read_text(encoding="utf-8")
+    assert '"skills\\adh"' in dev_build
+    installer = (ROOT / "native/windows/crates/adh-cli/src/main.rs").read_text(encoding="utf-8")
+    assert 'staging.join("skills")' in installer
     assert package.count("& $Npm.Source pack") == 1
     toolchain = json.loads((ROOT / "packaging/node-toolchain.json").read_text(encoding="utf-8"))
     assert toolchain == {"node_major": 24, "npm_major": 11}

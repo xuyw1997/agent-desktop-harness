@@ -27,6 +27,10 @@ from .models import (
     SessionInfo,
     SessionLeaseResult,
     WindowRef,
+    WorkerCapabilityContext,
+    WorkerCellRequest,
+    WorkerChildRequest,
+    WorkerChildResult,
 )
 
 
@@ -236,6 +240,50 @@ def cell_request(value: Mapping[str, Any]) -> CellRequest:
     )
 
 
+def worker_capability_context(value: Mapping[str, Any]) -> WorkerCapabilityContext:
+    return WorkerCapabilityContext(
+        session_id=str(value["session_id"]),
+        worker_generation=int(value["worker_generation"]),
+        cell_id=str(value["cell_id"]),
+        capability_token=str(value["capability_token"]),
+    )
+
+
+def worker_cell_request(value: Mapping[str, Any]) -> WorkerCellRequest:
+    return WorkerCellRequest(
+        request=cell_request(_object(value["request"], "worker_cell_request.request")),
+        capability=worker_capability_context(
+            _object(value["capability"], "worker_cell_request.capability")
+        ),
+    )
+
+
+def worker_child_request(value: Mapping[str, Any]) -> WorkerChildRequest:
+    return WorkerChildRequest(
+        id=str(value["id"]),
+        session_id=str(value["session_id"]),
+        worker_generation=int(value["worker_generation"]),
+        cell_id=str(value["cell_id"]),
+        capability_token=str(value["capability_token"]),
+        method=str(value["method"]),
+        params=_object(value.get("params", {}), "worker_child_request.params"),
+    )
+
+
+def worker_child_result(value: Mapping[str, Any]) -> WorkerChildResult:
+    raw_error = value.get("error")
+    return WorkerChildResult(
+        id=str(value["id"]),
+        ok=bool(value["ok"]),
+        result=value.get("result"),
+        error=error_info(_object(raw_error, "worker_child_result.error"))
+        if raw_error is not None
+        else None,
+        event_id=None if value.get("event_id") is None else str(value["event_id"]),
+        is_action=bool(value.get("is_action", False)),
+    )
+
+
 def cell_result(value: Mapping[str, Any]) -> CellResult:
     raw_error = value.get("error")
     return CellResult(
@@ -294,5 +342,6 @@ def doctor_report(value: Mapping[str, Any]) -> DoctorReport:
 __all__ = [
     "ProtocolDecodeError", "RequestEnvelope", "ResponseEnvelope", "VersionIdentity", "decode_json",
     "decode_request", "decode_response", "encode_json", "observation", "cell_request", "cell_result",
+    "worker_capability_context", "worker_cell_request", "worker_child_request", "worker_child_result",
     "session_info", "session_lease_result", "doctor_report",
 ]

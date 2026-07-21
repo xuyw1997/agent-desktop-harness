@@ -14,8 +14,13 @@ class PythonExecutionService:
     def __init__(self, manager: WorkerManager | None = None):
         self._manager = manager or WorkerManager()
 
-    def start_session(self, *, entry_adapter: str = "cli") -> dict[str, Any]:
-        return self._manager.start(entry_adapter)
+    def start_session(
+        self,
+        *,
+        entry_adapter: str = "cli",
+        set_current: bool = False,
+    ) -> dict[str, Any]:
+        return self._manager.start(entry_adapter, set_current=set_current)
 
     def attach_session(self, session_id: str) -> dict[str, Any]:
         return self._manager.attach(session_id)
@@ -48,3 +53,12 @@ class PythonExecutionService:
 
     def close_session(self, session_id: str) -> dict[str, Any]:
         return self._manager.close(session_id)
+
+    def current_session(self) -> dict[str, Any]:
+        return self._manager.current()
+
+    def list_sessions(self) -> list[dict[str, Any]]:
+        return self._manager.list()
+
+    def use_session(self, session_id: str) -> dict[str, Any]:
+        return self._manager.use(session_id)
