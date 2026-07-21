@@ -182,12 +182,12 @@ switch ($Action) {
     }
     "benchmark" {
         Start-AdhSilently
-        & $AdhDev python --code "None" --result-mode none --json | Out-Null
+        & $AdhDev python --code "None" --json | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "ADH benchmark warmup failed (exit $LASTEXITCODE)" }
         $Samples = @()
         for ($Index = 0; $Index -lt 12; $Index++) {
             $Elapsed = (Measure-Command {
-                & $AdhDev python --code "None" --result-mode none --json | Out-Null
+                & $AdhDev python --code "None" --json | Out-Null
             }).TotalMilliseconds
             if ($LASTEXITCODE -ne 0) { throw "ADH benchmark cell failed (exit $LASTEXITCODE)" }
             $Samples += $Elapsed

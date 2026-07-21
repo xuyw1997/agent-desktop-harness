@@ -291,6 +291,8 @@ adh/
 
 ## 5. Session 与 native handle
 
+Windows `include_tree=true` 由 driver 使用 CUIAutomation8 Raw View subtree cache 一次取得父子关系和属性，不再逐节点读取 live tree。driver 最多执行三轮完整 cache capture，仅用 parent topology、role、automation id 和 class name 比较结构；连续两轮相同即设置 `structure_stable=true`。三轮仍变化时只返回最后一轮完整 capture 并设置 `structure_stable=false`，不得跨轮合并或无限等待。播放进度、name/value、bounds 和状态变化不影响结构稳定性。未请求 tree 时 `structure_stable=null`、`capture_attempts=0`。
+
 Windows 必须和共享 element index 设计对齐：
 
 ```text

@@ -59,18 +59,36 @@ do not invent a shell, alternate automation path, or repair.
 
 ## Core workflow
 
-Always observe before acting, derive targets from that observation, then observe
-again after the action:
+Always observe before acting. Emit the whole observation to inspect its tree;
+the emit projection omits `elements` and tells you how to request matches:
 
 ```python
 window = computer.get_window(app="Notepad")
-before = computer.observe(window, include_screenshot=True, include_tree=True)
-editor = before.find(role="text", name="Text editor", exact=False)
+state = computer.observe(window, include_screenshot=True, include_tree=True)
+emit(state)
+```
+
+Stop and inspect the returned tree. If one index is sufficient, use it directly
+in the next cell without emitting any element metadata:
+
+```python
+editor = state.element(42)  # Replace 42 with the current tree index.
 computer.click(window, element=editor)
 computer.type_text(window, "hello from ADH", element=editor)
-after = computer.observe(window, include_screenshot=True, include_tree=True)
-emit(after)
+state = computer.observe(window, include_screenshot=True, include_tree=True)
+emit(state)
 ```
+
+`emit(...)` is the only cell result channel. A final Python expression is
+executed but its value is discarded. Explicitly emit every value needed by the
+next step.
+
+Whole-observation output is tree-first: it includes the tree and identity but no
+`elements`. When the tree is not enough, filter `state.elements` by a
+task-specific index, role, name, or value and emit only matching fields. Do not
+emit all elements, use a broad role-only filter, or mechanically return the
+first N controls. Windows uses the role `textbox`, not `edit`. Use `print` only
+for bounded diagnostics, never as a result channel.
 
 Use `state.find(...)` when a semantic selector identifies exactly one element.
 Use `state.element(index)` only with an index from the current observation.
@@ -81,6 +99,12 @@ observe again before reusing a target.
 Prefer element targets. Use screenshot-relative points only when the tree lacks
 a usable element. Coordinates start at `(0, 0)` in the current window capture,
 not at the desktop origin.
+
+Tree indexes are sufficient for `click`, element-targeted `type_text`, and
+element-targeted `scroll` through `state.element(index)`. If a secondary action
+is needed, first filter and emit that element's `actions`; never infer an action
+label from the tree. `perform_secondary` is unavailable in the current Windows
+alpha.
 
 ## Execution boundaries
 

@@ -28,7 +28,6 @@ TOOLS = (
                 "code": {"type": "string"},
                 "session_id": {"type": ["string", "null"]},
                 "timeout_ms": {"type": "integer", "minimum": 1, "default": 30000},
-                "result_mode": {"type": "string", "enum": ["last_expression", "none"], "default": "last_expression"},
             },
             ["code"],
         ),
@@ -82,7 +81,6 @@ class MCPExecutionServer:
                 code=str(arguments["code"]),
                 session_id=session_id,
                 timeout_ms=int(arguments.get("timeout_ms", 30_000)),
-                result_mode=str(arguments.get("result_mode", "last_expression")),
                 entry_adapter="mcp",
             )
         elif name == "reset_python":

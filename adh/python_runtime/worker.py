@@ -67,14 +67,11 @@ class TrustedWorker:
         self.namespace["emit"] = bindings.emit
         status = "ok"
         error = None
-        last_value: Any = None
         try:
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-                last_value = _execute_code(request.code, self.namespace, request.result_mode)
-            last_value = ensure_json_value(last_value)
+                _execute_code(request.code, self.namespace)
         except BaseException as exception:  # trusted cells intentionally expose normal Python failures
             status = "error"
-            last_value = None
             traceback.print_exc(file=stderr)
             if isinstance(exception, ADHError):
                 error = exception.info.model_dump()
@@ -90,7 +87,6 @@ class TrustedWorker:
             emitted = ensure_json_value(list(bindings.emitted))
         except SerializationError as exception:
             status = "error"
-            last_value = None
             emitted = []
             error = {
                 "code": "serialization_failed",
@@ -112,7 +108,6 @@ class TrustedWorker:
             "completed_action_count": getattr(active_capability, "completed_action_count", 0),
             "has_side_effects": getattr(active_capability, "completed_action_count", 0) > 0,
             "partial_effects": status != "ok" and getattr(active_capability, "completed_action_count", 0) > 0,
-            "last_value": last_value,
             "emitted": emitted,
             "stdout": stdout_value,
             "stderr": stderr_value,
@@ -125,9 +120,8 @@ class TrustedWorker:
         }
 
 
-def _execute_code(code: str, namespace: dict[str, Any], result_mode: str) -> Any:
-    compiled = compile_cell(code, capture_last=result_mode == "last_expression")
-    return execute_compiled(compiled, namespace)
+def _execute_code(code: str, namespace: dict[str, Any]) -> None:
+    execute_compiled(compile_cell(code), namespace)
 
 
 def _bounded(value: str) -> tuple[str, bool]:

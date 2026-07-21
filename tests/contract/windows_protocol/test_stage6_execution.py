@@ -11,7 +11,7 @@ from adh.python_runtime.execution_service import PythonExecutionService
 from adh.python_runtime.serializer import serialize_value
 from adh.python_runtime.worker import TrustedWorker
 from adh.python_runtime.worker_manager import WorkerManager
-from adh.sdk.models import CellRequest
+from adh.sdk.models import CellRequest, ElementSummary, Observation, WindowRef
 from adh.sdk.protocol import VersionIdentity
 
 
@@ -89,7 +89,6 @@ class FakeExecutionDaemon:
                 request = CellRequest(
                     code=str(params["code"]), session_id=session_id,
                     timeout_ms=int(params.get("timeout_ms", 30_000)),
-                    result_mode=str(params.get("result_mode", "last_expression")),
                     entry_adapter=str(params.get("entry_adapter", "cli")),
                 )
                 cell_id = f"cell-{self.next_cell}"
@@ -99,7 +98,7 @@ class FakeExecutionDaemon:
                 if (time.monotonic() - started) * 1000 > request.timeout_ms:
                     self.generation += 1
                     self.workers[session_id] = self._worker(session_id)
-                    result.update({"status": "timeout", "last_value": None,
+                    result.update({"status": "timeout",
                                    "worker_generation": self.generation,
                                    "error": {"code": "timeout", "message": "timeout",
                                              "recovery": "reset_session", "retryable": True,
@@ -142,35 +141,72 @@ class FakeExecutionDaemon:
                              session_id=session_id, generation=self.generation)
 
 
-def service(tmp_path: Path, daemon: FakeExecutionDaemon | None = None) -> PythonExecutionService:
-    del tmp_path
+def service(daemon: FakeExecutionDaemon | None = None) -> PythonExecutionService:
     daemon = daemon or FakeExecutionDaemon()
     return PythonExecutionService(WorkerManager(daemon.client))
 
 
-def test_compiler_last_expression_span_and_serializer() -> None:
+def test_compiler_and_serializer() -> None:
     compiled = compile_cell("value = 40\nvalue + 2")
-    assert compiled.last_expression_span == (2, 0, 2, 9)
+    assert compiled.source_line_count == 2
     assert serialize_value({"path": Path("x"), "items": (1, 2)}) == {"path": "x", "items": [1, 2]}
 
 
-def test_service_persists_globals_emit_and_lifecycle(tmp_path: Path) -> None:
-    current = service(tmp_path)
+def test_whole_observation_emit_omits_elements_but_explicit_matches_serialize() -> None:
+    element = ElementSummary(
+        element_index=7,
+        role="button",
+        name="Play",
+        value=None,
+        bounds=None,
+        states=("enabled", "visible"),
+        actions=(),
+    )
+    observation = Observation(
+        session_id="session-test",
+        snapshot_id="snapshot-test",
+        platform="windows",
+        window=WindowRef(app="player.exe", id="window-test", title="Player", pid=42),
+        screen=None,
+        tree="[0] window Player\n  [7] button Play\n",
+        elements=(element,),
+        element_count=1,
+        raw_node_count=1,
+        text_truncated=False,
+        artifacts=(),
+        structure_stable=True,
+        capture_attempts=2,
+    )
+
+    projected = serialize_value(observation)
+    assert "elements" not in projected
+    assert projected["elements_omitted"] is True
+    assert "filter observation.elements" in projected["element_filter_hint"]
+    assert projected["tree"] == observation.tree
+    assert observation.model_dump()["elements"][0]["element_index"] == 7
+    assert serialize_value([element]) == [element.model_dump()]
+
+
+def test_service_persists_globals_emit_and_lifecycle() -> None:
+    current = service()
     session = current.start_session()
-    first = current.run_python(code="value = 40\nemit('hello', type='text')\nvalue + 2", session_id=session["session_id"])
-    second = current.run_python(code="value += 1\nvalue", session_id=session["session_id"])
-    assert first["last_value"] == 42
-    assert first["emitted"] == [{"type": "text", "value": "hello"}]
-    assert second["last_value"] == 41
+    first = current.run_python(code="value = 40\nemit('hello', type='text')\nemit(value + 2)", session_id=session["session_id"])
+    second = current.run_python(code="value += 1\nemit(value)", session_id=session["session_id"])
+    assert first["emitted"] == [
+        {"type": "text", "value": "hello"},
+        {"type": "json", "value": 42},
+    ]
+    assert second["emitted"] == [{"type": "json", "value": 41}]
+    assert "last_value" not in first
     reset = current.reset_python(session["session_id"])
     assert reset["worker_generation"] == 2
-    missing = current.run_python(code="'value' in globals()", session_id=session["session_id"])
-    assert missing["last_value"] is False
+    missing = current.run_python(code="emit('value' in globals())", session_id=session["session_id"])
+    assert missing["emitted"] == [{"type": "json", "value": False}]
     assert current.close_session(session["session_id"])["status"] == "closed"
 
 
-def test_timeout_replaces_worker_and_reports_no_false_success(tmp_path: Path) -> None:
-    current = service(tmp_path)
+def test_timeout_replaces_worker_and_reports_no_false_success() -> None:
+    current = service()
     session = current.start_session()
     result = current.run_python(code="import time; time.sleep(0.02)", session_id=session["session_id"], timeout_ms=1)
     assert result["status"] == "timeout"
@@ -178,8 +214,8 @@ def test_timeout_replaces_worker_and_reports_no_false_success(tmp_path: Path) ->
     assert result["partial_effects"] is False
 
 
-def test_busy_is_immediate_and_never_queued(tmp_path: Path) -> None:
-    current = service(tmp_path)
+def test_busy_is_immediate_and_never_queued() -> None:
+    current = service()
     session = current.start_session()
     result: list[dict[str, object]] = []
     thread = threading.Thread(target=lambda: result.append(current.run_python(
@@ -196,25 +232,25 @@ def test_busy_is_immediate_and_never_queued(tmp_path: Path) -> None:
     assert result[0]["status"] == "ok"
 
 
-def test_output_is_bounded_and_serialization_errors_are_structured(tmp_path: Path) -> None:
-    current = service(tmp_path)
+def test_output_is_bounded_and_serialization_errors_are_structured() -> None:
+    current = service()
     session = current.start_session()
     bounded = current.run_python(code="print('x' * 70000)", session_id=session["session_id"])
-    unsupported = current.run_python(code="object()", session_id=session["session_id"])
+    unsupported = current.run_python(code="emit(object())", session_id=session["session_id"])
     assert bounded["stdout_truncated"] is True
     assert len(bounded["stdout"]) == 64 * 1024
     assert unsupported["status"] == "error"
     assert unsupported["error"]["code"] == "serialization_failed"
 
 
-def test_separate_facades_attach_the_same_daemon_worker(tmp_path: Path) -> None:
+def test_separate_facades_attach_the_same_daemon_worker() -> None:
     daemon = FakeExecutionDaemon()
-    first = service(tmp_path, daemon)
-    second = service(tmp_path, daemon)
+    first = service(daemon)
+    second = service(daemon)
     session_id = first.start_session()["session_id"]
     first.run_python(code="value = 40", session_id=session_id)
-    result = second.run_python(code="value += 2\nvalue", session_id=session_id)
-    assert result["last_value"] == 42
+    result = second.run_python(code="value += 2\nemit(value)", session_id=session_id)
+    assert result["emitted"] == [{"type": "json", "value": 42}]
     assert second.reset_python(session_id)["worker_generation"] == 2
     assert second.close_session(session_id)["status"] == "closed"
     assert "python.run" in daemon.methods

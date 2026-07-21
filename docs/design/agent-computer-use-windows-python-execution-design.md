@@ -89,7 +89,7 @@ ADH 的 `computer` binding 不负责：
 ```text
 cell status
 completed_action_count
-last_value
+emitted
 stdout/stderr summary
 child event ids
 partial_effects=true|false
@@ -182,8 +182,9 @@ emit: Callable[[object], None]
 
 返回规则：
 
-- cell 最后一个 expression 作为 `last_value` 序列化；
-- `emit(value)` 可显式返回多个文本、JSON、image 或 artifact；
+- cell 最后一个 expression 会执行，但其值不会自动返回；
+- `emit(value)` 是唯一结果通道，可显式返回多个文本、JSON、image 或 artifact；
+- 整体 `emit(Observation)` 默认返回 tree-first 投影，不包含 `elements`；结果携带 element filtering hint，显式筛选并 emit 的 element 正常返回；
 - `print()` 进入受长度限制的 stdout；
 - 中间 observation 默认只写 session artifact，不把每张截图都塞回模型；
 - 返回对象必须经过 DTO serializer，不允许泄露 native handle 或 Python object repr。
@@ -333,7 +334,6 @@ CellRequest(
     code: str,
     session_id: str | None,
     timeout_ms: int,
-    result_mode: str,
     entry_adapter: Literal["cli", "mcp"],
 )
 ```
@@ -373,8 +373,7 @@ CLI session lifecycle 的修复实施顺序和跨进程 gate 由 `agent-computer
 ```json
 {
   "code": "for _ in range(8):\n    computer.scroll(window, dy=720)",
-  "timeout_ms": 30000,
-  "result_mode": "last_expression"
+  "timeout_ms": 30000
 }
 ```
 
@@ -398,7 +397,6 @@ CLI session lifecycle 的修复实施顺序和跨进程 gate 由 `agent-computer
     "completed_action_count": 8,
     "has_side_effects": true,
     "partial_effects": false,
-    "last_value": null,
     "emitted": [],
     "child_event_ids": ["evt_101", "evt_102"],
     "artifacts": [],

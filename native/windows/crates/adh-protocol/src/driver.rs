@@ -60,6 +60,8 @@ pub struct DriverTree {
     pub full_elements: Value,
     pub raw_node_count: u64,
     pub text_truncated: bool,
+    pub structure_stable: bool,
+    pub capture_attempts: u32,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

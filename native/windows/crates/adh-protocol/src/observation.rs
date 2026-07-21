@@ -127,5 +127,9 @@ pub struct Observation {
     pub raw_node_count: u64,
     pub text_truncated: bool,
     #[serde(default)]
+    pub structure_stable: Option<bool>,
+    #[serde(default)]
+    pub capture_attempts: u32,
+    #[serde(default)]
     pub artifacts: Vec<ArtifactRef>,
 }

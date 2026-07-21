@@ -32,7 +32,6 @@ class PythonExecutionService:
         file: str | Path | None = None,
         session_id: str,
         timeout_ms: int = 30_000,
-        result_mode: str = "last_expression",
         entry_adapter: str = "cli",
     ) -> dict[str, Any]:
         if (code is None) == (file is None):
@@ -43,7 +42,6 @@ class PythonExecutionService:
                 source,
                 session_id=session_id,
                 timeout_ms=timeout_ms,
-                result_mode=result_mode,
                 entry_adapter=entry_adapter,
             )
         )

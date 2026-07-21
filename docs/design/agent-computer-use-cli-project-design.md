@@ -565,7 +565,7 @@ adh python session close     ≈ MCP close_session()
 
 MCP 默认不广告孤立的 `list_apps` / `observe` / `click` / `scroll` 等工具。若迁移期保留 legacy profile，它必须非默认、标记 deprecated，且入口 skill 不教授。
 
-`computer.observe` 按 `include_screenshot/include_tree/include_actions` 实际采集 screenshot、tree、metadata、coordinate mapping 和 secondary actions；未请求的数据不采集、不落盘。中间 observation 默认不返回模型，最后 expression 或 `emit(...)` 决定哪些已采集内容进入模型上下文。
+`computer.observe` 按 `include_screenshot/include_tree/include_actions` 实际采集 screenshot、tree、metadata、coordinate mapping 和 secondary actions；未请求的数据不采集、不落盘。中间 observation 默认不返回模型，只有显式 `emit(...)` 决定哪些已采集内容进入模型上下文；最后 expression 的值被丢弃。
 
 MCP 返回应尽量结构化：
 
@@ -582,7 +582,7 @@ MCP 返回应尽量结构化：
     "has_side_effects": true,
     "partial_effects": false,
     "child_event_ids": ["evt_123", "evt_124"],
-    "last_value": {"snapshot_id": "snap_12"}
+    "emitted": [{"type": "json", "value": {"snapshot_id": "snap_12"}}]
   }
 }
 ```

@@ -459,7 +459,6 @@ fn run_python_cell(state: &DaemonState, mut request: CellRequest) -> Result<Valu
                 completed_action_count: progress.completed_action_count,
                 has_side_effects: progress.completed_action_count > 0,
                 partial_effects: progress.completed_action_count > 0,
-                last_value: Value::Null,
                 emitted: Vec::new(),
                 stdout: String::new(),
                 stderr: String::new(),
@@ -831,37 +830,56 @@ fn persist_observation(
             ));
         }
     };
-    let (tree, elements, full_elements, raw_node_count, text_truncated) =
-        if let Some(tree) = observed.tree {
-            let payload = serde_json::to_vec(&json!({
-                "window": observed.window.window,
-                "elements": tree.full_elements,
-                "raw_node_count": tree.raw_node_count,
-                "text_truncated": tree.text_truncated,
-            }))
-            .map_err(protocol_error)?;
-            let artifact = state
-                .artifacts
-                .write_atomic(
-                    "json",
-                    &payload,
-                    ArtifactType::Tree,
-                    Some("application/json".into()),
-                    tree.text_truncated,
-                )
-                .map_err(artifact_error)?;
-            append_artifact_event(state, "artifact.created", &artifact)?;
-            artifacts.push(artifact);
-            (
-                Some(tree.compact_text),
-                tree.elements,
-                tree.full_elements,
-                tree.raw_node_count,
+    let (
+        tree,
+        elements,
+        full_elements,
+        raw_node_count,
+        text_truncated,
+        structure_stable,
+        capture_attempts,
+    ) = if let Some(tree) = observed.tree {
+        let payload = serde_json::to_vec(&json!({
+            "window": observed.window.window,
+            "elements": tree.full_elements,
+            "raw_node_count": tree.raw_node_count,
+            "text_truncated": tree.text_truncated,
+            "structure_stable": tree.structure_stable,
+            "capture_attempts": tree.capture_attempts,
+        }))
+        .map_err(protocol_error)?;
+        let artifact = state
+            .artifacts
+            .write_atomic(
+                "json",
+                &payload,
+                ArtifactType::Tree,
+                Some("application/json".into()),
                 tree.text_truncated,
             )
-        } else {
-            (None, Vec::new(), Value::Array(Vec::new()), 0, false)
-        };
+            .map_err(artifact_error)?;
+        append_artifact_event(state, "artifact.created", &artifact)?;
+        artifacts.push(artifact);
+        (
+            Some(tree.compact_text),
+            tree.elements,
+            tree.full_elements,
+            tree.raw_node_count,
+            tree.text_truncated,
+            Some(tree.structure_stable),
+            tree.capture_attempts,
+        )
+    } else {
+        (
+            None,
+            Vec::new(),
+            Value::Array(Vec::new()),
+            0,
+            false,
+            None,
+            0,
+        )
+    };
     let element_count = u64::try_from(elements.len()).unwrap_or(u64::MAX);
     let (snapshot_id, evictions) =
         state
@@ -895,6 +913,8 @@ fn persist_observation(
         element_count,
         raw_node_count,
         text_truncated,
+        structure_stable,
+        capture_attempts,
         artifacts: artifacts.clone(),
     };
     state
@@ -914,6 +934,10 @@ fn persist_observation(
                 "width": capture.width,
                 "height": capture.height,
             })),
+            "tree_consistency": {
+                "structure_stable": observation.structure_stable,
+                "capture_attempts": observation.capture_attempts,
+            },
         }))
         .map_err(event_error)?;
     to_value(observation)

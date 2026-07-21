@@ -63,7 +63,7 @@ The focused UI element is 5 text area "Document" (focused, settable) Value: "Hel
 
 ## 3. observe 的 structuredContent
 
-`computer.observe` 返回 `docs/reference/computer-sdk-api.md` 定义的 canonical `Observation`。下面只是同一 DTO 的截断示例，不是另一套 structuredContent schema。MCP cell 只有在它是最后 expression 或传给 `emit` 时才把该 DTO 返回模型。
+`computer.observe` 返回 `docs/reference/computer-sdk-api.md` 定义的 canonical `Observation`。下面只是同一 DTO 的截断示例，不是另一套 structuredContent schema。MCP cell 只有在显式传给 `emit` 时才返回内容；常规调用应 emit 过滤后的投影，而不是完整 DTO。
 
 ```json
 {

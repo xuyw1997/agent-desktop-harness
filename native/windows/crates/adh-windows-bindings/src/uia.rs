@@ -5,28 +5,31 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCondition, IUIAutomationElement,
-    IUIAutomationValuePattern, TreeScope_Children, UIA_AppBarControlTypeId,
-    UIA_ButtonControlTypeId, UIA_CalendarControlTypeId, UIA_CheckBoxControlTypeId,
-    UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId, UIA_DataGridControlTypeId,
+    CUIAutomation8, IUIAutomation, IUIAutomationElement, IUIAutomationValuePattern,
+    TreeScope_Subtree, UIA_AppBarControlTypeId, UIA_AutomationIdPropertyId,
+    UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_CalendarControlTypeId,
+    UIA_CheckBoxControlTypeId, UIA_ClassNamePropertyId, UIA_ComboBoxControlTypeId,
+    UIA_ControlTypePropertyId, UIA_CustomControlTypeId, UIA_DataGridControlTypeId,
     UIA_DataItemControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
     UIA_GroupControlTypeId, UIA_HeaderControlTypeId, UIA_HeaderItemControlTypeId,
-    UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId, UIA_ListControlTypeId,
+    UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId, UIA_IsEnabledPropertyId,
+    UIA_IsKeyboardFocusablePropertyId, UIA_IsOffscreenPropertyId, UIA_ListControlTypeId,
     UIA_ListItemControlTypeId, UIA_MenuBarControlTypeId, UIA_MenuControlTypeId,
-    UIA_MenuItemControlTypeId, UIA_PaneControlTypeId, UIA_ProgressBarControlTypeId,
-    UIA_RadioButtonControlTypeId, UIA_ScrollBarControlTypeId, UIA_SeparatorControlTypeId,
-    UIA_SliderControlTypeId, UIA_SpinnerControlTypeId, UIA_SplitButtonControlTypeId,
-    UIA_StatusBarControlTypeId, UIA_TabControlTypeId, UIA_TabItemControlTypeId,
-    UIA_TableControlTypeId, UIA_TextControlTypeId, UIA_ThumbControlTypeId,
-    UIA_TitleBarControlTypeId, UIA_ToolBarControlTypeId, UIA_ToolTipControlTypeId,
-    UIA_TreeControlTypeId, UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_WindowControlTypeId,
-    UIA_CONTROLTYPE_ID,
+    UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId,
+    UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId, UIA_ScrollBarControlTypeId,
+    UIA_SeparatorControlTypeId, UIA_SliderControlTypeId, UIA_SpinnerControlTypeId,
+    UIA_SplitButtonControlTypeId, UIA_StatusBarControlTypeId, UIA_TabControlTypeId,
+    UIA_TabItemControlTypeId, UIA_TableControlTypeId, UIA_TextControlTypeId,
+    UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId, UIA_ToolBarControlTypeId,
+    UIA_ToolTipControlTypeId, UIA_TreeControlTypeId, UIA_TreeItemControlTypeId, UIA_ValuePatternId,
+    UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID,
 };
 
 use crate::{screen_rect_to_screenshot, NativeRect, PixelRect};
 
 const MAX_NODES: usize = 10_000;
 const MAX_COMPACT_TEXT_BYTES: usize = 64 * 1024;
+const MAX_CAPTURE_ATTEMPTS: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiElement {
@@ -50,13 +53,15 @@ pub struct UiTree {
     pub elements: Vec<UiElement>,
     pub raw_node_count: u64,
     pub text_truncated: bool,
+    pub structure_stable: bool,
+    pub capture_attempts: u32,
 }
 
 pub fn read_control_tree(hwnd: isize, window_bounds: NativeRect) -> io::Result<UiTree> {
     let _com = ComApartment::initialize()?;
     // SAFETY: COM is initialized and the class/interface pairing is documented.
     let automation: IUIAutomation = unsafe {
-        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(windows_error)?
+        CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).map_err(windows_error)?
     };
     // SAFETY: hwnd is a current window handle.
     let root = unsafe {
@@ -64,27 +69,51 @@ pub fn read_control_tree(hwnd: isize, window_bounds: NativeRect) -> io::Result<U
             .ElementFromHandle(HWND(hwnd as *mut _))
             .map_err(windows_error)?
     };
-    // SAFETY: automation is a live COM object.
+    // A true condition is the Raw View condition. Build the complete subtree and
+    // all properties in one cache request so a returned tree never combines live
+    // per-node property reads from different moments.
     let condition = unsafe { automation.CreateTrueCondition().map_err(windows_error)? };
-    let mut state = WalkState {
-        condition: &condition,
-        window_bounds,
-        elements: Vec::new(),
-        raw_node_count: 0,
-        compact_text: String::new(),
-        text_truncated: false,
-    };
-    walk(&root, None, 0, &mut state)?;
-    Ok(UiTree {
-        compact_text: state.compact_text,
-        elements: state.elements,
-        raw_node_count: state.raw_node_count,
-        text_truncated: state.text_truncated,
-    })
+    let cache = unsafe { automation.CreateCacheRequest().map_err(windows_error)? };
+    unsafe {
+        cache
+            .SetTreeScope(TreeScope_Subtree)
+            .map_err(windows_error)?;
+        cache.SetTreeFilter(&condition).map_err(windows_error)?;
+        for property in [
+            UIA_ControlTypePropertyId,
+            UIA_NamePropertyId,
+            UIA_AutomationIdPropertyId,
+            UIA_ClassNamePropertyId,
+            UIA_BoundingRectanglePropertyId,
+            UIA_IsEnabledPropertyId,
+            UIA_IsOffscreenPropertyId,
+            UIA_IsKeyboardFocusablePropertyId,
+        ] {
+            cache.AddProperty(property).map_err(windows_error)?;
+        }
+        cache
+            .AddPattern(UIA_ValuePatternId)
+            .map_err(windows_error)?;
+    }
+
+    let mut previous_fingerprint = None;
+    let mut latest = None;
+    for attempt in 1..=MAX_CAPTURE_ATTEMPTS {
+        let cached_root = unsafe { root.BuildUpdatedCache(&cache).map_err(windows_error)? };
+        let mut tree = cached_tree(&cached_root, window_bounds)?;
+        let fingerprint = structural_fingerprint(&tree.elements);
+        tree.capture_attempts = attempt;
+        tree.structure_stable = previous_fingerprint.as_ref() == Some(&fingerprint);
+        if tree.structure_stable {
+            return Ok(tree);
+        }
+        previous_fingerprint = Some(fingerprint);
+        latest = Some(tree);
+    }
+    Ok(latest.expect("at least one UIA capture attempt"))
 }
 
-struct WalkState<'a> {
-    condition: &'a IUIAutomationCondition,
+struct WalkState {
     window_bounds: NativeRect,
     elements: Vec<UiElement>,
     raw_node_count: u64,
@@ -92,11 +121,30 @@ struct WalkState<'a> {
     text_truncated: bool,
 }
 
-fn walk(
+fn cached_tree(root: &IUIAutomationElement, window_bounds: NativeRect) -> io::Result<UiTree> {
+    let mut state = WalkState {
+        window_bounds,
+        elements: Vec::new(),
+        raw_node_count: 0,
+        compact_text: String::new(),
+        text_truncated: false,
+    };
+    walk_cached(root, None, 0, &mut state)?;
+    Ok(UiTree {
+        compact_text: state.compact_text,
+        elements: state.elements,
+        raw_node_count: state.raw_node_count,
+        text_truncated: state.text_truncated,
+        structure_stable: false,
+        capture_attempts: 0,
+    })
+}
+
+fn walk_cached(
     element: &IUIAutomationElement,
     parent_index: Option<u64>,
     depth: u32,
-    state: &mut WalkState<'_>,
+    state: &mut WalkState,
 ) -> io::Result<()> {
     state.raw_node_count += 1;
     if node_limit_reached(state.elements.len()) {
@@ -104,16 +152,16 @@ fn walk(
         return Ok(());
     }
     let index = state.elements.len() as u64;
-    let role = property_or(element, |value| unsafe { value.CurrentControlType() })
+    let role = property_or(element, |value| unsafe { value.CachedControlType() })
         .map(role_for)
         .unwrap_or("unknown")
         .to_owned();
-    let name = bstr_property(element, |value| unsafe { value.CurrentName() });
+    let name = bstr_property(element, |value| unsafe { value.CachedName() });
     let value = unsafe {
         element
-            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .GetCachedPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
             .ok()
-            .and_then(|pattern| pattern.CurrentValue().ok())
+            .and_then(|pattern| pattern.CachedValue().ok())
             .map(|value| {
                 value
                     .to_string()
@@ -123,10 +171,10 @@ fn walk(
             })
             .filter(|value| !value.is_empty())
     };
-    let automation_id = bstr_property(element, |value| unsafe { value.CurrentAutomationId() });
-    let class_name = bstr_property(element, |value| unsafe { value.CurrentClassName() });
-    let bounds = property_or(element, |value| unsafe { value.CurrentBoundingRectangle() })
-        .and_then(|rect| {
+    let automation_id = bstr_property(element, |value| unsafe { value.CachedAutomationId() });
+    let class_name = bstr_property(element, |value| unsafe { value.CachedClassName() });
+    let bounds =
+        property_or(element, |value| unsafe { value.CachedBoundingRectangle() }).and_then(|rect| {
             let native = NativeRect {
                 left: rect.left,
                 top: rect.top,
@@ -136,12 +184,12 @@ fn walk(
             (native.width() > 0 && native.height() > 0)
                 .then(|| screen_rect_to_screenshot(native, state.window_bounds))
         });
-    let enabled = property_or(element, |value| unsafe { value.CurrentIsEnabled() })
+    let enabled = property_or(element, |value| unsafe { value.CachedIsEnabled() })
         .is_some_and(|value| value.as_bool());
-    let visible = !property_or(element, |value| unsafe { value.CurrentIsOffscreen() })
+    let visible = !property_or(element, |value| unsafe { value.CachedIsOffscreen() })
         .is_some_and(|value| value.as_bool());
     let keyboard_focusable = property_or(element, |value| unsafe {
-        value.CurrentIsKeyboardFocusable()
+        value.CachedIsKeyboardFocusable()
     })
     .is_some_and(|value| value.as_bool());
     let item = UiElement {
@@ -161,11 +209,14 @@ fn walk(
     append_compact(&item, state);
     state.elements.push(item);
 
-    // SAFETY: element and condition are live COM interfaces.
-    let children = unsafe {
-        element
-            .FindAll(TreeScope_Children, state.condition)
-            .map_err(windows_error)?
+    // Cached links and properties all belong to the same BuildUpdatedCache result.
+    let children = match unsafe { element.GetCachedChildren() } {
+        Ok(children) => children,
+        // UIA represents a cached leaf as S_OK plus a null element array.
+        // windows-rs rejects the null interface and surfaces HRESULT(0), so
+        // treat that exact result as an empty child collection.
+        Err(error) if error.code().0 == 0 => return Ok(()),
+        Err(error) => return Err(windows_error(error)),
     };
     // SAFETY: children is a live element array.
     let length = unsafe { children.Length().map_err(windows_error)? };
@@ -176,12 +227,28 @@ fn walk(
         }
         // SAFETY: child_index is within the array length.
         let child = unsafe { children.GetElement(child_index).map_err(windows_error)? };
-        walk(&child, Some(index), depth.saturating_add(1), state)?;
+        walk_cached(&child, Some(index), depth.saturating_add(1), state)?;
     }
     Ok(())
 }
 
-fn append_compact(element: &UiElement, state: &mut WalkState<'_>) {
+type StructuralFingerprint = Vec<(Option<u64>, String, Option<String>, Option<String>)>;
+
+fn structural_fingerprint(elements: &[UiElement]) -> StructuralFingerprint {
+    elements
+        .iter()
+        .map(|element| {
+            (
+                element.parent_index,
+                element.role.clone(),
+                element.automation_id.clone(),
+                element.class_name.clone(),
+            )
+        })
+        .collect()
+}
+
+fn append_compact(element: &UiElement, state: &mut WalkState) {
     append_compact_with_limit(
         element,
         &mut state.compact_text,
@@ -323,11 +390,12 @@ fn windows_error(error: windows::core::Error) -> io::Error {
 mod tests {
     use windows::Win32::UI::Accessibility::{
         UIA_ButtonControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+        UIA_ScrollBarControlTypeId,
     };
 
     use super::{
-        append_compact_with_limit, node_limit_reached, read_control_tree, role_for, UiElement,
-        MAX_NODES,
+        append_compact_with_limit, node_limit_reached, read_control_tree, role_for,
+        structural_fingerprint, UiElement, MAX_NODES,
     };
     use crate::NativeRect;
 
@@ -336,6 +404,45 @@ mod tests {
         assert_eq!(role_for(UIA_DocumentControlTypeId), "document");
         assert_eq!(role_for(UIA_EditControlTypeId), "textbox");
         assert_eq!(role_for(UIA_ButtonControlTypeId), "button");
+        assert_eq!(role_for(UIA_ScrollBarControlTypeId), "scrollbar");
+    }
+
+    #[test]
+    fn structural_fingerprint_ignores_live_text_but_detects_scrollbar_topology() {
+        let mut root = UiElement {
+            index: 0,
+            parent_index: None,
+            depth: 0,
+            role: "window".into(),
+            name: Some("Track A".into()),
+            value: Some("00:01".into()),
+            automation_id: None,
+            class_name: Some("QQMusic".into()),
+            bounds: None,
+            enabled: true,
+            visible: true,
+            keyboard_focusable: false,
+        };
+        let before = structural_fingerprint(&[root.clone()]);
+        root.name = Some("Track B".into());
+        root.value = Some("00:02".into());
+        assert_eq!(before, structural_fingerprint(&[root.clone()]));
+
+        let scrollbar = UiElement {
+            index: 1,
+            parent_index: Some(0),
+            depth: 1,
+            role: "scrollbar".into(),
+            name: None,
+            value: None,
+            automation_id: None,
+            class_name: Some("ScrollBar".into()),
+            bounds: None,
+            enabled: true,
+            visible: true,
+            keyboard_focusable: false,
+        };
+        assert_ne!(before, structural_fingerprint(&[root, scrollbar]));
     }
 
     #[test]

@@ -178,11 +178,14 @@ Stage 3–4 的 direct SDK harness 可以由开发 Python 3.12 运行，但它�
 | W3.8 | 实现 first-usable `launch_app` | driver `windowing/aumid_resolver.rs`、launch module、`adh/sdk/computer.py` | executable name/path、canonical id、AUMID、args 不经 shell、wait timeout |
 | W3.9 | 实现 `observe`、`snapshot.evicted`、`artifact.created/deleted` events | daemon `event_log_writer.rs`、`snapshot_store.rs`、`artifact_store.rs` | ordering、artifact refs、ttl/lru reason、fake-clock 30d deletion、snapshot eviction 不提前删除 artifact、redaction、crash durability |
 
+| W3.10 | 将 UIA observe 改为 CUIAutomation8 Raw View subtree cache，并做有界结构稳定性检测 | `adh-windows-bindings/uia.rs`、Observation/DriverTree DTO、event/artifact metadata | 静态 tree 两轮稳定；name/value 变化不重试；结构持续变化最多三轮并返回最后完整树；QQ 音乐 live regression 保留 scrollbar |
+
 ### 6.3 关键 contract
 
 - `include_tree` / `include_screenshot` 精确控制采集与 artifact 创建。
 - `Observation.element(index)` 只创建绑定当前 snapshot 的 `ElementRef`，不要求 index 出现在 compact view。
 - daemon 保存完整 snapshot；native UIA handle 不进入 protocol。
+- tree capture 不跨轮拼接；请求 tree 时必须返回 `structure_stable` 与 `capture_attempts`。持续结构变化不是无限等待条件，最多三轮后返回最后一轮完整快照并标记不稳定；单轮 cache 构建失败则返回 `observation_failed`。
 - active snapshot 默认 TTL 30 分钟、每 desktop session 最多 128 个并按 LRU 淘汰；accepted action 在完成前 pin snapshot。artifact retention 独立默认 30 天。该正式 contract 使用 deterministic unit/integration tests，不恢复已删除的 S2 smoke。
 
 ### 6.4 Exit gate
@@ -435,7 +438,7 @@ adh python --ephemeral --file one-shot.py
 | W8.5 | 把 lease、timeout、crash 与 canonical cell event 移到 daemon | `python_session.rs`、`python_worker_supervisor.rs`、`event_log_writer.rs`、`request_router.rs` | 同 session 第二 cell/reset/close 立即 `session_busy` 且不排队；timeout/crash 撤销 capability、清 lease、推进 generation；不自动重放；event ordering/redaction/durability |
 | W8.6 | 将 Python `PythonExecutionService`/`WorkerManager` 改为无权威状态的 daemon client facade | `adh/python_runtime/execution_service.py`、`worker_manager.py` | adapter 不创建 `TrustedWorker`、不保存 session map/globals、不过滤成第二套 lease/event owner；两个独立 facade attach 后看到同一 globals |
 | W8.7 | 实现 current CLI session 与完整 lifecycle UX | `adh/cli.py`、daemon session registry/protocol | `--code/--file` 默认 current；`--session` 显式隔离；`--ephemeral` 无遗留；`session start/current/use/list/reset/close` 语义和 JSON 输出稳定 |
-| W8.8 | 在 Rust `adh.exe` 中实现 `adh python` native fast path，直接调用 daemon protocol | `adh-cli/src/main.rs`、`adh-daemon/src/client.rs`、`adh-protocol` | code/file/timeout/result-mode/session/ephemeral/stdout/stderr/exit code parity；运行 cell 时不启动 embedded Python adapter，用户 Python 仍只在固定 worker runtime 执行 |
+| W8.8 | 在 Rust `adh.exe` 中实现 `adh python` native fast path，直接调用 daemon protocol | `adh-cli/src/main.rs`、`adh-daemon/src/client.rs`、`adh-protocol` | code/file/timeout/session/ephemeral/emitted/stdout/stderr/exit code parity；运行 cell 时不启动 embedded Python adapter，用户 Python 仍只在固定 worker runtime 执行 |
 | W8.9 | 建立真实跨进程 persistent-session conformance | `tests/contract/python_sessions/`、`tests/integration/windows/`、`tests/contract/python_adapters/` | 至少三个独立 `adh.exe` 进程复用同一 session id、worker PID、generation 和 globals；测试能在旧 adapter-local 实现上失败 |
 | W8.10 | 加入 CLI 性能与输出回归门槛 | Windows integration benchmark、smoke runner | warm no-op 外层 overhead 当前开发机目标 P50 < 1s，12-cell workflow 相比修复前约 84s 外层开销至少下降 5 倍；结果体不无意重复 observation/artifact 大对象 |
 | W8.11 | 同步 dev/release payload、Doctor、CLI 文档和分发 skill | dev/release scripts、Doctor、README、`skills/adh/` | 四 EXE/runtime identity 一致；stable install path；ZIP/npm/dev install 均包含新 daemon/CLI/worker；skill 明确 start/reuse/reset/close 与 `--ephemeral` |

@@ -38,7 +38,6 @@ def build_parser() -> argparse.ArgumentParser:
     python_command.add_argument("--session")
     python_command.add_argument("--ephemeral", action="store_true")
     python_command.add_argument("--timeout-ms", type=int, default=30_000)
-    python_command.add_argument("--result-mode", choices=["last_expression", "none"], default="last_expression")
     python_command.add_argument("--json", action="store_true", dest="json_output")
     python_session = python_command.add_subparsers(dest="python_command")
     python_session_root = python_session.add_parser("session")
@@ -128,7 +127,6 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument("--file", type=Path)
     p.add_argument("--session")
     p.add_argument("--timeout-ms", type=int, default=30_000)
-    p.add_argument("--result-mode", choices=["last_expression", "none"], default="last_expression")
     p.add_argument("--json", action="store_true", dest="json_output")
 
     p = dev_sub.add_parser("mcp")
@@ -429,7 +427,6 @@ def handle_python(
                 file=file,
                 session_id=session_id,
                 timeout_ms=args.timeout_ms,
-                result_mode=args.result_mode,
                 entry_adapter="cli",
             )
         finally:
@@ -473,8 +470,9 @@ def _python_repl(service: Any) -> int:
             print(result["stdout"], end="")
         if result["stderr"]:
             print(result["stderr"], end="", file=sys.stderr)
-        if result["status"] == "ok" and result["last_value"] is not None:
-            emit(result["last_value"], as_json=isinstance(result["last_value"], (dict, list)))
+        if result["status"] == "ok":
+            for item in result["emitted"]:
+                emit(item["value"], as_json=item["type"] == "json")
     return 0
 
 

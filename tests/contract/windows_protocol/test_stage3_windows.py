@@ -79,6 +79,8 @@ def observation(include_screenshot: bool, include_tree: bool) -> dict[str, objec
         "element_count": 1 if include_tree else 0,
         "raw_node_count": 1 if include_tree else 0,
         "text_truncated": False,
+        "structure_stable": True if include_tree else None,
+        "capture_attempts": 2 if include_tree else 0,
         "artifacts": artifacts,
     }
 

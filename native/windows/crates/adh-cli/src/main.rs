@@ -168,14 +168,13 @@ fn run_native_python(arguments: &[std::ffi::OsString]) -> Result<NativePythonOut
     let mut session_id = None;
     let mut ephemeral = false;
     let mut timeout_ms = 30_000_u64;
-    let mut result_mode = "last_expression".to_owned();
     let mut index = 0;
     while index < arguments.len() {
         let name = arguments[index]
             .to_str()
             .ok_or_else(|| CliFailure::usage("Python command arguments must be valid Unicode."))?;
         match name {
-            "--code" | "--file" | "--session" | "--timeout-ms" | "--result-mode" => {
+            "--code" | "--file" | "--session" | "--timeout-ms" => {
                 let value = arguments
                     .get(index + 1)
                     .ok_or_else(|| CliFailure::usage(format!("{name} requires a value")))?;
@@ -193,14 +192,6 @@ fn run_native_python(arguments: &[std::ffi::OsString]) -> Result<NativePythonOut
                             })?;
                         if timeout_ms == 0 || timeout_ms > u64::from(u32::MAX - 5_000) {
                             return Err(CliFailure::usage("--timeout-ms is out of range"));
-                        }
-                    }
-                    "--result-mode" => {
-                        result_mode = value.to_string_lossy().into_owned();
-                        if !matches!(result_mode.as_str(), "last_expression" | "none") {
-                            return Err(CliFailure::usage(
-                                "--result-mode must be last_expression or none",
-                            ));
                         }
                     }
                     _ => unreachable!(),
@@ -266,7 +257,6 @@ fn run_native_python(arguments: &[std::ffi::OsString]) -> Result<NativePythonOut
             "code": code,
             "session_id": requested_session,
             "timeout_ms": timeout_ms,
-            "result_mode": result_mode,
             "entry_adapter": "cli",
         }),
         timeout_ms.saturating_add(5_000) as u32,

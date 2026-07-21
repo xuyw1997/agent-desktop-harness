@@ -4,7 +4,7 @@ use windows::core::BSTR;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCondition, IUIAutomationElement,
+    CUIAutomation8, IUIAutomation, IUIAutomationCondition, IUIAutomationElement,
     IUIAutomationInvokePattern, IUIAutomationScrollPattern, IUIAutomationValuePattern,
     ScrollAmount, ScrollAmount_LargeDecrement, ScrollAmount_LargeIncrement, ScrollAmount_NoAmount,
     TreeScope_Children, UIA_InvokePatternId, UIA_ScrollPatternId, UIA_ValuePatternId,
@@ -65,7 +65,7 @@ pub fn perform_uia_action(
 ) -> Result<UiActionResult, UiActionError> {
     let _com = ComApartment::initialize().map_err(failed)?;
     let automation: IUIAutomation = unsafe {
-        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+        CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
             .map_err(|error| failed(error.to_string()))?
     };
     let root = unsafe {

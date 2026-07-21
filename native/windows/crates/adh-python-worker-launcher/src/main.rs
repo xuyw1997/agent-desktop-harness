@@ -8,7 +8,7 @@ use adh_windows_bindings::ProcessJob;
 use serde_json::json;
 
 const BOOTSTRAP: &str = "import os,runpy,sys;sys.path.insert(0,os.path.join(os.path.dirname(sys.executable),'base-packages'));runpy.run_module('adh.python_runtime.worker',run_name='__main__')";
-const PROBE: &str = "import json,os,sys;sys.path.insert(0,os.path.join(os.path.dirname(sys.executable),'base-packages'));from adh.python_runtime.worker import TrustedWorker;from adh.sdk.models import CellRequest;m=json.load(open(os.path.join(os.path.dirname(sys.executable),'runtime-manifest.json'),encoding='utf-8'));r=TrustedWorker(adh_version=m['adh_version'],runtime_id=m['runtime_id'],session_id='probe',generation=1).execute(CellRequest('6*7'));print(json.dumps({'ok':r['status']=='ok' and r['last_value']==42,'adh_version':m['adh_version'],'runtime_id':m['runtime_id'],'python_version':sys.version.split()[0],'trusted_cell_last_value':r['last_value'],'worker_is_security_sandbox':False}))";
+const PROBE: &str = "import json,os,sys;sys.path.insert(0,os.path.join(os.path.dirname(sys.executable),'base-packages'));from adh.python_runtime.worker import TrustedWorker;from adh.sdk.models import CellRequest;m=json.load(open(os.path.join(os.path.dirname(sys.executable),'runtime-manifest.json'),encoding='utf-8'));r=TrustedWorker(adh_version=m['adh_version'],runtime_id=m['runtime_id'],session_id='probe',generation=1).execute(CellRequest('emit(6*7)'));print(json.dumps({'ok':r['status']=='ok' and r['emitted']==[{'type':'json','value':42}],'adh_version':m['adh_version'],'runtime_id':m['runtime_id'],'python_version':sys.version.split()[0],'trusted_cell_emitted':r['emitted'],'worker_is_security_sandbox':False}))";
 
 fn main() -> ExitCode {
     match run() {

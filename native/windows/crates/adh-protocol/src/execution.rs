@@ -11,14 +11,6 @@ pub enum EntryAdapter {
     Mcp,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ResultMode {
-    #[default]
-    LastExpression,
-    None,
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CellStatus {
@@ -67,8 +59,6 @@ pub struct CellRequest {
     pub session_id: Option<String>,
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
-    #[serde(default)]
-    pub result_mode: ResultMode,
     #[serde(default)]
     pub entry_adapter: EntryAdapter,
 }
@@ -146,7 +136,6 @@ pub struct CellResult {
     pub completed_action_count: u64,
     pub has_side_effects: bool,
     pub partial_effects: bool,
-    pub last_value: Value,
     #[serde(default)]
     pub emitted: Vec<EmitItem>,
     pub stdout: String,

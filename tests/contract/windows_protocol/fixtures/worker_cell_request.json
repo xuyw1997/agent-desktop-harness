@@ -3,7 +3,6 @@
     "code": "value = 40\nvalue + 2",
     "session_id": "session_000123",
     "timeout_ms": 30000,
-    "result_mode": "last_expression",
     "entry_adapter": "cli"
   },
   "capability": {

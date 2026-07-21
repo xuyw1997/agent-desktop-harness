@@ -26,12 +26,14 @@ def worker() -> TrustedWorker:
     )
 
 
-def test_worker_persists_namespace_and_returns_last_expression() -> None:
+def test_worker_persists_namespace_and_returns_only_emitted_values() -> None:
     current = worker()
-    first = current.execute(CellRequest("value = 40\nvalue + 2"))
-    second = current.execute(CellRequest("value += 1\nvalue"))
-    assert first["last_value"] == 42
-    assert second["last_value"] == 41
+    first = current.execute(CellRequest("value = 40\nemit(value + 2)"))
+    second = current.execute(CellRequest("value += 1\nemit(value)"))
+    assert first["emitted"] == [{"type": "json", "value": 42}]
+    assert second["emitted"] == [{"type": "json", "value": 41}]
+    assert "last_value" not in first
+    assert "last_value" not in second
     assert first["cell_id"] != second["cell_id"]
     assert first["worker_generation"] == second["worker_generation"] == 1
     assert first["status"] == second["status"] == "ok"
@@ -49,7 +51,7 @@ def test_worker_prebinds_adh_and_serializes_failures() -> None:
 
 def test_control_channel_is_not_user_stdout() -> None:
     request = json.dumps(WorkerCellRequest(
-        request=CellRequest("import os\nos.write(1, b'user-bytes')\n7", session_id="session-test"),
+        request=CellRequest("import os\nos.write(1, b'user-bytes')\nemit(7)", session_id="session-test"),
         capability=WorkerCapabilityContext(
             session_id="session-test",
             worker_generation=1,
@@ -63,7 +65,8 @@ def test_control_channel_is_not_user_stdout() -> None:
     framed = writer.getvalue()
     size = struct.unpack(">I", framed[:4])[0]
     result = json.loads(framed[4 : 4 + size])
-    assert result["last_value"] == 7
+    assert result["emitted"] == [{"type": "json", "value": 7}]
+    assert "last_value" not in result
     assert result["cell_id"] == "cell-test"
     assert len(framed) == size + 4
 
@@ -113,7 +116,7 @@ def test_fake_daemon_capability_is_prebound_to_computer() -> None:
         capability=FakeCapability(),  # type: ignore[arg-type]
     )
     result = current.execute(
-        CellRequest("adh.computer.list_windows()")
+        CellRequest("emit(adh.computer.list_windows())")
     )
     assert result["status"] == "ok"
-    assert result["last_value"] == []
+    assert result["emitted"] == [{"type": "json", "value": []}]

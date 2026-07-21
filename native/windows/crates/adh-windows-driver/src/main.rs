@@ -375,6 +375,8 @@ fn observe(request: DriverObserveRequest) -> Result<DriverObservation, ErrorInfo
             full_elements: Value::Array(full_elements),
             raw_node_count: tree.raw_node_count,
             text_truncated: tree.text_truncated,
+            structure_stable: tree.structure_stable,
+            capture_attempts: tree.capture_attempts,
         })
     } else {
         None

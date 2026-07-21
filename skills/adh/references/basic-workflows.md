@@ -12,7 +12,7 @@ windows = computer.list_windows()
 emit([{"app": item.app, "title": item.title, "pid": item.pid} for item in windows])
 ```
 
-Then select one window and collect only the evidence needed:
+Then select one window and emit its tree-first observation:
 
 ```python
 window = computer.get_window(app="Notepad", title_contains="notes")
@@ -25,6 +25,37 @@ state = computer.observe(
 emit(state)
 ```
 
+Whole-observation output contains the tree but omits `elements`. Stop and inspect
+the tree. When an index uniquely identifies the target, use
+`state.element(index)` in the next cell without returning element metadata.
+
+When bounds, states, value, or actions are needed, filter before emitting:
+
+```python
+matches = [
+    item
+    for item in state.elements
+    if item.role == "textbox" or (item.name and "search" in item.name.casefold())
+]
+emit({
+    "snapshot_id": state.snapshot_id,
+    "matches": [
+        {
+            "index": item.element_index,
+            "role": item.role,
+            "name": item.name,
+            "value": item.value,
+            "states": item.states,
+            "actions": item.actions,
+        }
+        for item in matches
+    ],
+})
+```
+
+Use task-specific predicates. Do not return every element, filter only by broad
+roles, or take the first N controls without regard to the task.
+
 Use the `ArtifactRef.path` values in the observation when the host can open
 local image or tree artifacts. Requesting neither screenshot nor tree is useful
 for cheap metadata refreshes; omitted evidence is not captured or written.
@@ -36,7 +67,7 @@ Launch by executable identity when the app is not running:
 ```python
 launched = computer.launch_app("notepad.exe", wait_for_window=10)
 window = launched.windows[0] if launched.windows else computer.get_window(app="Notepad")
-emit(window)
+emit({"app": window.app, "window_id": window.id, "title": window.title, "pid": window.pid})
 ```
 
 If selection is ambiguous, call `list_windows()` and refine with `app`,
@@ -50,7 +81,15 @@ Prefer a unique semantic selector:
 state = computer.observe(window, include_screenshot=False, include_tree=True)
 button = state.find(role="button", name="Save", exact=True)
 computer.click(window, element=button)
-emit(computer.observe(window, include_screenshot=False, include_tree=True))
+after = computer.observe(window, include_screenshot=False, include_tree=True)
+emit({
+    "snapshot_id": after.snapshot_id,
+    "save_candidates": [
+        {"index": item.element_index, "name": item.name, "states": item.states}
+        for item in after.elements
+        if item.role == "button" and item.name and "save" in item.name.casefold()
+    ][:10],
+})
 ```
 
 Use a current observation index when names are unavailable:
@@ -76,7 +115,8 @@ for _ in range(4):
 ```
 
 Use one cell for a short, coherent sequence. Split long workflows at meaningful
-checkpoints and `emit` the observation that proves each checkpoint.
+checkpoints. Emit the tree-first observation to select an index, or emit a
+task-specific filtered element projection only when extra metadata is required.
 
 ## Recovery loop
 

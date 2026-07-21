@@ -230,13 +230,17 @@ def observation(value: Mapping[str, Any]) -> Observation:
         element_count=int(value["element_count"]), raw_node_count=int(value["raw_node_count"]),
         text_truncated=bool(value["text_truncated"]),
         artifacts=tuple(artifact_ref(_object(item, "artifact")) for item in value.get("artifacts", [])),
+        structure_stable=(
+            None if value.get("structure_stable") is None else bool(value["structure_stable"])
+        ),
+        capture_attempts=int(value.get("capture_attempts", 0)),
     )
 
 
 def cell_request(value: Mapping[str, Any]) -> CellRequest:
     return CellRequest(
         code=value["code"], session_id=value.get("session_id"), timeout_ms=int(value.get("timeout_ms", 30_000)),
-        result_mode=value.get("result_mode", "last_expression"), entry_adapter=value.get("entry_adapter", "cli"),
+        entry_adapter=value.get("entry_adapter", "cli"),
     )
 
 
@@ -291,7 +295,7 @@ def cell_result(value: Mapping[str, Any]) -> CellResult:
         entry_adapter=value["entry_adapter"], session_id=str(value["session_id"]),
         worker_generation=int(value["worker_generation"]), cell_id=str(value["cell_id"]), status=value["status"],
         completed_action_count=int(value["completed_action_count"]), has_side_effects=bool(value["has_side_effects"]),
-        partial_effects=bool(value["partial_effects"]), last_value=value.get("last_value"),
+        partial_effects=bool(value["partial_effects"]),
         emitted=tuple(EmitItem(type=item["type"], value=item.get("value")) for item in value.get("emitted", [])),
         stdout=str(value["stdout"]), stderr=str(value["stderr"]),
         stdout_truncated=bool(value["stdout_truncated"]), stderr_truncated=bool(value["stderr_truncated"]),

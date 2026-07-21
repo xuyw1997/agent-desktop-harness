@@ -22,6 +22,8 @@ def _serialize(value: Any, *, depth: int, maximum_depth: int) -> Any:
         return value
     if isinstance(value, Path):
         return str(value)
+    if hasattr(value, "model_dump_for_emit"):
+        return _serialize(value.model_dump_for_emit(), depth=depth + 1, maximum_depth=maximum_depth)
     if hasattr(value, "model_dump"):
         return _serialize(value.model_dump(), depth=depth + 1, maximum_depth=maximum_depth)
     if dataclasses.is_dataclass(value) and not isinstance(value, type):

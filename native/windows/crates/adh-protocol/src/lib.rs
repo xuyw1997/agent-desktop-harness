@@ -32,8 +32,8 @@ pub use element_record::{ElementRef, ElementSummary, SecondaryAction};
 pub use error::ErrorInfo;
 pub use execution::{
     CellRequest, CellResult, CellStatus, CloseSessionResult, CloseSessionStatus, EmitItem,
-    EmitType, EntryAdapter, ResetResult, ResetStatus, ResultMode, StartSessionRequest,
-    WorkerCapabilityContext, WorkerCellRequest, WorkerChildRequest, WorkerChildResult,
+    EmitType, EntryAdapter, ResetResult, ResetStatus, StartSessionRequest, WorkerCapabilityContext,
+    WorkerCellRequest, WorkerChildRequest, WorkerChildResult,
 };
 pub use observation::{
     AppRef, ArtifactRef, ArtifactType, CoordinateSpace, LaunchResult, Observation, Platform, Point,

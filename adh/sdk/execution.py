@@ -24,7 +24,6 @@ class PythonSession:
         code: str | None = None,
         file: str | Path | None = None,
         timeout_ms: int = 30_000,
-        result_mode: str = "last_expression",
     ) -> dict[str, Any]:
         if self.closed:
             raise RuntimeError("PythonSession is closed")
@@ -33,7 +32,6 @@ class PythonSession:
             file=file,
             session_id=self.session_id,
             timeout_ms=timeout_ms,
-            result_mode=result_mode,
             entry_adapter="cli",
         )
 

@@ -80,7 +80,11 @@ state = computer.observe(
 )
 ```
 
-cell 最后 expression 或 `emit(...)` 只控制哪些已采集内容返回给模型。保存截图、搜索完整 tree、生成报告等操作使用 `ArtifactRef` 和普通 Python 文件 API，不新增 screenshot/tree CLI。
+只有显式 `emit(...)` 才控制哪些已采集内容返回给模型；cell 最后 expression 的值会被丢弃。整体 `emit(observation)` 使用 tree-first 投影：保留 snapshot/window identity、tree、计数和 artifact reference，省略 `elements`，并返回提示说明如何在同一 session 中筛选 `observation.elements` 后只 emit 命中的字段。显式 emit 过滤后的 element、字段字典或列表时正常返回。保存截图、搜索完整 tree、生成报告等操作使用 `ArtifactRef` 和普通 Python 文件 API，不新增 screenshot/tree CLI。
+
+tree 中的 `element_index` 足以通过 `observation.element(index)` 创建 snapshot-scoped `ElementRef`，用于 click、type_text 和 element-targeted scroll；调用方无需先返回完整 element JSON。需要 bounds、states、value 或 secondary actions 时，必须先从同一 observation 的 `elements` 中按 index/role/name/value 筛选并只 emit 匹配项。tree 未携带 secondary action label/id 时，不能只凭 tree 调用 secondary action。
+
+Windows tree 采集使用 CUIAutomation8 Raw View cache，不做 scrollbar、空 pane、offscreen 或空名称节点过滤。一次 cache capture 形成一棵内部一致的完整候选树；driver 最多执行三次 capture，并比较 `parent_index + role + automation_id + class_name` 拓扑。连续两次拓扑一致时返回 `structure_stable=true`；持续结构变化时返回最后一轮完整 capture、`structure_stable=false` 和实际 `capture_attempts`，不得跨轮拼接。播放进度、name/value、bounds、enabled/visible 等属性变化不触发结构重试。未请求 tree 时 `structure_stable=null`、`capture_attempts=0`。
 
 public point 与 bounds 坐标统一为当前窗口截图实际像素、窗口左上角为原点；logical/physical screen coordinates 只进入 metadata 和内部转换。
 

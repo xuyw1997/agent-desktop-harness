@@ -15,7 +15,6 @@ for field in (
     "completed_action_count",
     "has_side_effects",
     "partial_effects",
-    "last_value",
     "emitted",
     "stdout",
     "stderr",

@@ -220,6 +220,8 @@ Codex shell tool
 
 ### P1-2：CLI 输出过大，增加模型读取和下一步规划时间
 
+**状态：部分修复。** Cell 协议已删除 `last_value/result_mode`，末尾 expression 的值不再自动进入结果，只有显式 `emit(...)` 产生 `emitted`。整体 Observation emit 已改为 tree-first projection，默认省略 elements 并提示按任务筛选；显式筛选后的 elements 正常返回。协议级 emitted 字节预算和自动截断仍待完成。
+
 本次测试中 ADH 输出约 97,335 个字符。完整 observation、accessibility tree、screenshot/artifact 信息和格式化 JSON 被多次返回给模型。
 
 影响包括：
@@ -443,8 +445,10 @@ current session 应由 daemon 管理，并按 Windows user SID + Terminal Sessio
 
 ### Work package 9：优化输出和 Agent 策略
 
-- observation 增加 compact/default projection；
-- skill 禁止无目的 `emit(state)`；
+- [x] Observation 整体 emit 增加 tree-first/default projection，默认省略 elements 并返回筛选提示；
+- [x] 删除 `last_value/result_mode`，统一为显式 `emit(...)` 输出；
+- [x] skill 禁止无目的 `emit(state)`，要求字段投影、候选过滤和列表限量；
+- [ ] 为 emitted 增加协议级字节预算、截断标记和去重；
 - 文本输入示例强制传递已定位 element；
 - 增加“答案充分后停止”规则；
 - screenshot transport failure 不得重复同一路径尝试。
@@ -534,6 +538,10 @@ adh python --code "'value' in globals()"
 ### 7.10 应用发现
 
 使用 QQ 音乐或等价 fixture 验证显示名、executable name、Start Menu entry/AUMID 和绝对路径；解析失败时返回 compact candidates，不允许测试通过 PowerShell 猜路径完成。
+
+### 7.11 QQ 音乐 UIA scrollbar 与快照一致性
+
+**状态：已修复并关闭。** 原逐节点 live `FindAll(TreeScope_Children)` 会跨多个时刻读取动态 UIA tree，QQ 音乐对比中遗漏一个 scrollbar 和一个 pane。修复改用 CUIAutomation8 Raw View subtree cache；最多三轮比较结构 fingerprint，成功时返回稳定快照，持续变化时返回最后一轮完整快照并显式标记不稳定。新增 opt-in `ADH_RUN_QQMUSIC_INTEGRATION=1` live regression，要求当前可滚动 QQ 音乐主窗口保留 scrollbar、报告一致性字段并可创建 ElementRef。安装后的 CLI 实测返回 290 个节点、`scrollbar` index 235、`capture_attempts=2`、`structure_stable=true`。
 
 ## 8. 完成标准
 

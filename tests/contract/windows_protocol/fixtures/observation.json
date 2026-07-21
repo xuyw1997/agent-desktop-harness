@@ -25,6 +25,8 @@
   "element_count": 1,
   "raw_node_count": 842,
   "text_truncated": true,
+  "structure_stable": true,
+  "capture_attempts": 2,
   "artifacts": [
     {
       "id": "img_000123",

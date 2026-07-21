@@ -40,6 +40,12 @@ session_id, snapshot_id, window, screen, tree, elements,
 element_count, raw_node_count, text_truncated, artifacts
 ```
 
+`emit(observation)` returns a tree-first projection: `elements` is omitted and
+the result includes `elements_omitted` plus `element_filter_hint`. The complete
+`observation.elements` remains available inside the persistent Python session.
+Use a tree index directly with `observation.element(index)`, or explicitly filter
+and emit only matching element fields when metadata is needed.
+
 Create an `ElementRef` with either:
 
 ```python
@@ -57,17 +63,20 @@ the selector instead of choosing an arbitrary candidate.
 ADH exposes only four MCP tools:
 
 - `start_session({})`
-- `run_python({code, session_id?, timeout_ms?, result_mode?})`
+- `run_python({code, session_id?, timeout_ms?})`
 - `reset_python({session_id?})`
 - `close_session({session_id?})`
 
-`run_python` defaults to a 30-second timeout and `result_mode="last_expression"`.
-Its structured result includes `status`, `last_value`, `emitted`, `stdout`,
+`run_python` defaults to a 30-second timeout. Its structured result includes
+`status`, `emitted`, `stdout`,
 `stderr`, `completed_action_count`, `has_side_effects`, `partial_effects`,
 `artifacts`, and `error`.
 
-Use `emit(value)` for deliberate outputs. Values must be JSON-compatible ADH
-models or artifact references. Serialization failure ends the cell.
+Use `emit(value)` for every deliberate output; final-expression values are
+discarded. Emit compact JSON projections rather than whole ADH models: filter
+elements to relevant candidates, cap lists, and include only the identities,
+text, and artifact references required by the next step. Values must be
+JSON-compatible. Serialization failure ends the cell.
 
 ## Errors
 

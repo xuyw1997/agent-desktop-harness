@@ -74,7 +74,6 @@ JSONValue: TypeAlias = JSONScalar | list["JSONValue"] | dict[str, "JSONValue"]
 Platform: TypeAlias = Literal["windows", "macos"]
 DeliveryMode: TypeAlias = Literal["auto", "background", "foreground"]
 VerifyMode: TypeAlias = Literal["auto", "tree", "screenshot", "none"]
-ResultMode: TypeAlias = Literal["last_expression", "none"]
 CellStatus: TypeAlias = Literal["ok", "error", "timeout"]
 WindowId: TypeAlias = str | int
 PointLike: TypeAlias = "Point" | tuple[float, float]
@@ -221,6 +220,10 @@ class Observation:
 active snapshot 默认 TTL 30 分钟、每个 desktop session 最多 128 个并按 LRU 淘汰；daemon 已接受的 action 在完成前临时 pin 对应 snapshot。TTL/LRU eviction 后 ElementRef 抛 `missing_snapshot`。artifact retention 与 active store 独立，默认 30 天。
 
 `Observation.find(...)` 只搜索当前 observation；完整匹配大小写不敏感，`contains` 对 name、value 和 tree line 做包含匹配。无结果返回 `selector_not_found`；多个同分最高候选返回 `ambiguous_selector`，不得默认取第一个。
+
+`Observation` 在 worker 内始终保留完整 `elements`。整体对象传给 `emit` 时使用 agent projection：省略 `elements`，保留 `tree`、`element_count`、snapshot/window identity 和 artifact references，并增加 `elements_omitted=true` 与 `element_filter_hint`。显式 emit 过滤后的 `ElementSummary`、字段字典或列表时不省略。tree 中的 index 可直接交给同一 observation 的 `element(index)`；需要 element metadata 或 secondary action 时先筛选 `observation.elements`。
+
+Windows `Observation` 还包含 `structure_stable: bool | None` 与 `capture_attempts: int`。请求 tree 时，driver 使用 CUIAutomation8 Raw View cache 并有界比较结构拓扑；连续两轮一致时 `structure_stable=true`，最多三轮仍变化时返回最后一轮完整树并设置为 `false`。未请求 tree 时二者分别为 `None` 和 `0`。该标记不因播放进度、name/value 或 bounds 等非结构属性变化而变为 false。
 
 ### 3.5 结果与错误
 
@@ -778,7 +781,6 @@ class CellRequest:
     code: str
     session_id: str | None = None
     timeout_ms: int = 30_000
-    result_mode: ResultMode = "last_expression"
     entry_adapter: Literal["cli", "mcp"] = "cli"
 ```
 
@@ -804,7 +806,6 @@ class CellResult:
     completed_action_count: int
     has_side_effects: bool
     partial_effects: bool
-    last_value: JSONValue
     emitted: tuple[EmitItem, ...]
     stdout: str
     stderr: str
@@ -826,7 +827,8 @@ class ResetResult:
 - `partial_effects=True`：cell 失败或超时，但此前至少一个动作已完成。
 - 成功完成全部动作时 `partial_effects=False`。
 - `completed_action_count` 只统计有 completed `action.end` child event 的有副作用方法；discovery 与 `observe` 不计入。
-- `last_value` 是最后 expression 的安全 JSON 序列化。
+- `emit(value)` 是唯一的 cell 结果通道；末尾 expression 会正常执行，但其值被丢弃。
+- `emitted` 只包含显式 `emit(...)` 的安全 JSON 序列化结果。
 - partial effects 后必须重新 observe，不能自动重跑整个 cell。
 - 未被 Python `try/except` 捕获的 `ADHActionError` 令 `status="error"`，并把异常的 `ErrorInfo` 写入 `CellResult.error`；已经完成的动作决定 `has_side_effects` 和 `partial_effects`。
 - 被 agent 显式捕获的动作异常按普通 Python 控制流处理，cell 可以继续；失败 child event 仍保留在 session event log，但不增加 `completed_action_count`。
@@ -859,12 +861,7 @@ MCP 默认只广告四个 execution tools。桌面操作仍通过 `run_python` �
   "properties": {
     "code": {"type": "string", "minLength": 1},
     "session_id": {"type": ["string", "null"]},
-    "timeout_ms": {"type": "integer", "minimum": 1, "default": 30000},
-    "result_mode": {
-      "type": "string",
-      "enum": ["last_expression", "none"],
-      "default": "last_expression"
-    }
+    "timeout_ms": {"type": "integer", "minimum": 1, "default": 30000}
   },
   "required": ["code"],
   "additionalProperties": false
@@ -873,7 +870,7 @@ MCP 默认只广告四个 execution tools。桌面操作仍通过 `run_python` �
 
 返回：
 
-- `content`：由 `print`、`emit`、最后 expression 和 image/artifact adapter 生成的 MCP content blocks；
+- `content`：由 `emit` 和 image/artifact adapter 生成的 MCP content blocks；`print` 只进入诊断用 stdout；
 - `structuredContent`：完整 `CellResult` JSON；
 - tool transport error 仅用于 MCP 协议/服务完全不可用；未捕获的 Python 异常或 `ADHActionError` 返回 `structuredContent.status="error"` 和标准 `ErrorInfo`。
 

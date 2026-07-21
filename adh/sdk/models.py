@@ -8,7 +8,6 @@ JSONValue: TypeAlias = JSONScalar | list["JSONValue"] | dict[str, "JSONValue"]
 Platform: TypeAlias = Literal["windows", "macos"]
 WindowId: TypeAlias = str | int
 EntryAdapter: TypeAlias = Literal["cli", "mcp"]
-ResultMode: TypeAlias = Literal["last_expression", "none"]
 CellStatus: TypeAlias = Literal["ok", "error", "timeout"]
 LeaseOwner: TypeAlias = Literal["sdk", "robot"]
 
@@ -176,11 +175,31 @@ class Observation(ModelMixin):
     raw_node_count: int
     text_truncated: bool
     artifacts: tuple[ArtifactRef, ...]
+    structure_stable: bool | None = None
+    capture_attempts: int = 0
 
     def __post_init__(self) -> None:
         _require_literal("platform", self.platform, ("windows", "macos"))
         if self.element_count < 0 or self.raw_node_count < 0:
             raise ValueError("observation counts cannot be negative")
+        if self.capture_attempts < 0:
+            raise ValueError("capture_attempts cannot be negative")
+        if self.tree is None and (self.structure_stable is not None or self.capture_attempts != 0):
+            raise ValueError("tree consistency metadata requires a captured tree")
+        if self.tree is not None and (self.structure_stable is None or self.capture_attempts <= 0):
+            raise ValueError("captured tree requires consistency metadata")
+
+    def model_dump_for_emit(self) -> dict[str, JSONValue]:
+        """Return the tree-first agent projection without the full element array."""
+        value = self.model_dump(mode="json")
+        value.pop("elements", None)
+        value["elements_omitted"] = True
+        value["element_filter_hint"] = (
+            "Elements are omitted from whole-observation output. Use a tree index with the "
+            "in-session observation.element(index) for element-targeted actions, or filter "
+            "observation.elements by index, role, name, or value and emit only matching fields."
+        )
+        return value
 
     def element(self, index: int) -> ElementRef:
         return ElementRef(snapshot_id=self.snapshot_id, element_index=index)
@@ -279,7 +298,6 @@ class CellRequest(ModelMixin):
     code: str
     session_id: str | None = None
     timeout_ms: int = 30_000
-    result_mode: ResultMode = "last_expression"
     entry_adapter: EntryAdapter = "cli"
 
     def __post_init__(self) -> None:
@@ -287,8 +305,6 @@ class CellRequest(ModelMixin):
             raise TypeError("code must be a string")
         if isinstance(self.timeout_ms, bool) or self.timeout_ms <= 0:
             raise ValueError("timeout_ms must be greater than zero")
-        if self.result_mode not in ("last_expression", "none"):
-            raise ValueError("invalid result_mode")
         if self.entry_adapter not in ("cli", "mcp"):
             raise ValueError("invalid entry_adapter")
 
@@ -379,7 +395,6 @@ class CellResult(ModelMixin):
     completed_action_count: int
     has_side_effects: bool
     partial_effects: bool
-    last_value: JSONValue
     emitted: tuple[EmitItem, ...]
     stdout: str
     stderr: str
