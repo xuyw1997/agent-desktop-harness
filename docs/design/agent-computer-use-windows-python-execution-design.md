@@ -384,7 +384,13 @@ CLI session lifecycle 的修复实施顺序和跨进程 gate 由 `agent-computer
 ```json
 {
   "content": [
-    {"type": "text", "text": "8 actions completed"}
+    {"type": "text", "text": "8 actions completed"},
+    {
+      "type": "image",
+      "data": "<base64 PNG>",
+      "mimeType": "image/png",
+      "_meta": {"adh/artifactId": "artifact_42", "adh/snapshotId": "snap_42"}
+    }
   ],
   "structuredContent": {
     "adh_version": "0.1.0",
@@ -399,7 +405,7 @@ CLI session lifecycle 的修复实施顺序和跨进程 gate 由 `agent-computer
     "partial_effects": false,
     "emitted": [],
     "child_event_ids": ["evt_101", "evt_102"],
-    "artifacts": [],
+    "artifacts": [{"id": "artifact_42", "kind": "image", "media_type": "image/bmp", "path": "..."}],
     "stdout": "",
     "stderr": "",
     "stdout_truncated": false,
@@ -409,6 +415,8 @@ CLI session lifecycle 的修复实施顺序和跨进程 gate 由 `agent-computer
   }
 }
 ```
+
+`CellResult.artifacts` 汇总当前 cell 通过 daemon capability 创建的 artifact，并按 id 去重。MCP adapter 最多选择最后一个非 redacted screenshot：Windows BMP 确定性转换为 PNG 后作为标准 image content 返回，base64 不进入 `structuredContent`。image block 的 artifact/snapshot metadata 必须与 emitted observation 一致。文件缺失、格式损坏或超过大小限制时，cell 结果保持原状态，adapter 只追加明确的 textual tree fallback，不重复读取同一路径。
 
 `has_side_effects=true` 表示 cell 已执行桌面动作。`partial_effects=true` 只表示 cell 在失败或超时前已经完成至少一个动作；成功完成全部动作时为 `false`。出现 partial effects 后，agent 必须先 observe，不能盲目重跑整个 cell。
 

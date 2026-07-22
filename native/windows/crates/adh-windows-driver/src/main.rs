@@ -11,15 +11,16 @@ use adh_protocol::{
     DriverElementTarget, DriverForegroundResult, DriverGetWindowRequest, DriverLaunchRequest,
     DriverLaunchResponse, DriverListWindowsRequest, DriverObservation, DriverObserveRequest,
     DriverRejectedPath, DriverTree, DriverWindow, ElementSummary, ErrorInfo, Platform, Point, Rect,
-    RequestEnvelope, ResponseEnvelope, WindowId, WindowRef,
+    RequestEnvelope, ResponseEnvelope, SecondaryAction, WindowId, WindowRef,
 };
 use adh_windows_bindings::{
     activate_application, capture_window_to_bmp, current_process_security,
     current_session_identity, ensure_foreground, enumerate_windows,
     initialize_per_monitor_dpi_awareness, input_desktop_available, install_crash_handler,
     perform_uia_action, process_is_running, process_security, read_control_tree, resolve_window,
-    send_key_tokens, send_mouse_click, send_text_input, send_wheel_input, ForegroundState,
-    NamedPipeServer, UiActionError, UiActionKind, UiActionTarget, WindowInfo,
+    send_key_tokens, send_mouse_click, send_mouse_double_click, send_mouse_drag, send_text_input,
+    send_wheel_input, ForegroundState, NamedPipeServer, UiActionError, UiActionKind,
+    UiActionTarget, WindowInfo,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -192,11 +193,17 @@ fn route(state: &DriverState, request: RequestEnvelope) -> ResponseEnvelope {
             "computer.observe" => decode::<DriverObserveRequest>(&request.params)
                 .and_then(observe)
                 .and_then(to_value),
-            "computer.click" | "computer.type_text" | "computer.press_key" | "computer.scroll" => {
-                decode::<DriverActionRequest>(&request.params)
-                    .and_then(dispatch_action)
-                    .and_then(to_value)
-            }
+            "computer.focus_window"
+            | "computer.click"
+            | "computer.double_click"
+            | "computer.perform_secondary"
+            | "computer.type_text"
+            | "computer.set_value"
+            | "computer.press_key"
+            | "computer.scroll"
+            | "computer.drag" => decode::<DriverActionRequest>(&request.params)
+                .and_then(dispatch_action)
+                .and_then(to_value),
             _ => Err(driver_error(
                 "invalid_argument",
                 format!("unknown driver method {}", request.method),
@@ -317,7 +324,7 @@ fn observe(request: DriverObserveRequest) -> Result<DriverObservation, ErrorInfo
                 true,
             )
         })?;
-        let tree = read_control_tree(hwnd, window.bounds)
+        let tree = read_control_tree(hwnd, window.bounds, request.include_actions)
             .map_err(|error| platform_error("observation_failed", error, "observe"))?;
         let elements = tree
             .elements
@@ -339,11 +346,19 @@ fn observe(request: DriverObserveRequest) -> Result<DriverObservation, ErrorInfo
                     element
                         .keyboard_focusable
                         .then_some("keyboard_focusable".to_owned()),
+                    element.focused.then_some("focused".to_owned()),
                 ]
                 .into_iter()
                 .flatten()
                 .collect(),
-                actions: Vec::new(),
+                actions: element
+                    .actions
+                    .iter()
+                    .map(|action| SecondaryAction {
+                        id: action.id.clone(),
+                        label: action.label.clone(),
+                    })
+                    .collect(),
             })
             .collect::<Vec<_>>();
         let full_elements = tree
@@ -365,7 +380,12 @@ fn observe(request: DriverObserveRequest) -> Result<DriverObservation, ErrorInfo
                     })),
                     "enabled": element.enabled,
                     "visible": element.visible,
-                    "keyboard_focusable": element.keyboard_focusable
+                    "keyboard_focusable": element.keyboard_focusable,
+                    "focused": element.focused,
+                    "actions": element.actions.iter().map(|action| json!({
+                        "id": action.id,
+                        "label": action.label
+                    })).collect::<Vec<_>>()
                 })
             })
             .collect::<Vec<_>>();
@@ -443,7 +463,49 @@ fn dispatch_action(request: DriverActionRequest) -> Result<DriverActionResponse,
     let mut relocated = false;
     let mut live_bounds = None;
 
-    if request.delivery == "auto" {
+    if matches!(&request.action, DriverAction::FocusWindow) {
+        let path = "windows.win32.set_foreground";
+        attempted_paths.push(path.into());
+        let foreground = ensure_foreground(hwnd).map_err(|error| {
+            action_error(
+                "foreground_swap_failed",
+                &error.to_string(),
+                "get_window",
+                &attempted_paths,
+                &rejected_paths,
+            )
+        })?;
+        return Ok(DriverActionResponse {
+            attempted_paths,
+            rejected_paths,
+            action_path: path.into(),
+            fallback_used: false,
+            relocated: false,
+            foreground: Some(foreground_result(foreground)),
+            verified: true,
+        });
+    }
+
+    let semantic_only = matches!(
+        &request.action,
+        DriverAction::SetValue { .. } | DriverAction::PerformSecondary { .. }
+    );
+    let semantic_foreground = if semantic_only && request.delivery == "foreground" {
+        attempted_paths.push("windows.win32.set_foreground".into());
+        Some(ensure_foreground(hwnd).map_err(|error| {
+            action_error(
+                "foreground_swap_failed",
+                &error.to_string(),
+                "get_window",
+                &attempted_paths,
+                &rejected_paths,
+            )
+        })?)
+    } else {
+        None
+    };
+
+    if request.delivery == "auto" || semantic_only {
         if let (Some(element), Some((path, action))) = (
             request.element.as_ref(),
             semantic_action(&request.action, request.verify == "auto"),
@@ -461,7 +523,7 @@ fn dispatch_action(request: DriverActionRequest) -> Result<DriverActionResponse,
                             action_path: path.into(),
                             fallback_used: false,
                             relocated,
-                            foreground: None,
+                            foreground: semantic_foreground.map(foreground_result),
                             verified: result.verified,
                         });
                     }
@@ -481,6 +543,13 @@ fn dispatch_action(request: DriverActionRequest) -> Result<DriverActionResponse,
                         path: path.into(),
                         reason,
                     });
+                    if semantic_only {
+                        return Err(unsupported_semantic_action(
+                            &request.action,
+                            &attempted_paths,
+                            &rejected_paths,
+                        ));
+                    }
                 }
                 Err(UiActionError::Stale | UiActionError::Ambiguous) => {
                     return Err(stale_driver_element(element));
@@ -490,9 +559,24 @@ fn dispatch_action(request: DriverActionRequest) -> Result<DriverActionResponse,
                         path: path.into(),
                         reason: format!("dispatch_error: {error}"),
                     });
+                    if semantic_only {
+                        return Err(unsupported_semantic_action(
+                            &request.action,
+                            &attempted_paths,
+                            &rejected_paths,
+                        ));
+                    }
                 }
             }
         }
+    }
+
+    if semantic_only {
+        return Err(unsupported_semantic_action(
+            &request.action,
+            &attempted_paths,
+            &rejected_paths,
+        ));
     }
 
     let path = foreground_path(&request.action);
@@ -518,6 +602,17 @@ fn dispatch_action(request: DriverActionRequest) -> Result<DriverActionResponse,
                 )
             })?;
             send_mouse_click(point.0, point.1)
+        }
+        DriverAction::DoubleClick => {
+            let point = point.ok_or_else(|| {
+                driver_error(
+                    "stale_element",
+                    "The double-click target has no usable bounds.",
+                    Some("observe"),
+                    true,
+                )
+            })?;
+            send_mouse_double_click(point.0, point.1)
         }
         DriverAction::TypeText { text } => {
             if request.element.is_some() {
@@ -546,6 +641,12 @@ fn dispatch_action(request: DriverActionRequest) -> Result<DriverActionResponse,
             let point = point.expect("scroll always has a window-center fallback");
             send_wheel_input(point.0, point.1, *dx, *dy)
         }
+        DriverAction::Drag { start, end } => {
+            send_mouse_drag(window_point(&window, start), window_point(&window, end))
+        }
+        DriverAction::FocusWindow
+        | DriverAction::PerformSecondary { .. }
+        | DriverAction::SetValue { .. } => unreachable!("handled before foreground dispatch"),
     };
     dispatch.map_err(|error| {
         action_error(
@@ -572,9 +673,23 @@ fn semantic_action(action: &DriverAction, verify: bool) -> Option<(&'static str,
     match action {
         DriverAction::Click => Some(("windows.uia.invoke", UiActionKind::Invoke)),
         DriverAction::TypeText { text } => Some((
-            "windows.uia.value",
+            "windows.uia.value_pattern",
             UiActionKind::AppendText {
                 text: text.clone(),
+                verify,
+            },
+        )),
+        DriverAction::SetValue { value } => Some((
+            "windows.uia.value_pattern",
+            UiActionKind::SetValue {
+                value: value.clone(),
+                verify,
+            },
+        )),
+        DriverAction::PerformSecondary { action } => Some((
+            secondary_action_path(action)?,
+            UiActionKind::Secondary {
+                action: action.clone(),
                 verify,
             },
         )),
@@ -582,7 +697,10 @@ fn semantic_action(action: &DriverAction, verify: bool) -> Option<(&'static str,
             "windows.uia.scroll",
             UiActionKind::Scroll { dx: *dx, dy: *dy },
         )),
-        DriverAction::PressKey { .. } => None,
+        DriverAction::FocusWindow
+        | DriverAction::DoubleClick
+        | DriverAction::PressKey { .. }
+        | DriverAction::Drag { .. } => None,
     }
 }
 
@@ -620,7 +738,7 @@ fn action_point(
             })
         })
         .or_else(|| {
-            matches!(request.action, DriverAction::Scroll { .. }).then(|| {
+            matches!(&request.action, DriverAction::Scroll { .. }).then(|| {
                 (
                     i32::try_from(window.bounds.width() / 2).unwrap_or(i32::MAX),
                     i32::try_from(window.bounds.height() / 2).unwrap_or(i32::MAX),
@@ -631,6 +749,13 @@ fn action_point(
         window.bounds.left.saturating_add(relative.0),
         window.bounds.top.saturating_add(relative.1),
     ))
+}
+
+fn window_point(window: &WindowInfo, point: &Point) -> (i32, i32) {
+    (
+        window.bounds.left.saturating_add(round_i32(point.x)),
+        window.bounds.top.saturating_add(round_i32(point.y)),
+    )
 }
 
 fn point_pair(point: &Point) -> (i32, i32) {
@@ -645,11 +770,47 @@ fn round_i32(value: f64) -> i32 {
 
 fn foreground_path(action: &DriverAction) -> &'static str {
     match action {
-        DriverAction::Click => "windows.send_input.foreground_mouse",
+        DriverAction::Click | DriverAction::DoubleClick => "windows.send_input.foreground_mouse",
         DriverAction::TypeText { .. } | DriverAction::PressKey { .. } => {
             "windows.send_input.foreground_keyboard"
         }
         DriverAction::Scroll { .. } => "windows.send_input.foreground_wheel",
+        DriverAction::Drag { .. } => "windows.send_input.foreground_drag",
+        DriverAction::FocusWindow => "windows.win32.set_foreground",
+        DriverAction::PerformSecondary { action } => {
+            secondary_action_path(action).unwrap_or("windows.uia.secondary")
+        }
+        DriverAction::SetValue { .. } => "windows.uia.value_pattern",
+    }
+}
+
+fn secondary_action_path(action: &str) -> Option<&'static str> {
+    match action {
+        "invoke" => Some("windows.uia.invoke"),
+        "toggle" => Some("windows.uia.toggle"),
+        "expand" | "collapse" => Some("windows.uia.expand_collapse"),
+        "select" => Some("windows.uia.selection_item"),
+        _ => None,
+    }
+}
+
+fn unsupported_semantic_action(
+    action: &DriverAction,
+    attempted_paths: &[String],
+    rejected_paths: &[DriverRejectedPath],
+) -> ErrorInfo {
+    ErrorInfo {
+        code: "unsupported_action".into(),
+        message: "The target does not expose the requested structured UIA action.".into(),
+        recovery: Some("observe".into()),
+        retryable: false,
+        details: [
+            ("action".into(), json!(action)),
+            ("attempted_paths".into(), json!(attempted_paths)),
+            ("rejected_paths".into(), json!(rejected_paths)),
+        ]
+        .into_iter()
+        .collect(),
     }
 }
 

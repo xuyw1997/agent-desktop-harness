@@ -18,6 +18,10 @@ development daemon and driver. `cli.cmd` opens the trusted Python REPL; leave it
 with `:quit`. Use `check.cmd -WithSmoke` only when interactive desktop smoke
 coverage is required.
 
+`refresh.cmd` also registers `%LOCALAPPDATA%\ADH Dev\adh.exe mcp` in the current
+user's Codex configuration and runs the exact four-tool inventory probe. Restart
+Codex after refresh before checking for newly loaded MCP tools.
+
 `benchmark.cmd` exercises 12 independent native CLI processes against the
 daemon-owned persistent worker. It enforces the Stage 8 P50/workflow gates and
 writes machine-readable evidence to

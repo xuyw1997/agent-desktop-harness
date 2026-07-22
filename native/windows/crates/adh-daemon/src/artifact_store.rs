@@ -123,6 +123,21 @@ impl ArtifactStore {
         self.cleanup_at(epoch_seconds())
     }
 
+    pub fn get(&self, id: &str) -> io::Result<Option<ArtifactRef>> {
+        if id.is_empty() || id.contains('/') || id.contains('\\') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "artifact id must be opaque and must not contain path separators",
+            ));
+        }
+        let mut records = self
+            .records
+            .lock()
+            .map_err(|_| io::Error::other("artifact store lock poisoned"))?;
+        self.discover_existing(&mut records)?;
+        Ok(records.get(id).map(|record| record.reference.clone()))
+    }
+
     fn cleanup_at(&self, now: u64) -> io::Result<Vec<ArtifactRef>> {
         let mut records = self
             .records
@@ -306,6 +321,31 @@ mod tests {
             .path
             .as_deref()
             .is_some_and(|path| path.starts_with(root.to_string_lossy().as_ref())));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn get_uses_opaque_ids_and_rediscovers_files() {
+        let (root, first) = store(10);
+        let artifact = first
+            .write_atomic(
+                "txt",
+                b"stable",
+                ArtifactType::Text,
+                Some("text/plain".into()),
+                false,
+            )
+            .unwrap();
+        assert_eq!(first.get(&artifact.id).unwrap(), Some(artifact.clone()));
+        assert!(first.get("../escape").is_err());
+        drop(first);
+
+        let data = DataRoot::initialize(root.clone()).unwrap();
+        let restarted = ArtifactStore::with_retention(data, 10);
+        assert_eq!(
+            restarted.get(&artifact.id).unwrap().unwrap().id,
+            artifact.id
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

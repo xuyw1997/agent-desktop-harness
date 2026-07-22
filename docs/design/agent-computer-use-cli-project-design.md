@@ -466,7 +466,10 @@ adh status
 adh version
 adh list-tools
 adh describe <tool>
-adh install mcp --client codex|claude|cursor
+adh install mcp --client codex|claude
+adh mcp status --client codex
+adh artifact get <artifact-id>
+adh artifact export <artifact-id> --output <path> [--force]
 adh python                              # persistent trusted REPL
 adh python --file workflow.py
 adh python --code "computer.list_windows()"
@@ -573,7 +576,8 @@ MCP 返回应尽量结构化：
 {
   "content": [
     {"type": "text", "text": "..."},
-    {"type": "image", "data": "..."}
+    {"type": "image", "data": "...", "mimeType": "image/png",
+     "_meta": {"adh/artifactId": "artifact_12", "adh/snapshotId": "snap_12"}}
   ],
   "structuredContent": {
     "cell_id": "cell_42",
@@ -586,6 +590,8 @@ MCP 返回应尽量结构化：
   }
 }
 ```
+
+MCP transport 每次最多内联最后一个非 redacted screenshot，且不把 base64 复制到 `structuredContent`。CLI transport 不内联图片；调用宿主使用 daemon-issued artifact id 通过 `adh artifact get/export` 消费同一文件。`export` 在 CLI host 进程内原子复制、默认拒绝覆盖并返回 SHA-256，禁止把 artifact id 当作路径或直接猜测 data-root 布局。
 
 Python code-first 默认提供 trusted Python，普通 Python 权限由 agent host/OS 决定；只有 `computer.*` 桌面动作进入 ADH 的 policy、dispatch、verification 和 event log。v1 policy 只允许或拒绝，不提供 ADH approval 流程。平台 dispatch 路径由 driver 自动选择并写入 canonical event log，不暴露 `path_hint`；`Observation.actions` 只包含 canonical `SecondaryAction(id, label)`。
 
@@ -1198,12 +1204,12 @@ agent-desktop-harness/
 - shared Python Execution Service
 - CLI `adh python` + MCP `start_session` / `run_python` / `reset_python` / `close_session`
 - `adhd.exe` authoritative unified session/worker registry；Execution Service 仅作为 CLI/MCP 共用 facade，同一 session 不排队 cell
-- first-usable Computer API：`connect`、`list_windows`、`get_window`、`launch_app`、`observe`、`click`、`type_text`、`press_key`、`scroll`
+- 当前 Windows Computer API：`connect`、`list_windows`、`get_window`、`launch_app`、`focus_window`、`observe`、`click`、`double_click`、`perform_secondary`、`type_text`、`set_value`、`press_key`、`scroll`、`drag`、`verify`
 - UIA tree + requested screenshot/tree artifacts
 - UIA semantic action + foreground SendInput fallback
 - foreground SendInput auto fallback with auditable action path
 - DPI/window coordinate mapping
-- `list_apps`、`focus_window`、`double_click`、`perform_secondary`、`set_value`、`drag`、`verify` 和 `observe(include_actions=True)` 明确 unavailable
+- `list_apps` 仍明确 unavailable；`observe(include_actions=True)` ready；`delivery=background` 与显式 `verify=tree|screenshot` 仍 unavailable
 - PostMessage、Robot library 与 RPA generator 不进入 M2 critical path
 
 ### M3: Packaging alpha
@@ -1212,7 +1218,7 @@ agent-desktop-harness/
 - npm staging package with local smoke test
 - Homebrew Cask draft with sha256 validation
 - macOS signing/notarization dry run
-- `adh install mcp --client codex|claude|cursor`
+- `adh install mcp --client codex|claude`
 - Windows alpha 只支持停止全部 ADH-owned processes 后完整 uninstall + reinstall，不包含 updater、原位 upgrade orchestration 或自动 rollback
 
 ### M4: RPA generator alpha

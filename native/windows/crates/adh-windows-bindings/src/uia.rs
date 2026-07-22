@@ -5,24 +5,28 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation8, IUIAutomation, IUIAutomationElement, IUIAutomationValuePattern,
+    CUIAutomation8, ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded,
+    ExpandCollapseState_PartiallyExpanded, IUIAutomation, IUIAutomationElement,
+    IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
     TreeScope_Subtree, UIA_AppBarControlTypeId, UIA_AutomationIdPropertyId,
     UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_CalendarControlTypeId,
     UIA_CheckBoxControlTypeId, UIA_ClassNamePropertyId, UIA_ComboBoxControlTypeId,
     UIA_ControlTypePropertyId, UIA_CustomControlTypeId, UIA_DataGridControlTypeId,
     UIA_DataItemControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
-    UIA_GroupControlTypeId, UIA_HeaderControlTypeId, UIA_HeaderItemControlTypeId,
-    UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId, UIA_IsEnabledPropertyId,
+    UIA_ExpandCollapsePatternId, UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId,
+    UIA_HeaderControlTypeId, UIA_HeaderItemControlTypeId, UIA_HyperlinkControlTypeId,
+    UIA_ImageControlTypeId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
     UIA_IsKeyboardFocusablePropertyId, UIA_IsOffscreenPropertyId, UIA_ListControlTypeId,
     UIA_ListItemControlTypeId, UIA_MenuBarControlTypeId, UIA_MenuControlTypeId,
     UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId,
     UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId, UIA_ScrollBarControlTypeId,
-    UIA_SeparatorControlTypeId, UIA_SliderControlTypeId, UIA_SpinnerControlTypeId,
-    UIA_SplitButtonControlTypeId, UIA_StatusBarControlTypeId, UIA_TabControlTypeId,
-    UIA_TabItemControlTypeId, UIA_TableControlTypeId, UIA_TextControlTypeId,
-    UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId, UIA_ToolBarControlTypeId,
-    UIA_ToolTipControlTypeId, UIA_TreeControlTypeId, UIA_TreeItemControlTypeId, UIA_ValuePatternId,
-    UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID,
+    UIA_SelectionItemPatternId, UIA_SeparatorControlTypeId, UIA_SliderControlTypeId,
+    UIA_SpinnerControlTypeId, UIA_SplitButtonControlTypeId, UIA_StatusBarControlTypeId,
+    UIA_TabControlTypeId, UIA_TabItemControlTypeId, UIA_TableControlTypeId, UIA_TextControlTypeId,
+    UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId, UIA_TogglePatternId,
+    UIA_ToolBarControlTypeId, UIA_ToolTipControlTypeId, UIA_TreeControlTypeId,
+    UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID,
 };
 
 use crate::{screen_rect_to_screenshot, NativeRect, PixelRect};
@@ -30,6 +34,12 @@ use crate::{screen_rect_to_screenshot, NativeRect, PixelRect};
 const MAX_NODES: usize = 10_000;
 const MAX_COMPACT_TEXT_BYTES: usize = 64 * 1024;
 const MAX_CAPTURE_ATTEMPTS: u32 = 3;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UiSecondaryAction {
+    pub id: String,
+    pub label: String,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiElement {
@@ -45,6 +55,8 @@ pub struct UiElement {
     pub enabled: bool,
     pub visible: bool,
     pub keyboard_focusable: bool,
+    pub focused: bool,
+    pub actions: Vec<UiSecondaryAction>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,7 +69,11 @@ pub struct UiTree {
     pub capture_attempts: u32,
 }
 
-pub fn read_control_tree(hwnd: isize, window_bounds: NativeRect) -> io::Result<UiTree> {
+pub fn read_control_tree(
+    hwnd: isize,
+    window_bounds: NativeRect,
+    include_actions: bool,
+) -> io::Result<UiTree> {
     let _com = ComApartment::initialize()?;
     // SAFETY: COM is initialized and the class/interface pairing is documented.
     let automation: IUIAutomation = unsafe {
@@ -88,19 +104,30 @@ pub fn read_control_tree(hwnd: isize, window_bounds: NativeRect) -> io::Result<U
             UIA_IsEnabledPropertyId,
             UIA_IsOffscreenPropertyId,
             UIA_IsKeyboardFocusablePropertyId,
+            UIA_HasKeyboardFocusPropertyId,
         ] {
             cache.AddProperty(property).map_err(windows_error)?;
         }
         cache
             .AddPattern(UIA_ValuePatternId)
             .map_err(windows_error)?;
+        if include_actions {
+            for pattern in [
+                UIA_InvokePatternId,
+                UIA_TogglePatternId,
+                UIA_ExpandCollapsePatternId,
+                UIA_SelectionItemPatternId,
+            ] {
+                cache.AddPattern(pattern).map_err(windows_error)?;
+            }
+        }
     }
 
     let mut previous_fingerprint = None;
     let mut latest = None;
     for attempt in 1..=MAX_CAPTURE_ATTEMPTS {
         let cached_root = unsafe { root.BuildUpdatedCache(&cache).map_err(windows_error)? };
-        let mut tree = cached_tree(&cached_root, window_bounds)?;
+        let mut tree = cached_tree(&cached_root, window_bounds, include_actions)?;
         let fingerprint = structural_fingerprint(&tree.elements);
         tree.capture_attempts = attempt;
         tree.structure_stable = previous_fingerprint.as_ref() == Some(&fingerprint);
@@ -115,15 +142,21 @@ pub fn read_control_tree(hwnd: isize, window_bounds: NativeRect) -> io::Result<U
 
 struct WalkState {
     window_bounds: NativeRect,
+    include_actions: bool,
     elements: Vec<UiElement>,
     raw_node_count: u64,
     compact_text: String,
     text_truncated: bool,
 }
 
-fn cached_tree(root: &IUIAutomationElement, window_bounds: NativeRect) -> io::Result<UiTree> {
+fn cached_tree(
+    root: &IUIAutomationElement,
+    window_bounds: NativeRect,
+    include_actions: bool,
+) -> io::Result<UiTree> {
     let mut state = WalkState {
         window_bounds,
+        include_actions,
         elements: Vec::new(),
         raw_node_count: 0,
         compact_text: String::new(),
@@ -192,6 +225,13 @@ fn walk_cached(
         value.CachedIsKeyboardFocusable()
     })
     .is_some_and(|value| value.as_bool());
+    let focused = property_or(element, |value| unsafe { value.CachedHasKeyboardFocus() })
+        .is_some_and(|value| value.as_bool());
+    let actions = if state.include_actions {
+        secondary_actions(element)
+    } else {
+        Vec::new()
+    };
     let item = UiElement {
         index,
         parent_index,
@@ -205,6 +245,8 @@ fn walk_cached(
         enabled,
         visible,
         keyboard_focusable,
+        focused,
+        actions,
     };
     append_compact(&item, state);
     state.elements.push(item);
@@ -230,6 +272,56 @@ fn walk_cached(
         walk_cached(&child, Some(index), depth.saturating_add(1), state)?;
     }
     Ok(())
+}
+
+fn secondary_actions(element: &IUIAutomationElement) -> Vec<UiSecondaryAction> {
+    let mut actions = Vec::new();
+    if unsafe {
+        element
+            .GetCachedPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+            .is_ok()
+    } {
+        actions.push(secondary_action("invoke", "Invoke"));
+    }
+    if unsafe {
+        element
+            .GetCachedPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+            .is_ok()
+    } {
+        actions.push(secondary_action("toggle", "Toggle"));
+    }
+    if let Ok(pattern) = unsafe {
+        element
+            .GetCachedPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+    } {
+        match unsafe { pattern.CachedExpandCollapseState() } {
+            Ok(value) if value == ExpandCollapseState_Collapsed => {
+                actions.push(secondary_action("expand", "Expand"));
+            }
+            Ok(value)
+                if value == ExpandCollapseState_Expanded
+                    || value == ExpandCollapseState_PartiallyExpanded =>
+            {
+                actions.push(secondary_action("collapse", "Collapse"));
+            }
+            _ => {}
+        }
+    }
+    if unsafe {
+        element
+            .GetCachedPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+            .is_ok()
+    } {
+        actions.push(secondary_action("select", "Select"));
+    }
+    actions
+}
+
+fn secondary_action(id: &str, label: &str) -> UiSecondaryAction {
+    UiSecondaryAction {
+        id: id.into(),
+        label: label.into(),
+    }
 }
 
 type StructuralFingerprint = Vec<(Option<u64>, String, Option<String>, Option<String>)>;
@@ -422,6 +514,8 @@ mod tests {
             enabled: true,
             visible: true,
             keyboard_focusable: false,
+            focused: false,
+            actions: Vec::new(),
         };
         let before = structural_fingerprint(&[root.clone()]);
         root.name = Some("Track B".into());
@@ -441,6 +535,8 @@ mod tests {
             enabled: true,
             visible: true,
             keyboard_focusable: false,
+            focused: false,
+            actions: Vec::new(),
         };
         assert_ne!(before, structural_fingerprint(&[root, scrollbar]));
     }
@@ -460,6 +556,8 @@ mod tests {
             enabled: true,
             visible: true,
             keyboard_focusable: false,
+            focused: false,
+            actions: Vec::new(),
         };
         let mut text = String::new();
         let mut truncated = false;
@@ -485,6 +583,8 @@ mod tests {
             enabled: true,
             visible: true,
             keyboard_focusable: false,
+            focused: false,
+            actions: Vec::new(),
         };
         let mut text = String::new();
         let mut truncated = false;
@@ -503,6 +603,7 @@ mod tests {
                 right: 1,
                 bottom: 1,
             },
+            false,
         )
         .is_err());
     }

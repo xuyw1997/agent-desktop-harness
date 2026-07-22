@@ -391,46 +391,51 @@ class Computer(Protocol):
 
 ### 4.1 Windows first-usable readiness
 
-Windows alpha 保留上述完整 Python 类型表面，但只把以下 9 个方法标记为 ready；readiness 随当前 `adh_version` 整体发布，不引入独立 profile version 或 `contract_version`：
+Windows alpha 保留上述完整 Python 类型表面。动作补全后，除 `list_apps` 外的 15 个方法均为 ready；readiness 随当前 `adh_version` 整体发布，不引入独立 profile version 或 `contract_version`：
 
 ```text
 connect
 list_windows
 get_window
 launch_app
+focus_window
 observe
 click
+double_click
+perform_secondary
 type_text
+set_value
 press_key
 scroll
+drag
+verify
 ```
 
 首版 Windows 语义：
 
 - `launch_app` 支持明确 executable name/path、canonical app id、Windows `aumid` 和不经 shell 解释的 `args`；不要求完整 installed-app inventory。
-- `observe` 完整支持 `include_tree/include_screenshot`；`include_actions=True` 尚未 ready。
+- `observe` 支持 `include_tree/include_screenshot`；`include_actions=True` 会采集可执行的 UIA secondary actions，并要求 `include_tree=True`。
 - `click` 支持 `ElementRef` 和窗口截图实际像素坐标。
+- `double_click` 使用带双击时序的 foreground pointer path，不把两次 semantic invoke 伪装成双击。
+- `perform_secondary` 只执行当前 snapshot 通过 `include_actions=True` 披露的 action id/label。
 - `type_text` 优先 UIA ValuePattern，必要时使用受审计 foreground keyboard。
+- `set_value` 只使用 UIA ValuePattern 直接替换，不退化为逐字符键盘输入。
 - `press_key` 支持单键、chord 和 key sequence；Windows first usable 不承诺 background keyboard injection。
 - `scroll` 支持 UIA ScrollPattern 或 foreground wheel，可在一个 Python cell 中用有界循环调用。
+- `drag` 使用窗口截图坐标执行一段连续的 foreground mouse-down/move/up 动作。
+- `focus_window` 显式恢复并激活窗口；`verify` 只观察一次并返回结构化匹配结果。
 - `delivery="auto"` 优先可靠 UIA semantic path，必要时进入受审计 foreground SendInput；`delivery="foreground"` 强制受审计 foreground path。
 - `delivery="background"` 尚未 ready，稳定抛 `background_unavailable`；首版不以 PostMessage background path 作为 ready 条件。
 - action 的 `verify="auto"` 与 `verify="none"` ready；显式 `verify="tree"` / `"screenshot"` 尚未 ready，返回 `platform_not_supported`。`auto` 可以在内部选择已实现的 UIA 或 screenshot verification，不承诺调用方指定 verification backend。
-- `click` ready forms 为 element 或 point；`type_text` ready forms 为 element 或当前窗口目标；`press_key` ready forms 为单键/chord `key` 或 sequence `keys`；`scroll` ready forms 为 element、point 或默认窗口中心。
+- `click/double_click` ready forms 为 element 或 point；`perform_secondary/set_value` 要求 element；`type_text` ready forms 为 element 或当前窗口目标；`press_key` ready forms 为单键/chord `key` 或 sequence `keys`；`scroll` ready forms 为 element、point 或默认窗口中心；`drag` 要求不同的 start/end point。
 
 以下方法在 Windows alpha 暂不 ready：
 
 ```text
 list_apps
-focus_window
-double_click
-perform_secondary
-set_value
-drag
-verify
 ```
 
-它们不得以 no-op/stub 返回成功。非动作方法返回 `platform_not_supported`；动作方法抛 `ADHActionError(code="unsupported_action")`。`observe(include_actions=True)`、`delivery="background"` 和显式 `verify="tree"/"screenshot"` 按上述稳定错误失败。daemon 的 capability registry 同时生成 method 与 option readiness metadata；调用方不得根据 CLI help、方法是否存在或一次偶然成功来推断 readiness。
+它不得以 no-op/stub 返回成功，而是返回 `platform_not_supported`。`delivery="background"` 和显式 `verify="tree"/"screenshot"` 按上述稳定错误失败。daemon 的 capability registry 同时生成 method 与 option readiness metadata；调用方不得根据 CLI help、方法是否存在或一次偶然成功来推断 readiness。
 
 ## 5. 应用、窗口与观察 API
 
@@ -873,6 +878,10 @@ MCP 默认只广告四个 execution tools。桌面操作仍通过 `run_python` �
 - `content`：由 `emit` 和 image/artifact adapter 生成的 MCP content blocks；`print` 只进入诊断用 stdout；
 - `structuredContent`：完整 `CellResult` JSON；
 - tool transport error 仅用于 MCP 协议/服务完全不可用；未捕获的 Python 异常或 `ADHActionError` 返回 `structuredContent.status="error"` 和标准 `ErrorInfo`。
+
+当 cell 创建 screenshot artifact 时，`content` 最多追加最后一个非 redacted screenshot image block。Windows `image/bmp` 在 adapter 中转为 `image/png`；image bytes 只存在于 image block，不得复制进 `structuredContent`。block `_meta` 携带同一 `artifact_id`，若 emitted observation 可确定 snapshot，则同时携带 `snapshot_id`。读取、转换或大小检查失败不会改变成功 cell 的 `status`，而是返回 textual tree fallback。
+
+CLI-only host 使用 `adh artifact get <id>` 获取 daemon 校验后的 `ArtifactRef`，使用 `adh artifact export <id> --output <path> [--force]` 原子导出并获得 size/SHA-256。artifact id 是 opaque identity，不接受路径；默认拒绝覆盖。
 
 ### 10.3 `reset_python`
 

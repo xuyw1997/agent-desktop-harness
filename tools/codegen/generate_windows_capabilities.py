@@ -66,6 +66,9 @@ def _rust_slice(items: list[str]) -> str:
 
 
 def _rust_pairs(items: dict[str, str]) -> str:
+    if len(items) == 1:
+        key, value = next(iter(items.items()))
+        return f"&[({json.dumps(key)}, {json.dumps(value)})]"
     return "&[\n" + "".join(
         f"    ({json.dumps(key)}, {json.dumps(value)}),\n" for key, value in items.items()
     ) + "]"

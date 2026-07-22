@@ -186,6 +186,20 @@ impl SnapshotStore {
                     retryable: true,
                     details: Default::default(),
                 })?,
+            actions: value
+                .get("actions")
+                .cloned()
+                .filter(|value| !value.is_null())
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|error| ErrorInfo {
+                    code: "serialization_failed".into(),
+                    message: error.to_string(),
+                    recovery: Some("restart_daemon".into()),
+                    retryable: true,
+                    details: Default::default(),
+                })?
+                .unwrap_or_default(),
         };
         record.pin_count = record.pin_count.saturating_add(1);
         record.last_accessed_at = epoch_seconds();

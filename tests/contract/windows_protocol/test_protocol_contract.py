@@ -9,7 +9,6 @@ import pytest
 from adh.ipc.windows_client import FakeTransport, WindowsPipeClient
 from adh.python_runtime.protocol import FrameDecoder, FramingError, encode_frame
 from adh.sdk import (
-    ADHActionError,
     ADHError,
     CellRequest,
     Computer,
@@ -164,7 +163,7 @@ def test_fake_transport_correlation_timeout_and_malformed_response() -> None:
         client.request("doctor")
 
 
-def test_computer_fake_transport_and_deferred_methods() -> None:
+def test_computer_fake_transport_and_only_list_apps_is_deferred() -> None:
     def handler(raw: bytes, timeout_ms: int) -> bytes:
         del timeout_ms
         request = decode_request(raw)
@@ -181,10 +180,57 @@ def test_computer_fake_transport_and_deferred_methods() -> None:
     with pytest.raises(ADHError) as error:
         computer.list_apps()
     assert error.value.info.code == "platform_not_supported"
-    with pytest.raises(ADHActionError) as error:
-        computer.double_click(WindowRef("notepad.exe", 1, None, None))
-    assert error.value.info.code == "unsupported_action"
-    assert error.value.result.ok is False
+
+
+def test_computer_completed_actions_and_verify_payloads() -> None:
+    requests = []
+
+    def handler(raw: bytes, timeout_ms: int) -> bytes:
+        del timeout_ms
+        request = decode_request(raw)
+        requests.append(request)
+        result = (
+            {
+                "ok": True,
+                "matched": True,
+                "attempts": 1,
+                "last_snapshot_id": "snap_verify",
+                "duration_ms": 7,
+                "error": None,
+            }
+            if request.method == "computer.verify"
+            else {"ok": True}
+        )
+        return encode_json({
+            "id": request.id, "adh_version": IDENTITY.adh_version, "runtime_id": IDENTITY.runtime_id,
+            "ok": True, "result": result, "error": None,
+        })
+
+    computer = Computer._from_client(WindowsPipeClient(FakeTransport(handler), IDENTITY))
+    window = WindowRef("notepad.exe", 1, "Untitled - Notepad", 1234)
+    element = ElementRef("snap_1", 4)
+
+    assert computer.focus_window(window).ok
+    assert computer.double_click(window, element=element, verify="none").ok
+    assert computer.perform_secondary(window, element=element, action="invoke", verify="none").ok
+    assert computer.set_value(window, "replacement", element=element, verify="none").ok
+    assert computer.drag(window, start=(10, 20), end=(30, 40), verify="none").ok
+    verified = computer.verify(window, {"text_visible": "replacement"})
+    assert verified.ok and verified.matched and verified.attempts == 1
+    assert verified.last_snapshot_id == "snap_verify"
+
+    assert [request.method for request in requests] == [
+        "computer.focus_window",
+        "computer.double_click",
+        "computer.perform_secondary",
+        "computer.set_value",
+        "computer.drag",
+        "computer.verify",
+    ]
+    assert requests[2].params["action"] == "invoke"
+    assert requests[3].params["value"] == "replacement"
+    assert requests[4].params["start"] == {"x": 10.0, "y": 20.0}
+    assert requests[5].params["condition"] == {"text_visible": "replacement"}
 
 
 def test_generated_method_inventory_matches_public_surface() -> None:
@@ -193,5 +239,5 @@ def test_generated_method_inventory_matches_public_surface() -> None:
         "click", "double_click", "perform_secondary", "type_text", "set_value", "press_key", "scroll", "drag", "verify",
     }
     assert READY_METHODS | set(UNAVAILABLE_METHODS) == expected
-    assert len(READY_METHODS) == 9
+    assert len(READY_METHODS) == 15
     assert all(hasattr(Computer, name) for name in expected)

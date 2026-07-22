@@ -1,11 +1,12 @@
 # ADH Windows Codex 集成测试问题记录
 
-状态：Stage 8 CLI/session 修复已完成；screenshot/artifact、应用发现等独立问题仍 Open
+状态：Stage 8 CLI/session 与 Stage 10 MCP/screenshot/artifact 修复项已关闭；应用发现等独立问题仍 Open
 发现日期：2026-07-20
+最后核对时间：2026-07-21 20:54:30 +08:00
 触发测试：`codex://threads/019f7f64-87d8-75d3-b665-e60e8f83b045`
 范围：Windows CLI、Python execution session、persistent worker、Codex CLI 接入效率
 
-完成记录（2026-07-21）：P0-1～P0-4 与 P1-1 对应的 Stage 8 修复已经通过真实跨进程、故障、性能、dev install 和 release packaging gate。独立 CLI 现在默认复用 daemon-owned current session 与同一 worker；12-cell benchmark 的外层时间由约 84 秒降至约 2.47 秒。P0-5～P0-7 以及应用发现、图片传递和 host artifact consumption 不属于该 CLI lifecycle 修复，继续保持开放。
+完成记录（最后核对：2026-07-21 20:54:30 +08:00）：P0-1～P0-5、P0-7、P1-1、P1-3 与 P2-1 已关闭。Stage 8 修复已经通过真实跨进程、故障、性能、dev install 和 release packaging gate；Stage 10 已完成 Codex MCP 注册/四工具探针、MCP PNG image content 与 CLI artifact get/export 合同，并通过 installed payload 端到端验收。P0-6、P1-2、P1-4～P1-6 仍未完全关闭，其中 P1-2 和 P1-6 为部分修复。
 
 ## 1. 文档目的
 
@@ -75,6 +76,8 @@
 
 ### P0-1：实现没有满足 daemon-owned persistent worker 设计
 
+**状态：已关闭（2026-07-21 19:47:47 +08:00）。** Stage 8 已将 session registry、worker lifecycle、execution lease、generation 和 canonical cell execution 收归 daemon；CLI/MCP adapter 只作为薄客户端。以下内容保留为修复前问题基线。
+
 设计文档要求：
 
 - `session_id` 同时标识桌面状态、事件、artifact、唯一 worker 和 Python globals；
@@ -87,6 +90,8 @@
 结果：persistent worker 的实际生命周期仍依赖当前 CLI/MCP Python adapter 进程，而不是 daemon。
 
 ### P0-2：每次非交互 CLI 调用默认创建并关闭临时 session
+
+**状态：已关闭（2026-07-21 19:47:47 +08:00）。** 非交互 CLI 默认复用 daemon-owned current session；只有显式 `--ephemeral` 才创建并在调用结束后关闭隔离 session。以下内容保留为修复前问题基线。
 
 当前 `adh python --code` / `--file` 在没有 `--session` 时执行：
 
@@ -102,6 +107,8 @@ process exit
 这种默认行为适合单次脚本，不适合 Agent 的 observe/action/observe 多步工作流。
 
 ### P0-3：显式复用 `session_id` 仍不能跨 CLI 进程复用 Python globals
+
+**状态：已关闭（2026-07-21 19:47:47 +08:00）。** 不同 `adh.exe` 进程 attach 同一 session 时会复用同一 daemon-supervised worker、generation 和 Python globals。以下内容保留为修复前问题基线。
 
 当前虽然支持：
 
@@ -123,6 +130,8 @@ adh python --session <session_id> --code "..."
 
 ### P0-4：现有测试没有覆盖跨进程 session 复用
 
+**状态：已关闭（2026-07-21 19:47:47 +08:00）。** 已新增真实多进程 CLI conformance，覆盖 globals、worker PID/generation、reset、close、busy、timeout、crash、daemon restart、ephemeral 和性能回归。以下内容保留为修复前测试缺口。
+
 `tests/contract/windows_protocol/test_stage6_execution.py` 中的 globals persistence 测试在同一个 `PythonExecutionService` 对象内连续调用两次 `run_python()`，因此只能证明同一个 adapter 进程内的 `TrustedWorker` 能保存 globals。
 
 当前缺少以下关键测试：
@@ -134,6 +143,8 @@ adh python --session <session_id> --code "..."
 这导致 Stage 6 的 persistent session gate 在实现偏离设计时仍然能够通过。
 
 ### P0-5：测试会话没有加载 ADH MCP 工具
+
+**状态：已关闭（2026-07-21 20:54:30 +08:00）。** `refresh.cmd` 现在把 installed `adh.exe mcp` 注册到 Codex user config；`adh mcp status --client codex --scope user` 会同时验证配置和真实 `initialize/tools/list`，并已确认 inventory 严格为 `start_session`、`run_python`、`reset_python`、`close_session`。native MCP 入口可在 daemon 未启动时自动拉起服务。已运行中的 Codex host 不热加载 MCP 配置，安装后仍需重启 Codex 或新建任务刷新工具清单。
 
 测试会话中没有出现 `start_session`、`run_python`、`reset_python`、`close_session` 四个 ADH MCP 工具。模型因此只能通过 shell 执行 `adh python --code`，持久 MCP connection 和 default session 完全没有发挥作用。
 
@@ -170,6 +181,8 @@ adh python --session <session_id> --code "..."
 
 ### P0-7：截图实际上没有传给模型
 
+**状态：已关闭（2026-07-21 20:54:30 +08:00）。** MCP `run_python` 现在把最新非 redacted screenshot artifact 转成单个标准 PNG image block；base64 不重复进入 `structuredContent`，image metadata、`CellResult.artifacts` 和 emitted observation 共享同一 artifact/snapshot identity。缺失、损坏、不支持或超限图片保留 cell 结果并返回 textual tree fallback。Windows STDIO 已强制 UTF-8，避免 UIA 私用区字符在中文系统的 GBK stdout 上导致 MCP 崩溃。真实 installed MCP/Notepad 验收已收到并解码 PNG。
+
 本次 ADH observation 返回的是本地 BMP artifact/path。模型两次调用 `view_image`，两次都因为 Windows sandbox 包装或路径读取失败而没有获得图片；把 BMP 复制到当前 task 目录后仍然失败。因此，这次任务中模型实际主要依赖 accessibility tree 和文本输出进行判断，没有看到 ADH 截图像素。
 
 这会造成两个直接影响：
@@ -195,6 +208,8 @@ adh python --session <session_id> --code "..."
 - 同一截图不应既作为大型 base64 塞进 structured JSON，又重复作为 image content 返回。
 
 ### P1-1：每个 CLI cell 都承担完整冷启动成本
+
+**状态：已关闭（2026-07-21 19:47:47 +08:00）。** Stage 8 已实现 native CLI fast path，cell 请求由 `adh.exe` 直接发往 daemon，不再为每次调用启动 embedded Python adapter；12-cell 外层开销实测约 2.47 秒。以下内容保留为修复前性能基线。
 
 当前一次 `adh python --code` 的主要启动链为：
 
@@ -234,6 +249,8 @@ Codex shell tool
 需要明确 compact/default 输出与显式 full/debug 输出的边界，并优先通过 `emit()` 返回后续决策真正需要的字段。
 
 ### P1-3：CLI 使用指引鼓励了多次 one-shot 调用
+
+**状态：已关闭（2026-07-21 19:47:47 +08:00）。** CLI README、开发文档和分发 skill 已明确：普通 `--code/--file` 跨进程复用 current session，并行任务使用显式 session，真正一次性隔离执行使用 `--ephemeral`，任务结束按需 reset/close。以下内容保留为修复前指引缺口。
 
 面向 Agent 的 skill/开发指引允许非交互场景直接使用：
 
@@ -297,6 +314,8 @@ adh python --code <code> --json
 - observe 默认只 emit 候选元素、必要文本和 artifact reference，禁止无目的 `emit(state)`。
 
 ### P2-1：本地 artifact 路径缺少稳定的宿主读取合同
+
+**状态：已关闭（2026-07-21 20:54:30 +08:00）。** daemon 新增按 opaque artifact id 查询的 `artifact.get`，并能在重启后重新发现自身 data root 中的 artifact；CLI 新增 `adh artifact get <id>` 与 `adh artifact export <id> --output <path> [--force]`。export 由 daemon 验证 source，原子复制到宿主指定路径，默认拒绝覆盖，并返回导出路径、大小和 SHA-256；CLI 不再要求 Agent 猜测内部 data-root 路径。
 
 除了 P0-7 的 MCP image content 缺失外，CLI 路径本身也缺少稳定的 artifact consumption contract。需要确认：
 
@@ -430,11 +449,14 @@ current session 应由 daemon 管理，并按 Windows user SID + Terminal Sessio
 
 ### Work package 7：修复 MCP 注册与图片返回
 
-- 开发安装/status 明确报告 MCP 是否注册；
-- 增加 Codex MCP 配置和四工具 inventory probe；
-- `run_python` 将主 screenshot artifact 返回为 image content；
-- 添加图片格式转换、大小限制、失败 fallback 和生命周期测试；
-- 保证 text、structured content 和 image content 使用同一 snapshot/result。
+- [x] 开发安装/status 明确报告 MCP 是否注册；
+- [x] 增加 Codex MCP 配置和四工具 inventory probe；
+- [x] `run_python` 将主 screenshot artifact 返回为 image content；
+- [x] 添加图片格式转换、大小限制、失败 fallback 和生命周期测试；
+- [x] 保证 text、structured content 和 image content 使用同一 snapshot/result；
+- [x] 增加 `adh artifact get/export`，让 CLI host 按 daemon artifact id 稳定消费文件。
+
+Stage 10 已于 2026-07-21 20:54:30 +08:00 通过 exit gate；P0-5、P0-7 与 P2-1 关闭。
 
 ### Work package 8：补齐应用发现
 
@@ -542,6 +564,10 @@ adh python --code "'value' in globals()"
 ### 7.11 QQ 音乐 UIA scrollbar 与快照一致性
 
 **状态：已修复并关闭。** 原逐节点 live `FindAll(TreeScope_Children)` 会跨多个时刻读取动态 UIA tree，QQ 音乐对比中遗漏一个 scrollbar 和一个 pane。修复改用 CUIAutomation8 Raw View subtree cache；最多三轮比较结构 fingerprint，成功时返回稳定快照，持续变化时返回最后一轮完整快照并显式标记不稳定。新增 opt-in `ADH_RUN_QQMUSIC_INTEGRATION=1` live regression，要求当前可滚动 QQ 音乐主窗口保留 scrollbar、报告一致性字段并可创建 ElementRef。安装后的 CLI 实测返回 290 个节点、`scrollbar` index 235、`capture_attempts=2`、`structure_stable=true`。
+
+### 7.12 Windows 动作补全
+
+**状态：已修复并关闭。** capability inventory 已从 9 个 ready method 扩展为 15 个，仅保留 `list_apps` deferred。`focus_window`、`double_click`、`perform_secondary`、`set_value`、`drag`、`verify` 与 `observe(include_actions=True)` 已接入 daemon-owned CLI 路径：secondary actions 从同一次 cached Raw View snapshot 披露并校验；`set_value` 只走 ValuePattern；double-click/drag 走受审计 foreground SendInput；`verify` 只观察一次。Rust workspace、Python 全量测试、完整 refresh 和记事本真实 CLI 闭环均已通过。
 
 ## 8. 完成标准
 

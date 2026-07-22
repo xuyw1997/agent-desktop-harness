@@ -52,11 +52,28 @@ def build_parser() -> argparse.ArgumentParser:
     close = python_session_sub.add_parser("close")
     close.add_argument("session_id", nargs="?")
 
-    sub.add_parser("mcp", help="Serve the four ADH Python execution tools over MCP stdio.")
+    mcp = sub.add_parser("mcp", help="Serve or inspect the four ADH Python execution tools.")
+    mcp.add_argument("mcp_command", nargs="?", choices=("status",))
+    mcp.add_argument("--client", choices=("codex", "claude"), default="codex")
+    mcp.add_argument("--scope", choices=("user", "project"), default="user")
+    mcp.add_argument("--config", type=Path)
+    mcp.add_argument("--no-probe", action="store_true")
     install = sub.add_parser("install")
     install_sub = install.add_subparsers(dest="install_command")
     install_mcp = install_sub.add_parser("mcp")
     install_mcp.add_argument("--config", type=Path)
+    install_mcp.add_argument("--client", choices=("codex", "claude"), default="codex")
+    install_mcp.add_argument("--scope", choices=("user", "project"), default="user")
+    install_mcp.add_argument("--no-probe", action="store_true")
+
+    artifact = sub.add_parser("artifact", help="Inspect or export daemon-owned artifacts by id.")
+    artifact_sub = artifact.add_subparsers(dest="artifact_command")
+    artifact_get = artifact_sub.add_parser("get")
+    artifact_get.add_argument("artifact_id")
+    artifact_export = artifact_sub.add_parser("export")
+    artifact_export.add_argument("artifact_id")
+    artifact_export.add_argument("--output", required=True, type=Path)
+    artifact_export.add_argument("--force", action="store_true")
 
     dev = sub.add_parser("dev")
     dev_sub = dev.add_subparsers(dest="dev_command")
@@ -353,14 +370,42 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "python":
         raise SystemExit(handle_python(args, parser))
     if args.command == "mcp":
+        if args.mcp_command == "status":
+            from .mcp.install import mcp_status
+
+            result = mcp_status(
+                args.config,
+                client=args.client,
+                scope=args.scope,
+                probe=not args.no_probe,
+            )
+            emit(result, as_json=True)
+            raise SystemExit(0 if result["ok"] else 1)
         from .mcp.server import serve_stdio
 
         raise SystemExit(serve_stdio())
     if args.command == "install" and args.install_command == "mcp":
         from .mcp.install import install_mcp_config
 
-        emit(install_mcp_config(args.config), as_json=True)
-        raise SystemExit(0)
+        result = install_mcp_config(
+            args.config,
+            client=args.client,
+            scope=args.scope,
+            probe=not args.no_probe,
+        )
+        emit(result, as_json=True)
+        raise SystemExit(0 if result["ok"] else 1)
+    if args.command == "artifact":
+        from .artifact_service import ArtifactService
+
+        service = ArtifactService()
+        if args.artifact_command == "get":
+            emit(service.get(args.artifact_id), as_json=True)
+            raise SystemExit(0)
+        if args.artifact_command == "export":
+            emit(service.export(args.artifact_id, args.output, force=args.force), as_json=True)
+            raise SystemExit(0)
+        parser.error("missing artifact command")
     parser.print_help()
 
 

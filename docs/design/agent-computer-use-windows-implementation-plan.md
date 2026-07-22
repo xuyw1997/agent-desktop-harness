@@ -17,7 +17,7 @@ backlog 中列出的代码位置是规范性目标路径；目录尚不存在时
 
 ## 1. 目标与边界
 
-Stage 1–6 完成 Windows M2 Python code-first first usable；Stage 7 完成 Windows x64 packaging alpha；Stage 8 修复并锁定以 CLI 为主入口的跨进程 persistent session、daemon-owned worker 与 native fast path。最终用户入口固定为：
+Stage 1–6 完成 Windows M2 Python code-first first usable；Stage 7 完成 Windows x64 packaging alpha；Stage 8 修复并锁定以 CLI 为主入口的跨进程 persistent session、daemon-owned worker 与 native fast path；Stage 9 补齐既有公共合同中的 Windows 动作。最终用户入口固定为：
 
 ```text
 CLI: adh python
@@ -347,6 +347,8 @@ Windows 适用的 canonical smoke 必须全部通过：`S0-01`、`S0-02`、`S1-0
 
 first-usable public surface 固定为 `connect`、`list_windows`、`get_window`、`launch_app`、`observe`、`click`、`type_text`、`press_key`、`scroll`。ready options 固定为 `delivery=auto|foreground`、`verify=auto|none` 及 reference 中的 target forms；`delivery=background`、显式 `verify=tree|screenshot`、`list_apps`、`focus_window`、`double_click`、`perform_secondary`、`set_value`、`drag`、`verify` 与 `observe(include_actions=True)` 保持明确 unavailable。
 
+以上是 Stage 6/7 first-usable 的历史 gate；Stage 9 完成后由下文的新 capability inventory 覆盖，不再代表当前 readiness。
+
 `S1-07` 必须是成功路径：CLI/MCP 均为 `status=ok`、`error=null`、至少一个 completed child action、`has_side_effects=true`、`partial_effects=false`，且 child event ids 能在各自 canonical log 中解析。每个 case 必须产生 machine-readable result、canonical event log、artifact references、cleanup result、`adh_version` 和 `runtime_id`。event conformance 使用 Windows M2 profile，只 gate identity、cell/action/observe 分类与 ordering、partial effects、policy deny、timeout、artifact、redaction/durability 和 unknown-field handling；Robot/RPA events 不进入 M2。至此完成 Windows M2 first usable。
 
 ## 10. Stage 7：Windows x64 Packaging Alpha
@@ -505,6 +507,60 @@ Stage 8 gate 通过后，才可以恢复“Stage 5/6 persistent worker 已完整
 - dev install、canonical unsigned-alpha payload、ZIP 和 npm 已重新生成并验证；payload 为 4678 个文件，skill 只依赖 `SKILL.md` 与 references，不再分发 `agents/openai.yaml`。
 
 本记录只关闭 Stage 8 CLI/persistent-session 修复；Codex host 的 screenshot/image content transport、应用发现和其他独立问题仍由对应设计工作项跟踪。
+
+## 11.7 Stage 9：补齐 Windows 动作合同
+
+状态：`gate_passed`（2026-07-21）。
+
+目标：实现先前 deferred 的 `focus_window`、`double_click`、`perform_secondary`、`set_value`、`drag`、`verify`，并启用 `observe(include_actions=True)`。`list_apps` 仍独立留在应用发现 backlog；`delivery=background` 与显式 `verify=tree|screenshot` 不在本 stage 扩围。
+
+| ID | 工作 | 代码位置 | 必须测试 |
+|---|---|---|---|
+| W9.1 | 扩展 daemon/driver action protocol 与 capability inventory | `adh-protocol`、daemon router、generated capability files | 15 个 ready method；仅 `list_apps` deferred；Rust/Python inventory 无 drift |
+| W9.2 | 实现显式窗口聚焦、真实 pointer 双击与连续拖动 | Windows bindings/driver | 前台切换被验证；双击不退化为两次 Invoke；拖动始终释放左键 |
+| W9.3 | 采集并执行 snapshot 披露的 secondary action | UIA cached Raw View、snapshot store、daemon resolver | action id/label 大小写不敏感匹配；未披露 action 稳定返回 `unsupported_action` |
+| W9.4 | 实现结构化 `set_value` | UIA ValuePattern | 直接替换并可验证；不支持 ValuePattern 时不做键盘 fallback |
+| W9.5 | 实现单次观察的结构化 `verify` | daemon router、Python SDK | 六种 v1 condition；不匹配返回 `ok=true, matched=false, attempts=1` |
+| W9.6 | 同步 SDK、CLI worker、packaged conformance、reference 与分发 skill | Python SDK、tests、docs、`skills/adh/` | direct SDK/CLI 调用一致；开发安装和 release payload 包含同一能力表 |
+
+Stage 9 exit gate：
+
+- `focus_window` 使用 `SetForegroundWindow`/`AttachThreadInput` 路径，并记录 foreground before/after；
+- `double_click` 和 `drag` 只使用窗口截图坐标或 snapshot 元素 bounds，执行前必须通过 policy/foreground gate；
+- `observe(include_actions=True)` 从同一次 cached Raw View observation 生成 actions，`perform_secondary` 只能执行该 snapshot 披露的 id/label；
+- `set_value` 仅使用 UIA ValuePattern，`verify=auto` 校验最终值；
+- `verify` 恰好触发一次 tree observation，支持 `text_visible`、`tree_contains`、`window_title_contains`、`element_exists`、`element_enabled`、`element_focused`；
+- Python contract、Rust workspace、Notepad packaged conformance 与动作事件测试通过后，Stage 9 才能标记 `gate_passed`。
+
+完成证据：Rust workspace tests 全部通过（daemon 27、protocol contract 8、Windows bindings 28、driver 3）；Python 全量 `68 passed, 8 skipped`；skill validator 通过；完整 `refresh.cmd` 成功；安装后的 CLI 在记事本新标签页真实执行并返回 `perform_secondary/focus_window/set_value/double_click/drag ok=true`，`verify attempts=1, matched=true`。
+
+## 11.8 Stage 10：Codex MCP 注册与图片/artifact transport
+
+状态：`gate_passed`（2026-07-21 20:54:30 +08:00）。
+
+目标：关闭集成测试问题 P0-5、P0-7 与 P2-1，使 Windows 开发安装能把 ADH 作为本地 STDIO MCP server 注册到 Codex、验证四工具 inventory，并让 observation screenshot 以真正的 MCP image content 进入模型；CLI-only host 通过稳定 artifact id 导出同一份 daemon-owned artifact，不再猜测或复制内部 data-root 路径。
+
+合同：
+
+- `adh install mcp --client codex --scope user|project` 写入 Codex `config.toml` 的 `[mcp_servers.adh]`，command 必须是当前安装 identity 下的绝对 `adh.exe`，args 固定为 `["mcp"]`；重复安装幂等，不破坏其他配置。
+- `adh mcp` 无子命令时仍启动 STDIO server；`adh mcp status --client codex` 同时检查配置和真实 server `tools/list`，inventory 必须且只能为 `start_session/run_python/reset_python/close_session`。
+- Windows dev `refresh` 安装 CLI/runtime/skill 后同步注册 user-scoped Codex MCP，并在 verify 阶段执行 status probe；使用者需重启 Codex host 才能刷新工具清单。
+- worker 将 cell 内 daemon 创建的 artifact refs 汇总到 `CellResult.artifacts`，按 artifact id 去重；MCP adapter 选择最后一个非 redacted screenshot artifact 作为主图。
+- MCP `run_python` 的 `content` 同时返回 bounded text summary 与一个标准 image block；图片数据只出现在 image block，不进入 `structuredContent`。Windows BMP 在 adapter 内确定性转为 PNG；图片缺失、过大、损坏或不可读时保留结构化结果并返回明确 textual fallback，不把成功 cell 伪装成失败。MCP STDIO 固定使用 UTF-8，不能继承中文 Windows 上的 GBK code page。
+- image block、`CellResult.artifacts` 与 emitted observation 必须引用同一 daemon artifact id；单次 tool result 最多内联一个主截图，避免多个 observation 造成无界图片输出。
+- CLI 提供 `adh artifact get <id>` 与 `adh artifact export <id> --output <path>`；get 返回规范 `ArtifactRef`，export 从 daemon 校验后的 artifact path原子复制到 host 指定路径并返回 exported path、size 与 sha256。默认拒绝覆盖，显式 `--force` 才可替换。
+- artifact id 不能解释为路径；daemon 只允许查询自己 data root 中已登记或可重新发现的直接子文件，CLI 不接受任意 source path。
+
+Stage 10 exit gate：
+
+- Codex user/project config 安装、幂等更新、其他配置保留和错误配置诊断测试通过；
+- 真实 installed `adh.exe mcp` 初始化和 `tools/list` probe 返回且只返回四个工具；
+- MCP adapter 对 BMP→PNG、image content、单图选择、去重、size limit 和 textual fallback 的合同测试通过；
+- CLI artifact get/export 覆盖不存在、拒绝覆盖、`--force`、hash/size 一致与 daemon restart 后重新发现；
+- 完整 refresh 在沙箱外通过，`adh mcp status --client codex` 报告 configured/probe/inventory 全部 ready；
+- Codex 重启后的新任务中四个 ADH 工具可见，并能通过 `run_python` 实际收到一张可解码 screenshot。
+
+验证证据（2026-07-21 20:54:30 +08:00）：聚焦 Python contract `9 passed`；完整 Python suite `76 passed, 9 skipped`；Rust workspace 共 67 项通过；`refresh.cmd` 五阶段通过；installed `adh.exe mcp status --client codex --scope user` 返回 configured/probe ready 且 inventory 精确为四工具；真实 installed MCP/Notepad transport 测试 `1 passed`，收到可解码 PNG，并以同一 artifact id 通过 CLI 导出 BMP、校验 size 与 SHA-256。Codex host 需在安装后重启或新建任务以重新加载 MCP 工具清单。
 
 ## 12. Canonical Smoke 映射
 

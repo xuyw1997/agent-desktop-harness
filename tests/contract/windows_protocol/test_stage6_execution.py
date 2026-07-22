@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 from adh.ipc.windows_client import FakeTransport, WindowsPipeClient
+from adh.python_runtime.bindings import CapabilityClient, CapabilityContext
 from adh.python_runtime.cell_compiler import compile_cell
 from adh.python_runtime.execution_service import PythonExecutionService
 from adh.python_runtime.serializer import serialize_value
@@ -241,6 +242,66 @@ def test_output_is_bounded_and_serialization_errors_are_structured() -> None:
     assert len(bounded["stdout"]) == 64 * 1024
     assert unsupported["status"] == "error"
     assert unsupported["error"]["code"] == "serialization_failed"
+
+
+def test_worker_collects_daemon_artifacts_once_for_cell_transport() -> None:
+    artifact = {
+        "id": "artifact-image",
+        "kind": "image",
+        "media_type": "image/bmp",
+        "path": r"C:\data\artifact-image.bmp",
+        "size_bytes": 42,
+        "sha256": None,
+        "redacted": False,
+        "truncated": False,
+    }
+
+    class ChildDaemon:
+        def request(self, method: str, params: dict[str, object]) -> dict[str, object]:
+            assert method == "python.child"
+            return {
+                "id": params["id"],
+                "ok": True,
+                "event_id": "event-observe",
+                "is_action": False,
+                "result": {
+                    "session_id": "session-artifact",
+                    "snapshot_id": "snapshot-artifact",
+                    "platform": "windows",
+                    "window": {"app": "notepad.exe", "id": "window-1", "title": "Notepad", "pid": 42},
+                    "screen": None,
+                    "tree": None,
+                    "elements": [],
+                    "element_count": 0,
+                    "raw_node_count": 0,
+                    "text_truncated": False,
+                    "artifacts": [artifact, artifact],
+                    "structure_stable": None,
+                    "capture_attempts": 0,
+                },
+            }
+
+    capability = CapabilityClient.for_daemon(
+        ChildDaemon(),
+        CapabilityContext("session-artifact", 1, "cell-artifact", "token"),
+    )
+    worker = TrustedWorker(
+        adh_version=IDENTITY.adh_version,
+        runtime_id=IDENTITY.runtime_id,
+        session_id="session-artifact",
+        generation=1,
+    )
+    result = worker.execute(
+        CellRequest(
+            "from adh.sdk.models import WindowRef\n"
+            "state = computer.observe(WindowRef('notepad.exe', 'window-1', 'Notepad', 42))\n"
+            "emit(state)"
+        ),
+        cell_id="cell-artifact",
+        capability=capability,
+    )
+    assert result["status"] == "ok"
+    assert result["artifacts"] == [artifact]
 
 
 def test_separate_facades_attach_the_same_daemon_worker() -> None:

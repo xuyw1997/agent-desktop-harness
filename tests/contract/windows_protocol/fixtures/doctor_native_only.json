@@ -73,31 +73,36 @@
         "list_windows",
         "get_window",
         "launch_app",
+        "focus_window",
         "observe",
         "click",
+        "double_click",
+        "perform_secondary",
         "type_text",
+        "set_value",
         "press_key",
-        "scroll"
+        "scroll",
+        "drag",
+        "verify"
       ],
       "unavailable_methods": {
-        "list_apps": "not_in_windows_first_usable",
-        "focus_window": "not_in_windows_first_usable",
-        "double_click": "not_in_windows_first_usable",
-        "perform_secondary": "not_in_windows_first_usable",
-        "set_value": "not_in_windows_first_usable",
-        "drag": "not_in_windows_first_usable",
-        "verify": "not_in_windows_first_usable"
+        "list_apps": "not_in_windows_first_usable"
       },
       "ready_options": {
         "action.delivery": ["auto", "foreground"],
         "action.verify": ["auto", "none"],
+        "observe.include_actions": ["false", "true"],
         "click.target": ["element", "point"],
+        "double_click.target": ["element", "point"],
+        "perform_secondary.target": ["element_action"],
         "type_text.target": ["element", "window"],
+        "set_value.target": ["element"],
         "press_key.input": ["key", "keys"],
-        "scroll.target": ["element", "point", "window_center"]
+        "scroll.target": ["element", "point", "window_center"],
+        "drag.target": ["point_pair"],
+        "verify.condition": ["text_visible", "tree_contains", "window_title_contains", "element_exists", "element_enabled", "element_focused"]
       },
       "unavailable_options": {
-        "observe.include_actions": "not_in_windows_first_usable",
         "action.delivery.background": "not_in_windows_first_usable",
         "action.verify.tree": "not_in_windows_first_usable",
         "action.verify.screenshot": "not_in_windows_first_usable"

@@ -7,29 +7,34 @@
     {"name": "list_windows", "readiness": "ready", "capability": "windows.windows.list"},
     {"name": "get_window", "readiness": "ready", "capability": "windows.windows.get"},
     {"name": "launch_app", "readiness": "ready", "capability": "windows.launch_app"},
-    {"name": "focus_window", "readiness": "unavailable", "reason": "not_in_windows_first_usable"},
+    {"name": "focus_window", "readiness": "ready", "capability": "windows.focus_window"},
     {"name": "observe", "readiness": "ready", "capability": "windows.observe"},
     {"name": "click", "readiness": "ready", "capability": "windows.click"},
-    {"name": "double_click", "readiness": "unavailable", "reason": "not_in_windows_first_usable"},
-    {"name": "perform_secondary", "readiness": "unavailable", "reason": "not_in_windows_first_usable"},
+    {"name": "double_click", "readiness": "ready", "capability": "windows.double_click"},
+    {"name": "perform_secondary", "readiness": "ready", "capability": "windows.perform_secondary"},
     {"name": "type_text", "readiness": "ready", "capability": "windows.type_text"},
-    {"name": "set_value", "readiness": "unavailable", "reason": "not_in_windows_first_usable"},
+    {"name": "set_value", "readiness": "ready", "capability": "windows.set_value"},
     {"name": "press_key", "readiness": "ready", "capability": "windows.key_press"},
     {"name": "scroll", "readiness": "ready", "capability": "windows.scroll"},
-    {"name": "drag", "readiness": "unavailable", "reason": "not_in_windows_first_usable"},
-    {"name": "verify", "readiness": "unavailable", "reason": "not_in_windows_first_usable"}
+    {"name": "drag", "readiness": "ready", "capability": "windows.drag"},
+    {"name": "verify", "readiness": "ready", "capability": "windows.verify"}
   ],
   "options": {
     "ready": {
       "action.delivery": ["auto", "foreground"],
       "action.verify": ["auto", "none"],
+      "observe.include_actions": ["false", "true"],
       "click.target": ["element", "point"],
+      "double_click.target": ["element", "point"],
+      "perform_secondary.target": ["element_action"],
       "type_text.target": ["element", "window"],
+      "set_value.target": ["element"],
       "press_key.input": ["key", "keys"],
-      "scroll.target": ["element", "point", "window_center"]
+      "scroll.target": ["element", "point", "window_center"],
+      "drag.target": ["point_pair"],
+      "verify.condition": ["text_visible", "tree_contains", "window_title_contains", "element_exists", "element_enabled", "element_focused"]
     },
     "unavailable": {
-      "observe.include_actions": "not_in_windows_first_usable",
       "action.delivery.background": "not_in_windows_first_usable",
       "action.verify.tree": "not_in_windows_first_usable",
       "action.verify.screenshot": "not_in_windows_first_usable"

@@ -37,6 +37,18 @@ If capture or the accessibility tree fails, inspect Doctor output and the
 reported recovery. Do not substitute an unrelated screenshot or input tool,
 because that would bypass ADH policy and event logging.
 
+For Codex MCP readiness, run:
+
+```powershell
+adh mcp status --client codex --scope user
+```
+
+The status is ready only when the configured command points to the current
+installed ADH identity and a real STDIO `tools/list` probe returns exactly four
+tools. Restart Codex after installation or refresh. If MCP image transport
+reports a fallback, continue from the tree and do not repeatedly read the same
+internal artifact path; use `adh artifact export` only in a CLI-only host.
+
 ## Distributed skill location
 
 The canonical Windows payload contains this skill at `skills\adh`. A user

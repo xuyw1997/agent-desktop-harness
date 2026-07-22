@@ -10,8 +10,8 @@ use adh_protocol::{
     DriverListWindowsRequest, DriverObservation, DriverObserveRequest, DriverWindow, ElementRef,
     ErrorInfo, LaunchResult, LeaseOwner, Observation, Platform, Point, ReleaseSessionLeaseRequest,
     RequestEnvelope, ResponseEnvelope, ScreenInfo, SessionLeaseRequest, StartSessionRequest,
-    VersionIdentity, WindowId, WindowRef, WorkerCapabilityContext, WorkerCellRequest,
-    WorkerChildRequest, WorkerChildResult,
+    VerificationResult, VersionIdentity, WindowId, WindowRef, WorkerCapabilityContext,
+    WorkerCellRequest, WorkerChildRequest, WorkerChildResult,
 };
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -84,6 +84,11 @@ struct ObserveRequest {
 }
 
 #[derive(Deserialize)]
+struct ArtifactGetRequest {
+    artifact_id: String,
+}
+
+#[derive(Deserialize)]
 struct ActionRequest {
     session_id: String,
     window: WindowRef,
@@ -93,12 +98,23 @@ struct ActionRequest {
     #[serde(default = "default_verify")]
     verify: String,
     text: Option<String>,
+    value: Option<String>,
+    action: Option<String>,
     key: Option<String>,
     keys: Option<Vec<String>>,
     #[serde(default)]
     dx: f64,
     #[serde(default)]
     dy: f64,
+    start: Option<Point>,
+    end: Option<Point>,
+}
+
+#[derive(Deserialize)]
+struct VerifyRequest {
+    session_id: String,
+    window: WindowRef,
+    condition: Value,
 }
 
 pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
@@ -201,6 +217,23 @@ pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
                     .map(|()| json!({"released": true}))
             })
         }
+        "artifact.get" => decode::<ArtifactGetRequest>(&request.params).and_then(|params| {
+            cleanup_artifacts(state)?;
+            state
+                .artifacts
+                .get(&params.artifact_id)
+                .map_err(artifact_error)?
+                .ok_or_else(|| ErrorInfo {
+                    code: "artifact_not_found".into(),
+                    message: format!("artifact was not found: {}", params.artifact_id),
+                    recovery: Some("observe_again".into()),
+                    retryable: false,
+                    details: [("artifact_id".into(), json!(params.artifact_id))]
+                        .into_iter()
+                        .collect(),
+                })
+                .and_then(|artifact| to_value(artifact))
+        }),
         "computer.list_windows" => decode::<ListWindowsRequest>(&request.params)
             .and_then(|params| list_windows(state, params, true)),
         "computer.get_window" => decode::<GetWindowRequest>(&request.params)
@@ -209,8 +242,41 @@ pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
             .and_then(|params| launch_app(state, params, true)),
         "computer.observe" => decode::<ObserveRequest>(&request.params)
             .and_then(|params| observe(state, params, true)),
+        "computer.focus_window" => decode::<ActionRequest>(&request.params).and_then(|params| {
+            action(
+                state,
+                "focus_window",
+                params,
+                DriverAction::FocusWindow,
+                true,
+            )
+        }),
         "computer.click" => decode::<ActionRequest>(&request.params)
             .and_then(|params| action(state, "click", params, DriverAction::Click, true)),
+        "computer.double_click" => decode::<ActionRequest>(&request.params).and_then(|params| {
+            action(
+                state,
+                "double_click",
+                params,
+                DriverAction::DoubleClick,
+                true,
+            )
+        }),
+        "computer.perform_secondary" => {
+            decode::<ActionRequest>(&request.params).and_then(|params| {
+                let requested = params
+                    .action
+                    .clone()
+                    .ok_or_else(|| invalid_argument("action is required"))?;
+                action(
+                    state,
+                    "perform_secondary",
+                    params,
+                    DriverAction::PerformSecondary { action: requested },
+                    true,
+                )
+            })
+        }
         "computer.type_text" => decode::<ActionRequest>(&request.params).and_then(|params| {
             let text = params
                 .text
@@ -221,6 +287,19 @@ pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
                 "type_text",
                 params,
                 DriverAction::TypeText { text },
+                true,
+            )
+        }),
+        "computer.set_value" => decode::<ActionRequest>(&request.params).and_then(|params| {
+            let value = params
+                .value
+                .clone()
+                .ok_or_else(|| invalid_argument("value is required"))?;
+            action(
+                state,
+                "set_value",
+                params,
+                DriverAction::SetValue { value },
                 true,
             )
         }),
@@ -238,6 +317,23 @@ pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
             };
             action(state, "scroll", params, action_value, true)
         }),
+        "computer.drag" => decode::<ActionRequest>(&request.params).and_then(|params| {
+            let start = params
+                .start
+                .ok_or_else(|| invalid_argument("start is required"))?;
+            let end = params
+                .end
+                .ok_or_else(|| invalid_argument("end is required"))?;
+            action(
+                state,
+                "drag",
+                params,
+                DriverAction::Drag { start, end },
+                true,
+            )
+        }),
+        "computer.verify" => decode::<VerifyRequest>(&request.params)
+            .and_then(|params| verify_condition(state, params, true)),
         "daemon.shutdown" => {
             state.python_workers.terminate_all();
             state.shutdown_driver().map(|()| json!({"stopping": true}))
@@ -508,10 +604,15 @@ fn run_worker_child(state: &DaemonState, request: WorkerChildRequest) -> Result<
     let is_action = matches!(
         request.method.as_str(),
         "computer.launch_app"
+            | "computer.focus_window"
             | "computer.click"
+            | "computer.double_click"
+            | "computer.perform_secondary"
             | "computer.type_text"
+            | "computer.set_value"
             | "computer.press_key"
             | "computer.scroll"
+            | "computer.drag"
     );
     let result = dispatch_worker_child(state, &request);
     let event_id = state
@@ -582,8 +683,39 @@ fn dispatch_worker_child(
         "computer.observe" => {
             decode::<ObserveRequest>(&params).and_then(|value| observe(state, value, false))
         }
+        "computer.focus_window" => decode::<ActionRequest>(&params).and_then(|value| {
+            action(
+                state,
+                "focus_window",
+                value,
+                DriverAction::FocusWindow,
+                false,
+            )
+        }),
         "computer.click" => decode::<ActionRequest>(&params)
             .and_then(|value| action(state, "click", value, DriverAction::Click, false)),
+        "computer.double_click" => decode::<ActionRequest>(&params).and_then(|value| {
+            action(
+                state,
+                "double_click",
+                value,
+                DriverAction::DoubleClick,
+                false,
+            )
+        }),
+        "computer.perform_secondary" => decode::<ActionRequest>(&params).and_then(|value| {
+            let requested = value
+                .action
+                .clone()
+                .ok_or_else(|| invalid_argument("action is required"))?;
+            action(
+                state,
+                "perform_secondary",
+                value,
+                DriverAction::PerformSecondary { action: requested },
+                false,
+            )
+        }),
         "computer.type_text" => decode::<ActionRequest>(&params).and_then(|value| {
             let text = value
                 .text
@@ -594,6 +726,19 @@ fn dispatch_worker_child(
                 "type_text",
                 value,
                 DriverAction::TypeText { text },
+                false,
+            )
+        }),
+        "computer.set_value" => decode::<ActionRequest>(&params).and_then(|value| {
+            let replacement = value
+                .value
+                .clone()
+                .ok_or_else(|| invalid_argument("value is required"))?;
+            action(
+                state,
+                "set_value",
+                value,
+                DriverAction::SetValue { value: replacement },
                 false,
             )
         }),
@@ -611,6 +756,24 @@ fn dispatch_worker_child(
             };
             action(state, "scroll", value, action_value, false)
         }),
+        "computer.drag" => decode::<ActionRequest>(&params).and_then(|value| {
+            let start = value
+                .start
+                .ok_or_else(|| invalid_argument("start is required"))?;
+            let end = value
+                .end
+                .ok_or_else(|| invalid_argument("end is required"))?;
+            action(
+                state,
+                "drag",
+                value,
+                DriverAction::Drag { start, end },
+                false,
+            )
+        }),
+        "computer.verify" => {
+            decode::<VerifyRequest>(&params).and_then(|value| verify_condition(state, value, false))
+        }
         _ => Err(invalid_argument(
             "worker child method must be a ready computer.* method",
         )),
@@ -753,16 +916,10 @@ fn launch_app(
 }
 
 fn observe(state: &DaemonState, request: ObserveRequest, lease: bool) -> Result<Value, ErrorInfo> {
-    if request.include_actions {
-        return Err(ErrorInfo {
-            code: "platform_not_supported".into(),
-            message: "observe(include_actions=true) is not ready on Windows.".into(),
-            recovery: None,
-            retryable: false,
-            details: [("option".into(), "observe.include_actions".into())]
-                .into_iter()
-                .collect(),
-        });
+    if request.include_actions && !request.include_tree {
+        return Err(invalid_argument(
+            "include_actions requires include_tree=true",
+        ));
     }
     let window_id = windows_window_id(request.window_id)?;
     with_optional_sdk_lease(state, &request.session_id, lease, || {
@@ -776,6 +933,7 @@ fn observe(state: &DaemonState, request: ObserveRequest, lease: bool) -> Result<
             window_id: window_id.clone(),
             include_screenshot: request.include_screenshot,
             include_tree: request.include_tree,
+            include_actions: request.include_actions,
             screenshot_path: screenshot
                 .as_ref()
                 .map(|(_, path)| path.to_string_lossy().into_owned()),
@@ -943,6 +1101,121 @@ fn persist_observation(
     to_value(observation)
 }
 
+fn verify_condition(
+    state: &DaemonState,
+    request: VerifyRequest,
+    lease: bool,
+) -> Result<Value, ErrorInfo> {
+    let session_id = request.session_id.clone();
+    with_optional_sdk_lease(state, &session_id, lease, || {
+        let started = Instant::now();
+        let observed = observe(
+            state,
+            ObserveRequest {
+                session_id: request.session_id,
+                window_id: request.window.id,
+                include_screenshot: false,
+                include_tree: true,
+                include_actions: false,
+            },
+            false,
+        )?;
+        let observation: Observation = from_value(observed)?;
+        let matched = condition_matches(&observation, &request.condition)?;
+        to_value(VerificationResult {
+            ok: true,
+            matched,
+            attempts: 1,
+            last_snapshot_id: Some(observation.snapshot_id),
+            duration_ms: duration_ms(started),
+            error: None,
+        })
+    })
+}
+
+fn condition_matches(observation: &Observation, condition: &Value) -> Result<bool, ErrorInfo> {
+    let object = condition
+        .as_object()
+        .filter(|value| value.len() == 1)
+        .ok_or_else(|| invalid_argument("condition must contain exactly one top-level key"))?;
+    let (kind, expected) = object.iter().next().expect("length checked");
+    match kind.as_str() {
+        "text_visible" => {
+            let expected = condition_text(expected, kind)?;
+            Ok(observation.elements.iter().any(|element| {
+                element.states.iter().any(|state| state == "visible")
+                    && (contains_case_insensitive(element.name.as_deref(), expected)
+                        || element
+                            .value
+                            .as_str()
+                            .is_some_and(|value| contains_case_insensitive(Some(value), expected)))
+            }))
+        }
+        "tree_contains" => {
+            let expected = condition_text(expected, kind)?;
+            Ok(contains_case_insensitive(
+                observation.tree.as_deref(),
+                expected,
+            ))
+        }
+        "window_title_contains" => {
+            let expected = condition_text(expected, kind)?;
+            Ok(contains_case_insensitive(
+                observation.window.title.as_deref(),
+                expected,
+            ))
+        }
+        "element_exists" | "element_enabled" | "element_focused" => {
+            let selector = expected
+                .as_object()
+                .ok_or_else(|| invalid_argument("element condition must be an object"))?;
+            if selector.get("role").is_none() && selector.get("name").is_none() {
+                return Err(invalid_argument("element condition requires role or name"));
+            }
+            Ok(observation.elements.iter().any(|element| {
+                element_matches_selector(element, selector)
+                    && match kind.as_str() {
+                        "element_enabled" => element.states.iter().any(|state| state == "enabled"),
+                        "element_focused" => element.states.iter().any(|state| state == "focused"),
+                        _ => true,
+                    }
+            }))
+        }
+        _ => Err(invalid_argument("unsupported verification condition")),
+    }
+}
+
+fn condition_text<'a>(value: &'a Value, kind: &str) -> Result<&'a str, ErrorInfo> {
+    value
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| invalid_argument(&format!("{kind} must be a non-empty string")))
+}
+
+fn contains_case_insensitive(value: Option<&str>, expected: &str) -> bool {
+    value.is_some_and(|value| value.to_lowercase().contains(&expected.to_lowercase()))
+}
+
+fn element_matches_selector(
+    element: &adh_protocol::ElementSummary,
+    selector: &serde_json::Map<String, Value>,
+) -> bool {
+    let role_matches = selector.get("role").is_none_or(|expected| {
+        expected
+            .as_str()
+            .is_some_and(|expected| element.role.eq_ignore_ascii_case(expected))
+    });
+    let name_matches = selector.get("name").is_none_or(|expected| {
+        expected.as_str().is_some_and(|expected| {
+            element
+                .name
+                .as_deref()
+                .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
+        })
+    });
+    role_matches && name_matches
+}
+
 fn action(
     state: &DaemonState,
     method: &str,
@@ -974,9 +1247,11 @@ fn action(
                     })
                     .transpose()?;
                 let resolved_target = pin.as_ref().map(|pin| pin.target.clone());
+                let resolved_action =
+                    resolve_driver_action(&action_value, resolved_target.as_ref())?;
                 let params = to_value(DriverActionRequest {
                     window_id: window_id.clone(),
-                    action: action_value.clone(),
+                    action: resolved_action,
                     element: resolved_target.clone(),
                     at: request.at,
                     delivery: request.delivery.clone(),
@@ -1074,9 +1349,26 @@ fn validate_action(method: &str, request: &ActionRequest) -> Result<(), ErrorInf
         return Err(invalid_argument("verify must be auto or none"));
     }
     match method {
-        "click" if request.element.is_some() == request.at.is_some() => Err(invalid_argument(
-            "click requires exactly one of element or at",
-        )),
+        "focus_window" if request.element.is_some() || request.at.is_some() => Err(
+            invalid_argument("focus_window does not accept an element or point target"),
+        ),
+        "click" | "double_click" if request.element.is_some() == request.at.is_some() => Err(
+            invalid_argument("click and double_click require exactly one of element or at"),
+        ),
+        "perform_secondary"
+            if request.element.is_none()
+                || request.action.as_deref().is_none_or(str::is_empty)
+                || request.at.is_some() =>
+        {
+            Err(invalid_argument(
+                "perform_secondary requires element and non-empty action",
+            ))
+        }
+        "set_value"
+            if request.element.is_none() || request.value.is_none() || request.at.is_some() =>
+        {
+            Err(invalid_argument("set_value requires an element and value"))
+        }
         "press_key" if request.key.is_some() == request.keys.is_some() => Err(invalid_argument(
             "press_key requires exactly one of key or keys",
         )),
@@ -1092,8 +1384,46 @@ fn validate_action(method: &str, request: &ActionRequest) -> Result<(), ErrorInf
         "scroll" if request.element.is_some() && request.at.is_some() => Err(invalid_argument(
             "scroll element and at targets are mutually exclusive",
         )),
+        "drag" if request.start.is_none() || request.end.is_none() => {
+            Err(invalid_argument("drag requires start and end points"))
+        }
+        "drag" if request.start == request.end => {
+            Err(invalid_argument("drag start and end must differ"))
+        }
         _ => Ok(()),
     }
+}
+
+fn resolve_driver_action(
+    action: &DriverAction,
+    target: Option<&DriverElementTarget>,
+) -> Result<DriverAction, ErrorInfo> {
+    let DriverAction::PerformSecondary { action: requested } = action else {
+        return Ok(action.clone());
+    };
+    let target = target.ok_or_else(|| invalid_argument("perform_secondary requires element"))?;
+    let disclosed = target.actions.iter().find(|action| {
+        action.id.eq_ignore_ascii_case(requested) || action.label.eq_ignore_ascii_case(requested)
+    });
+    disclosed
+        .map(|action| DriverAction::PerformSecondary {
+            action: action.id.clone(),
+        })
+        .ok_or_else(|| ErrorInfo {
+            code: "unsupported_action".into(),
+            message: format!("Secondary action {requested:?} was not disclosed by the snapshot."),
+            recovery: Some("observe_include_actions".into()),
+            retryable: false,
+            details: [
+                ("requested_action".into(), requested.clone().into()),
+                (
+                    "available_actions".into(),
+                    serde_json::to_value(&target.actions).unwrap_or(Value::Null),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        })
 }
 
 fn action_input(request: &ActionRequest, action: &DriverAction) -> Value {
@@ -1104,11 +1434,28 @@ fn action_input(request: &ActionRequest, action: &DriverAction) -> Value {
         })
     });
     match action {
+        DriverAction::FocusWindow => json!({
+            "delivery": request.delivery,
+            "verify": request.verify,
+            "window_id": request.window.id,
+        }),
         DriverAction::Click => json!({
             "delivery": request.delivery,
             "verify": request.verify,
             "target": target,
             "at": request.at,
+        }),
+        DriverAction::DoubleClick => json!({
+            "delivery": request.delivery,
+            "verify": request.verify,
+            "target": target,
+            "at": request.at,
+        }),
+        DriverAction::PerformSecondary { action } => json!({
+            "delivery": request.delivery,
+            "verify": request.verify,
+            "target": target,
+            "action": action,
         }),
         DriverAction::TypeText { text } => json!({
             "delivery": request.delivery,
@@ -1116,6 +1463,13 @@ fn action_input(request: &ActionRequest, action: &DriverAction) -> Value {
             "target": target,
             "text_length": text.chars().count(),
             "text_redacted": true,
+        }),
+        DriverAction::SetValue { value } => json!({
+            "delivery": request.delivery,
+            "verify": request.verify,
+            "target": target,
+            "value_length": value.chars().count(),
+            "value_redacted": true,
         }),
         DriverAction::PressKey { key, keys } => json!({
             "delivery": request.delivery,
@@ -1129,6 +1483,12 @@ fn action_input(request: &ActionRequest, action: &DriverAction) -> Value {
             "at": request.at,
             "dx": dx,
             "dy": dy,
+        }),
+        DriverAction::Drag { start, end } => json!({
+            "delivery": request.delivery,
+            "verify": request.verify,
+            "start": start,
+            "end": end,
         }),
     }
 }
@@ -1401,5 +1761,107 @@ fn lock_error<T>(_: std::sync::PoisonError<T>) -> ErrorInfo {
         recovery: Some("restart_daemon".into()),
         retryable: true,
         details: Default::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adh_protocol::{ElementSummary, SecondaryAction};
+
+    fn observed() -> Observation {
+        Observation {
+            session_id: "session".into(),
+            snapshot_id: "snapshot".into(),
+            platform: Platform::Windows,
+            window: WindowRef {
+                app: "notepad.exe".into(),
+                id: WindowId::String("hwnd:1".into()),
+                title: Some("Notes - Notepad".into()),
+                pid: Some(123),
+            },
+            screen: None,
+            tree: Some("[0] window Notes\n  [1] textbox Editor hello world\n".into()),
+            elements: vec![ElementSummary {
+                element_index: 1,
+                role: "textbox".into(),
+                name: Some("Editor".into()),
+                value: json!("hello world"),
+                bounds: None,
+                states: vec!["enabled".into(), "visible".into(), "focused".into()],
+                actions: vec![],
+            }],
+            element_count: 1,
+            raw_node_count: 2,
+            text_truncated: false,
+            structure_stable: Some(true),
+            capture_attempts: 2,
+            artifacts: vec![],
+        }
+    }
+
+    #[test]
+    fn verification_conditions_match_one_observation() {
+        let observation = observed();
+        for condition in [
+            json!({"text_visible": "HELLO"}),
+            json!({"tree_contains": "textbox editor"}),
+            json!({"window_title_contains": "notepad"}),
+            json!({"element_exists": {"role": "textbox", "name": "editor"}}),
+            json!({"element_enabled": {"name": "Editor"}}),
+            json!({"element_focused": {"role": "TEXTBOX"}}),
+        ] {
+            assert!(condition_matches(&observation, &condition).expect("valid condition"));
+        }
+        assert!(
+            !condition_matches(&observation, &json!({"text_visible": "missing"}))
+                .expect("valid mismatch")
+        );
+        assert_eq!(
+            condition_matches(&observation, &json!({"unsupported": true}))
+                .expect_err("unknown condition")
+                .code,
+            "invalid_argument"
+        );
+    }
+
+    #[test]
+    fn secondary_action_must_be_disclosed_and_resolves_label() {
+        let target = DriverElementTarget {
+            snapshot_id: "snapshot".into(),
+            element_index: 1,
+            role: "checkbox".into(),
+            name: Some("Remember me".into()),
+            automation_id: None,
+            class_name: None,
+            bounds: None,
+            actions: vec![SecondaryAction {
+                id: "toggle".into(),
+                label: "Toggle".into(),
+            }],
+        };
+        assert_eq!(
+            resolve_driver_action(
+                &DriverAction::PerformSecondary {
+                    action: "TOGGLE".into(),
+                },
+                Some(&target),
+            )
+            .expect("disclosed label"),
+            DriverAction::PerformSecondary {
+                action: "toggle".into(),
+            }
+        );
+        assert_eq!(
+            resolve_driver_action(
+                &DriverAction::PerformSecondary {
+                    action: "invoke".into(),
+                },
+                Some(&target),
+            )
+            .expect_err("undisclosed action")
+            .code,
+            "unsupported_action"
+        );
     }
 }

@@ -5,24 +5,21 @@ pub const READY_METHODS: &[&str] = &[
     "list_windows",
     "get_window",
     "launch_app",
+    "focus_window",
     "observe",
     "click",
+    "double_click",
+    "perform_secondary",
     "type_text",
+    "set_value",
     "press_key",
     "scroll",
+    "drag",
+    "verify",
 ];
-pub const UNAVAILABLE_METHODS: &[(&str, &str)] = &[
-    ("list_apps", "not_in_windows_first_usable"),
-    ("focus_window", "not_in_windows_first_usable"),
-    ("double_click", "not_in_windows_first_usable"),
-    ("perform_secondary", "not_in_windows_first_usable"),
-    ("set_value", "not_in_windows_first_usable"),
-    ("drag", "not_in_windows_first_usable"),
-    ("verify", "not_in_windows_first_usable"),
-];
-pub const READY_OPTIONS_JSON: &str = r#"{"action.delivery":["auto","foreground"],"action.verify":["auto","none"],"click.target":["element","point"],"press_key.input":["key","keys"],"scroll.target":["element","point","window_center"],"type_text.target":["element","window"]}"#;
+pub const UNAVAILABLE_METHODS: &[(&str, &str)] = &[("list_apps", "not_in_windows_first_usable")];
+pub const READY_OPTIONS_JSON: &str = r#"{"action.delivery":["auto","foreground"],"action.verify":["auto","none"],"click.target":["element","point"],"double_click.target":["element","point"],"drag.target":["point_pair"],"observe.include_actions":["false","true"],"perform_secondary.target":["element_action"],"press_key.input":["key","keys"],"scroll.target":["element","point","window_center"],"set_value.target":["element"],"type_text.target":["element","window"],"verify.condition":["text_visible","tree_contains","window_title_contains","element_exists","element_enabled","element_focused"]}"#;
 pub const UNAVAILABLE_OPTIONS: &[(&str, &str)] = &[
-    ("observe.include_actions", "not_in_windows_first_usable"),
     ("action.delivery.background", "not_in_windows_first_usable"),
     ("action.verify.tree", "not_in_windows_first_usable"),
     ("action.verify.screenshot", "not_in_windows_first_usable"),

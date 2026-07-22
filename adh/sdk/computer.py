@@ -22,7 +22,7 @@ from .models import (
     WindowId,
     WindowRef,
 )
-from .protocol import app_ref, observation, window_ref
+from .protocol import app_ref, error_info, observation, window_ref
 
 PointLike: TypeAlias = Point | tuple[float, float]
 
@@ -158,8 +158,9 @@ class Computer:
         )
 
     def focus_window(self, window: WindowRef) -> ActionResult:
-        del window
-        self._unavailable("focus_window", action=True)
+        return self._action("focus_window", {
+            "window": window.model_dump(), "delivery": "foreground", "verify": "auto",
+        })
 
     def observe(
         self,
@@ -169,11 +170,8 @@ class Computer:
         include_tree: bool = True,
         include_actions: bool = False,
     ) -> Observation:
-        if include_actions:
-            raise ADHError(ErrorInfo(
-                "platform_not_supported", "observe(include_actions=True) is not ready on Windows.",
-                None, False, {"option": "observe.include_actions", "reason": "not_in_windows_first_usable"},
-            ))
+        if include_actions and not include_tree:
+            raise ValueError("include_actions=True requires include_tree=True")
         result = self._call("observe", {
             "window_id": window.id, "include_screenshot": include_screenshot,
             "include_tree": include_tree, "include_actions": include_actions,
@@ -231,13 +229,39 @@ class Computer:
         return self._action("click", {"window": window.model_dump(), "element": self._element(element),
                                       "at": self._point(at), "delivery": delivery, "verify": verify})
 
-    def double_click(self, window: WindowRef, **kwargs: Any) -> ActionResult:
-        del window, kwargs
-        self._unavailable("double_click", action=True)
+    def double_click(
+        self,
+        window: WindowRef,
+        *,
+        element: ElementRef | None = None,
+        at: PointLike | None = None,
+        delivery: str = "auto",
+        verify: str = "auto",
+    ) -> ActionResult:
+        if (element is None) == (at is None):
+            raise ValueError("exactly one of element or at is required")
+        self._action_options(delivery, verify)
+        return self._action("double_click", {
+            "window": window.model_dump(), "element": self._element(element),
+            "at": self._point(at), "delivery": delivery, "verify": verify,
+        })
 
-    def perform_secondary(self, window: WindowRef, **kwargs: Any) -> ActionResult:
-        del window, kwargs
-        self._unavailable("perform_secondary", action=True)
+    def perform_secondary(
+        self,
+        window: WindowRef,
+        *,
+        element: ElementRef,
+        action: str,
+        delivery: str = "auto",
+        verify: str = "auto",
+    ) -> ActionResult:
+        if not action.strip():
+            raise ValueError("action cannot be empty")
+        self._action_options(delivery, verify)
+        return self._action("perform_secondary", {
+            "window": window.model_dump(), "element": self._element(element),
+            "action": action, "delivery": delivery, "verify": verify,
+        })
 
     def type_text(self, window: WindowRef, text: str, *, element: ElementRef | None = None,
                   delivery: str = "auto", verify: str = "auto") -> ActionResult:
@@ -245,9 +269,22 @@ class Computer:
         return self._action("type_text", {"window": window.model_dump(), "text": text,
                                           "element": self._element(element), "delivery": delivery, "verify": verify})
 
-    def set_value(self, window: WindowRef, value: str, **kwargs: Any) -> ActionResult:
-        del window, value, kwargs
-        self._unavailable("set_value", action=True)
+    def set_value(
+        self,
+        window: WindowRef,
+        value: str,
+        *,
+        element: ElementRef,
+        delivery: str = "auto",
+        verify: str = "auto",
+    ) -> ActionResult:
+        if not isinstance(value, str):
+            raise TypeError("value must be a string")
+        self._action_options(delivery, verify)
+        return self._action("set_value", {
+            "window": window.model_dump(), "value": value,
+            "element": self._element(element), "delivery": delivery, "verify": verify,
+        })
 
     def press_key(self, window: WindowRef, key: str | None = None, *, keys: Sequence[str] | None = None,
                   delivery: str = "auto", verify: str = "auto") -> ActionResult:
@@ -268,16 +305,47 @@ class Computer:
         return self._action("scroll", {"window": window.model_dump(), "dy": dy, "dx": dx,
                                        "element": self._element(element), "at": self._point(at), "delivery": delivery})
 
-    def drag(self, window: WindowRef, **kwargs: Any) -> ActionResult:
-        del window, kwargs
-        self._unavailable("drag", action=True)
+    def drag(
+        self,
+        window: WindowRef,
+        *,
+        start: PointLike,
+        end: PointLike,
+        delivery: str = "auto",
+        verify: str = "auto",
+    ) -> ActionResult:
+        start_value = self._point(start)
+        end_value = self._point(end)
+        if start_value == end_value:
+            raise ValueError("drag start and end must differ")
+        self._action_options(delivery, verify)
+        return self._action("drag", {
+            "window": window.model_dump(), "start": start_value, "end": end_value,
+            "delivery": delivery, "verify": verify,
+        })
 
     def verify(self, window: WindowRef, condition: Mapping[str, JSONValue]) -> VerificationResult:
-        del window, condition
-        self._unavailable("verify")
+        if not isinstance(condition, Mapping) or len(condition) != 1:
+            raise ValueError("condition must contain exactly one verification condition")
+        result = _object(self._call("verify", {
+            "window": window.model_dump(), "condition": dict(condition),
+        }), "verify")
+        raw_error = result.get("error")
+        return VerificationResult(
+            ok=bool(result.get("ok")),
+            matched=bool(result.get("matched")),
+            attempts=int(result.get("attempts", 0)),
+            last_snapshot_id=(
+                str(result["last_snapshot_id"])
+                if result.get("last_snapshot_id") is not None else None
+            ),
+            duration_ms=int(result.get("duration_ms", 0)),
+            error=error_info(_object(raw_error, "verify.error")) if raw_error is not None else None,
+        )
 
 
 assert READY_METHODS == frozenset({
     "connect", "list_windows", "get_window", "launch_app", "observe",
-    "click", "type_text", "press_key", "scroll",
+    "focus_window", "click", "double_click", "perform_secondary", "type_text",
+    "set_value", "press_key", "scroll", "drag", "verify",
 }), "generated Windows readiness inventory drifted from the public Computer surface"

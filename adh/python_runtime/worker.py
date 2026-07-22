@@ -114,7 +114,7 @@ class TrustedWorker:
             "stdout_truncated": stdout_truncated,
             "stderr_truncated": stderr_truncated,
             "child_event_ids": list(getattr(active_capability, "child_event_ids", ())),
-            "artifacts": [],
+            "artifacts": ensure_json_value(list(getattr(active_capability, "artifacts", ()))),
             "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
             "error": error,
         }

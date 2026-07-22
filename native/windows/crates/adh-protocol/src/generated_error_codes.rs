@@ -26,6 +26,7 @@ pub const STANDARD_ERROR_CODES: &[&str] = &[
     "policy_denied",
     "desktop_locked",
     "capture_unavailable",
+    "artifact_not_found",
     "observation_failed",
     "timeout",
     "daemon_unavailable",

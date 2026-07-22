@@ -4,10 +4,14 @@ use windows::core::BSTR;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation8, IUIAutomation, IUIAutomationCondition, IUIAutomationElement,
-    IUIAutomationInvokePattern, IUIAutomationScrollPattern, IUIAutomationValuePattern,
-    ScrollAmount, ScrollAmount_LargeDecrement, ScrollAmount_LargeIncrement, ScrollAmount_NoAmount,
-    TreeScope_Children, UIA_InvokePatternId, UIA_ScrollPatternId, UIA_ValuePatternId,
+    CUIAutomation8, ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded,
+    ExpandCollapseState_PartiallyExpanded, IUIAutomation, IUIAutomationCondition,
+    IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
+    IUIAutomationScrollPattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
+    IUIAutomationValuePattern, ScrollAmount, ScrollAmount_LargeDecrement,
+    ScrollAmount_LargeIncrement, ScrollAmount_NoAmount, TreeScope_Children,
+    UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_ScrollPatternId,
+    UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
 };
 
 use crate::uia::{role_for, ComApartment};
@@ -26,6 +30,8 @@ pub struct UiActionTarget {
 pub enum UiActionKind {
     Invoke,
     AppendText { text: String, verify: bool },
+    SetValue { value: String, verify: bool },
+    Secondary { action: String, verify: bool },
     Scroll { dx: f64, dy: f64 },
 }
 
@@ -138,6 +144,99 @@ pub fn perform_uia_action(
                     verified: false,
                     rejection_reason: Some("verification_failed".into()),
                 });
+            }
+            Ok(applied(relocated, bounds, true))
+        }
+        UiActionKind::SetValue { value, verify } => {
+            let Ok(pattern) = (unsafe {
+                element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            }) else {
+                return Ok(unsupported("unsupported_pattern"));
+            };
+            unsafe { pattern.SetValue(&BSTR::from(value.as_str())) }
+                .map_err(|error| failed(error.to_string()))?;
+            let verified = if *verify {
+                unsafe { pattern.CurrentValue() }
+                    .map(|current| normalized_text(&current.to_string()) == normalized_text(value))
+                    .map_err(|error| failed(error.to_string()))?
+            } else {
+                true
+            };
+            if !verified {
+                return Ok(verification_failed(relocated, bounds));
+            }
+            Ok(applied(relocated, bounds, true))
+        }
+        UiActionKind::Secondary { action, verify } => {
+            let verified = match action.as_str() {
+                "invoke" => {
+                    let Ok(pattern) = (unsafe {
+                        element
+                            .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                    }) else {
+                        return Ok(unsupported("unsupported_pattern"));
+                    };
+                    unsafe { pattern.Invoke() }.map_err(|error| failed(error.to_string()))?;
+                    true
+                }
+                "toggle" => {
+                    let Ok(pattern) = (unsafe {
+                        element
+                            .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                    }) else {
+                        return Ok(unsupported("unsupported_pattern"));
+                    };
+                    let before = unsafe { pattern.CurrentToggleState() }
+                        .map_err(|error| failed(error.to_string()))?;
+                    unsafe { pattern.Toggle() }.map_err(|error| failed(error.to_string()))?;
+                    !*verify
+                        || unsafe { pattern.CurrentToggleState() }
+                            .map(|after| after != before)
+                            .map_err(|error| failed(error.to_string()))?
+                }
+                "expand" | "collapse" => {
+                    let Ok(pattern) = (unsafe {
+                        element.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                            UIA_ExpandCollapsePatternId,
+                        )
+                    }) else {
+                        return Ok(unsupported("unsupported_pattern"));
+                    };
+                    if action == "expand" {
+                        unsafe { pattern.Expand() }.map_err(|error| failed(error.to_string()))?;
+                    } else {
+                        unsafe { pattern.Collapse() }.map_err(|error| failed(error.to_string()))?;
+                    }
+                    !*verify
+                        || unsafe { pattern.CurrentExpandCollapseState() }
+                            .map(|state| {
+                                if action == "expand" {
+                                    state == ExpandCollapseState_Expanded
+                                        || state == ExpandCollapseState_PartiallyExpanded
+                                } else {
+                                    state == ExpandCollapseState_Collapsed
+                                }
+                            })
+                            .map_err(|error| failed(error.to_string()))?
+                }
+                "select" => {
+                    let Ok(pattern) = (unsafe {
+                        element.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                            UIA_SelectionItemPatternId,
+                        )
+                    }) else {
+                        return Ok(unsupported("unsupported_pattern"));
+                    };
+                    unsafe { pattern.Select() }.map_err(|error| failed(error.to_string()))?;
+                    !*verify
+                        || unsafe { pattern.CurrentIsSelected() }
+                            .map(|selected| selected.as_bool())
+                            .map_err(|error| failed(error.to_string()))?
+                }
+                _ => return Ok(unsupported("unsupported_action")),
+            };
+            if !verified {
+                return Ok(verification_failed(relocated, bounds));
             }
             Ok(applied(relocated, bounds, true))
         }
@@ -280,6 +379,16 @@ fn applied(relocated: bool, bounds: Option<PixelRect>, verified: bool) -> UiActi
         bounds,
         verified,
         rejection_reason: None,
+    }
+}
+
+fn verification_failed(relocated: bool, bounds: Option<PixelRect>) -> UiActionResult {
+    UiActionResult {
+        applied: false,
+        relocated,
+        bounds,
+        verified: false,
+        rejection_reason: Some("verification_failed".into()),
     }
 }
 

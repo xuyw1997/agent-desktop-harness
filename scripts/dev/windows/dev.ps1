@@ -131,7 +131,7 @@ switch ($Action) {
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "build.ps1")
             if ($LASTEXITCODE -ne 0) { throw "native debug build failed (exit $LASTEXITCODE)" }
         }
-        Invoke-RefreshStep 4 $TotalSteps "Install CLI, runtime, and skill" {
+        Invoke-RefreshStep 4 $TotalSteps "Install CLI, runtime, skill, and Codex MCP" {
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "install.ps1")
             if ($LASTEXITCODE -ne 0) { throw "ADH Dev installation failed (exit $LASTEXITCODE)" }
         }
@@ -144,6 +144,8 @@ switch ($Action) {
             if ($LASTEXITCODE -ne 0) { throw "ADH driver probe failed" }
             & $AdhDev python --code "6 * 7" --json
             if ($LASTEXITCODE -ne 0) { throw "ADH trusted-Python probe failed" }
+            & $AdhDev mcp status --client codex --scope user
+            if ($LASTEXITCODE -ne 0) { throw "ADH Codex MCP status or inventory probe failed" }
         }
 
         Write-Host "ADH Dev refresh complete. Log: $script:RefreshLog"

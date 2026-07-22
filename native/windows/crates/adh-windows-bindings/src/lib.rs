@@ -27,8 +27,8 @@ pub use coordinate::{screen_rect_to_screenshot, NativeRect, PixelRect};
 pub use crash::{install_crash_handler, write_crash_evidence};
 pub use hresult::{HResult, WindowsError};
 pub use input::{
-    ensure_foreground, input_desktop_available, send_key_tokens, send_mouse_click, send_text_input,
-    send_wheel_input, ForegroundState,
+    ensure_foreground, input_desktop_available, send_key_tokens, send_mouse_click,
+    send_mouse_double_click, send_mouse_drag, send_text_input, send_wheel_input, ForegroundState,
 };
 pub use job::ProcessJob;
 pub use minidump::write_minidump;
@@ -44,7 +44,7 @@ pub use session::{
     process_is_running, process_security, ProcessSecurity, SessionIdentity, WindowsVersion,
 };
 pub use signature::verify_authenticode;
-pub use uia::{read_control_tree, UiElement, UiTree};
+pub use uia::{read_control_tree, UiElement, UiSecondaryAction, UiTree};
 pub use windowing::{
     activate_application, enumerate_windows, initialize_per_monitor_dpi_awareness, parse_window_id,
     resolve_window, window_id, WindowInfo,

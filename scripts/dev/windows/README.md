@@ -48,6 +48,18 @@ normal. It uses live Python source from this checkout while the daemon/driver
 come from the installed development payload. To exercise the fully installed
 MCP entry point instead, use `mcp.cmd -InstalledMcp`.
 
+`refresh.cmd` also registers the installed `%LOCALAPPDATA%\ADH Dev\adh.exe mcp`
+entry in the current user's `~/.codex/config.toml` and probes that its inventory
+contains exactly `start_session`, `run_python`, `reset_python`, and
+`close_session`. Restart Codex after refresh, then use `/mcp` or run
+`adh mcp status --client codex --scope user` to verify the installation. For a
+trusted repository-local registration, use `adh install mcp --client codex
+--scope project` instead.
+
+When CLI-only integration needs a screenshot or tree file outside the ADH data
+root, use `adh artifact get <artifact-id>` or `adh artifact export <artifact-id>
+--output <path>`. Artifact ids are opaque; do not copy or guess internal paths.
+
 `cli.cmd` starts the daemon if necessary and opens `adh python` from the current
 checkout. Exit the REPL with `:quit` (or Ctrl+Z followed by Enter). Add the native
 S0/S1 smoke suite to the contract checks with `check.cmd -WithSmoke`.

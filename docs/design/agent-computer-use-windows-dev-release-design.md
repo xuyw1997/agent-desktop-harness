@@ -405,7 +405,7 @@ private symbols artifact maps all four PE build identities; ZIP/npm contain no P
 checksums include Windows artifacts
 ```
 
-最终 clean-VM gate 必须运行在固定拓扑的 Windows 11 x64 24H2/build 26100 VM：交互会话未锁屏、固定 `en-US` locale/DPI/display，且不预装 Rust、系统 Python 或 VC Redist prerequisite。ZIP 与 tested npm `.tgz` 都来自同一 canonical payload。安装并启动 daemon/driver/worker 后才验证 Doctor `ready=true`、独立 component identity、9-method/option conformance、CLI/MCP parity 与 canonical smoke。
+最终 clean-VM gate 必须运行在固定拓扑的 Windows 11 x64 24H2/build 26100 VM：交互会话未锁屏、固定 `en-US` locale/DPI/display，且不预装 Rust、系统 Python 或 VC Redist prerequisite。ZIP 与 tested npm `.tgz` 都来自同一 canonical payload。安装并启动 daemon/driver/worker 后才验证 Doctor `ready=true`、独立 component identity、15-method/option conformance、CLI/MCP parity 与 canonical smoke。
 
 ## 9. MCP / npm launcher
 
@@ -422,7 +422,7 @@ dist/windows/x64/
 
 `adh.exe` 启动时按解析后的真实自身路径查找 daemon / driver / Python worker / embedded base runtime，避免 npm global shim 工作目录或 PATH 改变 runtime identity。venv、user site、`--pythonpath` 和外部 `PYTHONPATH` 均不能改变 execution environment。
 
-`adh install mcp --client codex` 在 Windows 上写入的 command 应指向 npm shim 或稳定 `adh.exe`，但最终 daemon/driver identity 必须由 `adh doctor --json` 证明。
+`adh install mcp --client codex --scope user|project` 在 Windows 上幂等写入 Codex `config.toml` 的 `[mcp_servers.adh]`，command 指向 npm shim 或稳定绝对 `adh.exe`，args 固定为 `["mcp"]`。`adh mcp status --client codex` 必须启动真实 STDIO server 并证明工具 inventory 恰好为四个 execution tools；最终 daemon/driver identity 仍由 `adh doctor --json` 证明。开发 `refresh` 自动执行 user-scope 注册和 probe，完成后提示重启 Codex。
 
 ## 10. Windows 不做的事
 

@@ -72,6 +72,18 @@ function Install-AdhAgentSkill {
     Write-Host "Installed the ADH agent skill at $SkillDestination."
 }
 
+function Install-AdhCodexMcp {
+    $InstalledAdh = Join-Path $InstallRoot "adh.exe"
+    if (-not (Test-Path -LiteralPath $InstalledAdh -PathType Leaf)) {
+        throw "The installed ADH CLI is missing: $InstalledAdh"
+    }
+    & $InstalledAdh install mcp --client codex --scope user
+    if ($LASTEXITCODE -ne 0) {
+        throw "ADH Codex MCP registration or four-tool inventory probe failed (exit $LASTEXITCODE)"
+    }
+    Write-Host "Registered the ADH MCP server for Codex. Restart Codex to refresh its tool inventory."
+}
+
 if (-not (Test-Path -LiteralPath $Adh)) {
     throw "Windows CLI is not built for x86_64-pc-windows-msvc. Run scripts\dev\windows\build.ps1 first."
 }
@@ -84,3 +96,4 @@ if ($InstallExitCode -ne 0) {
 
 Add-AdhDevToUserPath
 Install-AdhAgentSkill
+Install-AdhCodexMcp

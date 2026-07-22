@@ -7,7 +7,10 @@ window = launched.windows[0] if launched.windows else computer.get_window(app="N
 windows = computer.list_windows("Notepad")
 assert any(item.id == window.id for item in windows)
 window = computer.get_window(window=window.id)
-observation = computer.observe(window, include_tree=True, include_screenshot=True)
+assert computer.focus_window(window).ok
+observation = computer.observe(
+    window, include_tree=True, include_screenshot=True, include_actions=True
+)
 editable_summary = max(
     (
         element
@@ -20,19 +23,37 @@ editable_summary = max(
 )
 editable = observation.element(editable_summary.element_index)
 assert computer.click(window, element=editable, delivery="foreground", verify="none").ok
-assert computer.type_text(window, "ADH Stage 7", element=editable, verify="none").ok
+assert computer.set_value(window, "ADH Stage 7", element=editable, verify="none").ok
+verification = computer.verify(window, {"text_visible": "ADH Stage 7"})
+assert verification.ok and verification.matched and verification.attempts == 1
+assert computer.double_click(window, element=editable, verify="none").ok
+start = (editable_summary.bounds.x + 8, editable_summary.bounds.y + 8)
+end = (editable_summary.bounds.x + 28, editable_summary.bounds.y + 8)
+assert computer.drag(window, start=start, end=end, verify="none").ok
+safe_secondary = next(
+    (
+        (element, action)
+        for element in observation.elements
+        for action in element.actions
+        if action.id in {"toggle", "expand", "collapse", "select"}
+    ),
+    None,
+)
+if safe_secondary is not None:
+    summary, secondary = safe_secondary
+    assert computer.perform_secondary(
+        window,
+        element=observation.element(summary.element_index),
+        action=secondary.id,
+        verify="none",
+    ).ok
+assert computer.type_text(window, " append", element=editable, verify="none").ok
 assert computer.press_key(window, key="Control_L+a", verify="none").ok
 assert computer.press_key(window, key="BackSpace", verify="none").ok
 assert computer.scroll(window, dy=-120, element=editable).ok
 
 calls = {
     "list_apps": lambda: computer.list_apps(),
-    "focus_window": lambda: computer.focus_window(window),
-    "double_click": lambda: computer.double_click(window),
-    "perform_secondary": lambda: computer.perform_secondary(window),
-    "set_value": lambda: computer.set_value(window, "x"),
-    "drag": lambda: computer.drag(window),
-    "verify": lambda: computer.verify(window, {}),
 }
 for name, reason in UNAVAILABLE_METHODS.items():
     try:
@@ -43,7 +64,6 @@ for name, reason in UNAVAILABLE_METHODS.items():
         raise AssertionError(f"{name} unexpectedly succeeded")
 
 option_calls = {
-    "observe.include_actions": lambda: computer.observe(window, include_actions=True),
     "action.delivery.background": lambda: computer.click(window, element=editable, delivery="background"),
     "action.verify.tree": lambda: computer.click(window, element=editable, verify="tree"),
     "action.verify.screenshot": lambda: computer.click(window, element=editable, verify="screenshot"),

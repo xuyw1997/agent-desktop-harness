@@ -43,6 +43,8 @@ class CapabilityClient:
         self._lock = threading.Lock()
         self.completed_action_count = 0
         self.child_event_ids: list[str] = []
+        self.artifacts: list[dict[str, Any]] = []
+        self._artifact_ids: set[str] = set()
 
     @classmethod
     def for_daemon(
@@ -83,7 +85,24 @@ class CapabilityClient:
             self.child_event_ids.append(str(event_id))
         if response.get("is_action", False):
             self.completed_action_count += 1
-        return response.get("result")
+        result = response.get("result")
+        self._collect_artifacts(result)
+        return result
+
+    def _collect_artifacts(self, result: Any) -> None:
+        if not isinstance(result, dict):
+            return
+        artifacts = result.get("artifacts")
+        if not isinstance(artifacts, list):
+            return
+        for artifact in artifacts:
+            if not isinstance(artifact, dict):
+                continue
+            artifact_id = artifact.get("id")
+            if not isinstance(artifact_id, str) or not artifact_id or artifact_id in self._artifact_ids:
+                continue
+            self._artifact_ids.add(artifact_id)
+            self.artifacts.append(dict(artifact))
 
 
 class ComputerBinding:

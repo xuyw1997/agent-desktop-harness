@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{AppRef, ElementSummary, Point, Rect, WindowId, WindowRef};
+use crate::{AppRef, ElementSummary, Point, Rect, SecondaryAction, WindowId, WindowRef};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct DriverWindow {
@@ -49,6 +49,8 @@ pub struct DriverObserveRequest {
     pub window_id: String,
     pub include_screenshot: bool,
     pub include_tree: bool,
+    #[serde(default)]
+    pub include_actions: bool,
     pub screenshot_path: Option<String>,
 }
 
@@ -90,14 +92,24 @@ pub struct DriverElementTarget {
     pub automation_id: Option<String>,
     pub class_name: Option<String>,
     pub bounds: Option<Rect>,
+    #[serde(default)]
+    pub actions: Vec<SecondaryAction>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DriverAction {
+    FocusWindow,
     Click,
+    DoubleClick,
+    PerformSecondary {
+        action: String,
+    },
     TypeText {
         text: String,
+    },
+    SetValue {
+        value: String,
     },
     PressKey {
         key: Option<String>,
@@ -106,6 +118,10 @@ pub enum DriverAction {
     Scroll {
         dx: f64,
         dy: f64,
+    },
+    Drag {
+        start: Point,
+        end: Point,
     },
 }
 

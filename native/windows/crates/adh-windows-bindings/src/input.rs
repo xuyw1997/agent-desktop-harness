@@ -103,6 +103,37 @@ pub fn send_mouse_click(x: i32, y: i32) -> io::Result<()> {
     send_exact(&inputs, &[mouse_input(MOUSEEVENTF_LEFTUP, 0)])
 }
 
+pub fn send_mouse_double_click(x: i32, y: i32) -> io::Result<()> {
+    unsafe { SetCursorPos(x, y) }.map_err(windows_error)?;
+    let click = [
+        mouse_input(MOUSEEVENTF_LEFTDOWN, 0),
+        mouse_input(MOUSEEVENTF_LEFTUP, 0),
+    ];
+    let release = [mouse_input(MOUSEEVENTF_LEFTUP, 0)];
+    send_exact(&click, &release)?;
+    thread::sleep(Duration::from_millis(50));
+    send_exact(&click, &release)
+}
+
+pub fn send_mouse_drag(start: (i32, i32), end: (i32, i32)) -> io::Result<()> {
+    unsafe { SetCursorPos(start.0, start.1) }.map_err(windows_error)?;
+    let release = [mouse_input(MOUSEEVENTF_LEFTUP, 0)];
+    send_exact(&[mouse_input(MOUSEEVENTF_LEFTDOWN, 0)], &release)?;
+    const STEPS: i64 = 16;
+    for step in 1..=STEPS {
+        let point = (
+            interpolate(start.0, end.0, step, STEPS),
+            interpolate(start.1, end.1, step, STEPS),
+        );
+        if let Err(error) = unsafe { SetCursorPos(point.0, point.1) }.map_err(windows_error) {
+            let _ = send_exact(&release, &[]);
+            return Err(error);
+        }
+        thread::sleep(Duration::from_millis(8));
+    }
+    send_exact(&release, &[])
+}
+
 pub fn send_text_input(text: &str) -> io::Result<()> {
     let mut inputs = Vec::new();
     for unit in text.encode_utf16() {
@@ -289,6 +320,16 @@ fn wheel_units(value: f64) -> i32 {
     value.signum() as i32 * steps * WHEEL_DELTA
 }
 
+fn interpolate(start: i32, end: i32, step: i64, steps: i64) -> i32 {
+    let start = i64::from(start);
+    let delta = i64::from(end) - start;
+    i32::try_from(start + delta * step / steps).unwrap_or(if delta < 0 {
+        i32::MIN
+    } else {
+        i32::MAX
+    })
+}
+
 fn valid_window_id(hwnd: HWND) -> Option<String> {
     (!hwnd.0.is_null()).then(|| window_id(hwnd.0 as isize))
 }
@@ -299,7 +340,7 @@ fn windows_error(error: windows::core::Error) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{virtual_key, wheel_units};
+    use super::{interpolate, virtual_key, wheel_units};
 
     #[test]
     fn key_mapper_covers_single_chord_and_named_keys() {
@@ -315,5 +356,11 @@ mod tests {
         assert_eq!(wheel_units(1.0), 120);
         assert_eq!(wheel_units(-1.0), -120);
         assert_eq!(wheel_units(240.0), 240);
+    }
+
+    #[test]
+    fn drag_interpolation_reaches_both_directions_without_overflow() {
+        assert_eq!(interpolate(10, 26, 8, 16), 18);
+        assert_eq!(interpolate(26, 10, 16, 16), 10);
     }
 }

@@ -1,6 +1,6 @@
 ---
 name: adh
-description: Control real Windows desktop applications through the ADH Computer SDK using trusted Python over MCP or the ADH CLI. Use when an agent needs to launch or find an app window, observe its screenshot or accessibility tree, click, type, press keys, scroll, diagnose ADH readiness, or turn an observed desktop workflow into an RPA draft.
+description: Control real Windows desktop applications through the ADH Computer SDK using trusted Python over MCP or the ADH CLI. Use when an agent needs to launch, find, or focus an app window; observe its screenshot, accessibility tree, or secondary actions; click, type, set values, press keys, scroll, drag, verify UI state, diagnose ADH readiness, or turn an observed desktop workflow into an RPA draft.
 ---
 
 # ADH Computer Use
@@ -33,6 +33,11 @@ Prefer the four MCP tools when they are available:
 4. Call `reset_python` only to discard worker globals after a code-state problem.
 5. Call `close_session` when the desktop task is complete.
 
+When `run_python` observes a screenshot, the MCP result can include one image
+content block in addition to the structured cell result. Treat that image and
+the emitted observation as the same snapshot when their ADH artifact/snapshot
+metadata matches. Do not decode, print, or re-emit image base64.
+
 If only the CLI is available, run `adh python`. Use `:quit` to leave the REPL.
 For noninteractive work, run `adh python --code <code> --json` or
 `adh python --file <path> --json`.
@@ -51,6 +56,10 @@ action with:
 ```powershell
 adh dev doctor --json
 ```
+
+If the four MCP tools are unexpectedly absent, run `adh mcp status --client
+codex --scope user`. A configured server with an exact four-tool probe still
+requires restarting Codex before the current host refreshes its inventory.
 
 Proceed only when `ready` is true. If it is false, follow `next_action`; do not
 guess at repairs or bypass policy. In an MCP-only host, use `start_session` as
@@ -100,11 +109,12 @@ Prefer element targets. Use screenshot-relative points only when the tree lacks
 a usable element. Coordinates start at `(0, 0)` in the current window capture,
 not at the desktop origin.
 
-Tree indexes are sufficient for `click`, element-targeted `type_text`, and
-element-targeted `scroll` through `state.element(index)`. If a secondary action
-is needed, first filter and emit that element's `actions`; never infer an action
-label from the tree. `perform_secondary` is unavailable in the current Windows
-alpha.
+Tree indexes are sufficient for `click`, `double_click`, element-targeted
+`type_text`, `set_value`, and element-targeted `scroll` through
+`state.element(index)`. If a secondary action is needed, observe with
+`include_actions=True`, then filter and emit only that element's `actions`.
+Pass a disclosed id or label to `perform_secondary`; never infer one from the
+tree. Observe again after an action changes the UI before reusing an element.
 
 ## Execution boundaries
 

@@ -7,6 +7,8 @@ from typing import Any, TextIO
 from adh.python_runtime import PythonExecutionService
 from adh.sdk.errors import ADHError
 
+from .image_content import image_content_for_result
+
 
 TOOL_NAMES = ("start_session", "run_python", "reset_python", "close_session")
 
@@ -53,6 +55,11 @@ class MCPExecutionServer:
                     "protocolVersion": "2025-06-18",
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {"name": "adh", "version": "0.1.0"},
+                    "instructions": (
+                        "Call start_session once, reuse its session_id for related run_python cells, "
+                        "emit only compact task-relevant values, and close_session when finished. "
+                        "run_python may return one screenshot as image content alongside structured results."
+                    ),
                 }
             elif method == "ping":
                 result = {}
@@ -97,8 +104,15 @@ class MCPExecutionServer:
             if name == "run_python" and status == "ok"
             else f"{name}: {status or 'ok'}"
         )
+        content: list[dict[str, Any]] = [{"type": "text", "text": summary}]
+        if name == "run_python":
+            image, fallback = image_content_for_result(structured)
+            if image is not None:
+                content.append(image)
+            elif fallback is not None:
+                content.append({"type": "text", "text": fallback})
         return {
-            "content": [{"type": "text", "text": summary}],
+            "content": content,
             "structuredContent": structured,
             "isError": bool(name == "run_python" and status != "ok"),
         }
@@ -126,8 +140,12 @@ class MCPExecutionServer:
 
 
 def serve_stdio(reader: TextIO | None = None, writer: TextIO | None = None) -> int:
-    reader = reader or sys.stdin
-    writer = writer or sys.stdout
+    if reader is None:
+        _reconfigure_utf8(sys.stdin)
+        reader = sys.stdin
+    if writer is None:
+        _reconfigure_utf8(sys.stdout)
+        writer = sys.stdout
     server = MCPExecutionServer()
     try:
         for line in reader:
@@ -146,6 +164,18 @@ def serve_stdio(reader: TextIO | None = None, writer: TextIO | None = None) -> i
     finally:
         server.close()
     return 0
+
+
+def _reconfigure_utf8(stream: TextIO) -> None:
+    reconfigure = getattr(stream, "reconfigure", None)
+    if reconfigure is None:
+        return
+    try:
+        reconfigure(encoding="utf-8")
+    except (OSError, ValueError):
+        # Custom hosts may provide a stream that cannot be reconfigured. In
+        # those hosts the caller remains responsible for supplying UTF-8 I/O.
+        pass
 
 
 __all__ = ["MCPExecutionServer", "TOOLS", "TOOL_NAMES", "serve_stdio"]

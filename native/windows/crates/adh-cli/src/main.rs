@@ -41,6 +41,16 @@ fn main() -> ExitCode {
         };
     }
     if should_run_embedded_adapter(&arguments) {
+        if arguments.first().and_then(|value| value.to_str()) == Some("mcp") {
+            if let Err(error) = start_daemon() {
+                print_json(&json!({
+                    "ok": false,
+                    "error": error.code,
+                    "message": error.message
+                }));
+                return ExitCode::from(error.exit_code);
+            }
+        }
         return match run_embedded_adapter(&arguments) {
             Ok(code) => ExitCode::from(code),
             Err(error) => {
