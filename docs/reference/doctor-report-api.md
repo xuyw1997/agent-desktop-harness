@@ -96,6 +96,24 @@ dev           → staged dev runtime root
 }
 ```
 
+### 4.1 Restricted-host named-pipe denial
+
+Windows CLI clients must distinguish a missing/unreachable daemon from a host
+token that is denied access to the current user/session named pipe:
+
+- missing pipe or connection timeout: issue code `daemon_unavailable`, recovery
+  and `next_action` are `start_daemon`;
+- Win32 `ERROR_ACCESS_DENIED` / Rust `PermissionDenied`: issue code
+  `sandbox_ipc_denied`, recovery and `next_action` are
+  `use_registered_mcp_or_run_cli_outside_sandbox`.
+
+For `sandbox_ipc_denied`, `platform_details.ipc` reports the pipe name,
+transport, access-denied flag, and original OS error. `client_identity` reports
+the current SID, Terminal Session, desktop, and integrity when available. The
+recovery must not start another daemon or weaken the named-pipe DACL. A Codex
+host with registered ADH MCP tools uses that host-managed MCP connection;
+CLI-only diagnostics run outside the host shell sandbox.
+
 ## 5. Windows first-usable readiness
 
 Windows `platform_details` 必须包含由 canonical capability registry 生成的 public API readiness，不维护手写方法数量：
@@ -105,6 +123,7 @@ Windows `platform_details` 必须包含由 canonical capability registry 生成�
   "public_api": {
     "ready_methods": [
       "connect",
+      "list_apps",
       "list_windows",
       "get_window",
       "launch_app",
@@ -120,9 +139,7 @@ Windows `platform_details` 必须包含由 canonical capability registry 生成�
       "drag",
       "verify"
     ],
-    "unavailable_methods": {
-      "list_apps": "not_in_windows_first_usable"
-    },
+    "unavailable_methods": {},
     "unavailable_options": {
       "action.delivery.background": "not_in_windows_first_usable",
       "action.verify.tree": "not_in_windows_first_usable",

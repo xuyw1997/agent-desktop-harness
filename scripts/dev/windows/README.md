@@ -48,10 +48,12 @@ normal. It uses live Python source from this checkout while the daemon/driver
 come from the installed development payload. To exercise the fully installed
 MCP entry point instead, use `mcp.cmd -InstalledMcp`.
 
-`refresh.cmd` also registers the installed `%LOCALAPPDATA%\ADH Dev\adh.exe mcp`
-entry in the current user's `~/.codex/config.toml` and probes that its inventory
-contains exactly `start_session`, `run_python`, `reset_python`, and
-`close_session`. Restart Codex after refresh, then use `/mcp` or run
+`refresh.cmd` runs `adh install agent --client codex --scope user`, which
+atomically refreshes `~/.agents/skills/adh`, registers the installed
+`%LOCALAPPDATA%\ADH Dev\adh.exe mcp` entry in the current user's
+`~/.codex/config.toml`, and probes that its inventory contains exactly
+`start_session`, `run_python`, `reset_python`, and `close_session`. Restart Codex
+after refresh, then use `/mcp` or run
 `adh mcp status --client codex --scope user` to verify the installation. For a
 trusted repository-local registration, use `adh install mcp --client codex
 --scope project` instead.

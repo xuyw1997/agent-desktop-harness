@@ -163,23 +163,32 @@ def test_fake_transport_correlation_timeout_and_malformed_response() -> None:
         client.request("doctor")
 
 
-def test_computer_fake_transport_and_only_list_apps_is_deferred() -> None:
+def test_computer_fake_transport_lists_apps_and_windows() -> None:
     def handler(raw: bytes, timeout_ms: int) -> bytes:
         del timeout_ms
         request = decode_request(raw)
-        assert request.method == "computer.list_windows"
+        result = (
+            [{
+                "id": r"exe:C:\\Windows\\System32\\notepad.exe",
+                "name": "Notepad",
+                "platform": "windows",
+                "is_running": True,
+                "pid": 1234,
+                "windows": [],
+            }]
+            if request.method == "computer.list_apps"
+            else [{"app": "notepad.exe", "id": 5678, "title": "Untitled - Notepad", "pid": 1234}]
+        )
         return encode_json({
             "id": request.id, "adh_version": IDENTITY.adh_version, "runtime_id": IDENTITY.runtime_id,
             "ok": True,
-            "result": [{"app": "notepad.exe", "id": 5678, "title": "Untitled - Notepad", "pid": 1234}],
+            "result": result,
             "error": None,
         })
 
     computer = Computer._from_client(WindowsPipeClient(FakeTransport(handler), IDENTITY))
+    assert computer.list_apps()[0].name == "Notepad"
     assert computer.list_windows()[0] == WindowRef("notepad.exe", 5678, "Untitled - Notepad", 1234)
-    with pytest.raises(ADHError) as error:
-        computer.list_apps()
-    assert error.value.info.code == "platform_not_supported"
 
 
 def test_computer_completed_actions_and_verify_payloads() -> None:
@@ -239,5 +248,5 @@ def test_generated_method_inventory_matches_public_surface() -> None:
         "click", "double_click", "perform_secondary", "type_text", "set_value", "press_key", "scroll", "drag", "verify",
     }
     assert READY_METHODS | set(UNAVAILABLE_METHODS) == expected
-    assert len(READY_METHODS) == 15
+    assert len(READY_METHODS) == 16
     assert all(hasattr(Computer, name) for name in expected)

@@ -344,7 +344,7 @@ CellRequest(
 PythonExecutionService.execute_cell(request) -> CellResult
 ```
 
-`CellResult` 是 transport-neutral DTO。CLI adapter 把它映射为 stdout/stderr/exit code，MCP adapter 把它映射为 `content` / `structuredContent`。service 层不得 import CLI parser 或 MCP server 类型。
+`CellResult` 是 transport-neutral DTO。CLI adapter 把它映射为 stdout/stderr/exit code，MCP adapter 把它投影为 compact `content`，不重复返回 `structuredContent`。service 层不得 import CLI parser 或 MCP server 类型。
 
 ### 4.2 CLI `adh python`
 
@@ -384,39 +384,18 @@ CLI session lifecycle 的修复实施顺序和跨进程 gate 由 `agent-computer
 ```json
 {
   "content": [
-    {"type": "text", "text": "8 actions completed"},
+    {"type": "text", "text": "{\"status\":\"ok\",\"emitted\":[],\"completed_action_count\":8}"},
     {
       "type": "image",
       "data": "<base64 PNG>",
       "mimeType": "image/png",
       "_meta": {"adh/artifactId": "artifact_42", "adh/snapshotId": "snap_42"}
     }
-  ],
-  "structuredContent": {
-    "adh_version": "0.1.0",
-    "runtime_id": "adh-python-cp312-win-x64-0.1.0",
-    "entry_adapter": "mcp",
-    "session_id": "s_001",
-    "worker_generation": 1,
-    "cell_id": "cell_0042",
-    "status": "ok",
-    "completed_action_count": 8,
-    "has_side_effects": true,
-    "partial_effects": false,
-    "emitted": [],
-    "child_event_ids": ["evt_101", "evt_102"],
-    "artifacts": [{"id": "artifact_42", "kind": "image", "media_type": "image/bmp", "path": "..."}],
-    "stdout": "",
-    "stderr": "",
-    "stdout_truncated": false,
-    "stderr_truncated": false,
-    "error": null,
-    "duration_ms": 842
-  }
+  ]
 }
 ```
 
-`CellResult.artifacts` 汇总当前 cell 通过 daemon capability 创建的 artifact，并按 id 去重。MCP adapter 最多选择最后一个非 redacted screenshot：Windows BMP 确定性转换为 PNG 后作为标准 image content 返回，base64 不进入 `structuredContent`。image block 的 artifact/snapshot metadata 必须与 emitted observation 一致。文件缺失、格式损坏或超过大小限制时，cell 结果保持原状态，adapter 只追加明确的 textual tree fallback，不重复读取同一路径。
+`CellResult.artifacts` 汇总当前 cell 通过 daemon capability 创建的 artifact，并按 id 去重。MCP adapter 最多选择最后一个非 redacted screenshot：Windows BMP 确定性转换为 PNG 后作为标准 image content 返回，base64 不进入 JSON text content。image block 的 artifact/snapshot metadata 必须与 emitted observation 一致。文件缺失、格式损坏或超过大小限制时，cell 结果保持原状态，adapter 只追加明确的 textual tree fallback，不重复读取同一路径。
 
 `has_side_effects=true` 表示 cell 已执行桌面动作。`partial_effects=true` 只表示 cell 在失败或超时前已经完成至少一个动作；成功完成全部动作时为 `false`。出现 partial effects 后，agent 必须先 observe，不能盲目重跑整个 cell。
 

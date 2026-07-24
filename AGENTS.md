@@ -1,6 +1,17 @@
 # Repository instructions
 
+## ADH skill development boundary
+
+- The installed ADH skill is an end-user artifact for agents that execute desktop workflows. It is not an instruction source for developing or testing this repository, and repository-development tasks must not load or follow the installed skill merely because they concern ADH internals.
+- The canonical skill source in this repository is `skills/adh`. Edit that source only when the requested change affects the shipped agent workflow; do not edit the installed copy under the user profile.
+- Skill source changes take effect for executing agents only after the Windows `refresh` script installs the updated artifact. Until refresh completes and the Codex host or task reloads it, the installed skill may be stale.
+- For ADH implementation work, use repository code, tests, design/reference documents, and the development wrappers as the authoritative development instructions.
+
 ## Windows native execution
+
+- Codex 中执行桌面操作时，如果当前任务已经加载 ADH 的四个 MCP 工具，应优先通过 host-managed MCP 调用 ADH；不要从 Codex shell 沙箱绕回 `adh.exe` 命名管道。
+- 如果 sandbox 内的 ADH CLI 返回 `sandbox_ipc_denied` 或命名管道 `os error 5`，不要启动第二个 daemon，也不要放宽 pipe ACL。改用已注册的 ADH MCP；必须验证 CLI、编译或 conformance 时，按原命令在沙箱外执行。
+- `adh doctor` 对 `sandbox_ipc_denied` 的恢复动作是 `use_registered_mcp_or_run_cli_outside_sandbox`。只有普通 PowerShell/沙箱外 CLI 也不可达时，才按独立的 `daemon_unavailable` 排查 daemon。
 
 - 本项目涉及 Rust 编译、Windows 原生进程、UIA、命名管道及公司安全软件。
 - `cargo build/test/run`、`rustc`、`refresh.cmd`、ADH CLI/server 和 UIA 测试应优先在 Codex 沙箱外执行。

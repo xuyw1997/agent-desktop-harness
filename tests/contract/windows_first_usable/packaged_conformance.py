@@ -2,7 +2,13 @@ from adh.sdk._generated_capabilities import READY_METHOD_ORDER, UNAVAILABLE_METH
 from adh.sdk.errors import ADHError
 
 
-launched = computer.launch_app("notepad.exe")
+apps = computer.list_apps()
+assert apps
+notepad_app = next(
+    (app for app in apps if "notepad" in app.name.casefold() or "notepad" in app.id.casefold()),
+    None,
+)
+launched = computer.launch_app(notepad_app or "notepad.exe")
 window = launched.windows[0] if launched.windows else computer.get_window(app="Notepad")
 windows = computer.list_windows("Notepad")
 assert any(item.id == window.id for item in windows)

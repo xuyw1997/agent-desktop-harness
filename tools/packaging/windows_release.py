@@ -26,7 +26,6 @@ SBOM = "sbom.spdx.json"
 SKILL_REQUIRED_FILES = (
     "skills/adh/SKILL.md",
     "skills/adh/references/basic-workflows.md",
-    "skills/adh/references/confirmations.md",
     "skills/adh/references/api.md",
     "skills/adh/references/action-path-diagnostics.md",
     "skills/adh/references/platform-diagnostics.md",

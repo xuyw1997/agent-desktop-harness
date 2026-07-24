@@ -379,9 +379,15 @@ class CanonicalSmokeExecutor:
             entry_adapter="cli",
         )
         mcp_server = MCPExecutionServer(service)
-        mcp = mcp_server.call_tool(
+        mcp_call = mcp_server.call_tool(
             "run_python", {"code": source, "timeout_ms": timeout_ms}
-        )["structuredContent"]
+        )
+        mcp_text = next(
+            item["text"]
+            for item in mcp_call["content"]
+            if item.get("type") == "text"
+        )
+        mcp = json.loads(mcp_text)
         os.environ["ADH_SMOKE_CLI_RESULT"] = json.dumps(cli, ensure_ascii=False)
         os.environ["ADH_SMOKE_MCP_RESULT"] = json.dumps(mcp, ensure_ascii=False)
         os.environ["ADH_SMOKE_EXPECTED_ACTION_METHODS"] = json.dumps(["click", "type_text"])

@@ -3,6 +3,9 @@ use serde_json::Value;
 
 use crate::{AppRef, ElementSummary, Point, Rect, SecondaryAction, WindowId, WindowRef};
 
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DriverListAppsRequest {}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct DriverWindow {
     pub window: WindowRef,

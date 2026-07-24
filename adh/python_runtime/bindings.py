@@ -7,7 +7,9 @@ import threading
 from dataclasses import dataclass
 from typing import Any, BinaryIO, Callable, TYPE_CHECKING
 
+from adh.sdk.errors import ADHError
 from adh.sdk.models import WorkerChildRequest
+from adh.sdk.protocol import error_info
 
 if TYPE_CHECKING:
     from adh.ipc.windows_client import WindowsPipeClient
@@ -79,7 +81,13 @@ class CapabilityClient:
             raise CapabilityError("capability response correlation mismatch")
         if not response.get("ok", False):
             error = response.get("error") or {}
-            raise CapabilityError(str(error.get("message", "capability call failed")))
+            if not isinstance(error, dict):
+                raise CapabilityError("capability error must be an object")
+            try:
+                info = error_info(error)
+            except (KeyError, TypeError, ValueError) as exception:
+                raise CapabilityError("capability error did not match ErrorInfo") from exception
+            raise ADHError(info)
         event_id = response.get("event_id")
         if event_id is not None:
             self.child_event_ids.append(str(event_id))

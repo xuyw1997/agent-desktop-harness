@@ -2,6 +2,7 @@
 
 pub const READY_METHODS: &[&str] = &[
     "connect",
+    "list_apps",
     "list_windows",
     "get_window",
     "launch_app",
@@ -17,7 +18,7 @@ pub const READY_METHODS: &[&str] = &[
     "drag",
     "verify",
 ];
-pub const UNAVAILABLE_METHODS: &[(&str, &str)] = &[("list_apps", "not_in_windows_first_usable")];
+pub const UNAVAILABLE_METHODS: &[(&str, &str)] = &[];
 pub const READY_OPTIONS_JSON: &str = r#"{"action.delivery":["auto","foreground"],"action.verify":["auto","none"],"click.target":["element","point"],"double_click.target":["element","point"],"drag.target":["point_pair"],"observe.include_actions":["false","true"],"perform_secondary.target":["element_action"],"press_key.input":["key","keys"],"scroll.target":["element","point","window_center"],"set_value.target":["element"],"type_text.target":["element","window"],"verify.condition":["text_visible","tree_contains","window_title_contains","element_exists","element_enabled","element_focused"]}"#;
 pub const UNAVAILABLE_OPTIONS: &[(&str, &str)] = &[
     ("action.delivery.background", "not_in_windows_first_usable"),

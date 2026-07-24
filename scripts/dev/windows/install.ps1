@@ -50,38 +50,16 @@ function Add-AdhDevToUserPath {
     }
 }
 
-function Install-AdhAgentSkill {
-    $SkillSource = Join-Path $InstallRoot "skills\adh"
-    $UserSkillsRoot = Join-Path $env:USERPROFILE ".agents\skills"
-    $SkillDestination = Join-Path $UserSkillsRoot "adh"
-    $SkillStaging = Join-Path $UserSkillsRoot "adh.staging-$PID"
-
-    if (-not (Test-Path -LiteralPath (Join-Path $SkillSource "SKILL.md") -PathType Leaf)) {
-        throw "The installed ADH payload does not contain skills\adh\SKILL.md: $SkillSource"
-    }
-
-    New-Item -ItemType Directory -Force -Path $UserSkillsRoot | Out-Null
-    if (Test-Path -LiteralPath $SkillStaging) {
-        Remove-Item -LiteralPath $SkillStaging -Recurse -Force
-    }
-    Copy-Item -LiteralPath $SkillSource -Destination $SkillStaging -Recurse
-    if (Test-Path -LiteralPath $SkillDestination) {
-        Remove-Item -LiteralPath $SkillDestination -Recurse -Force
-    }
-    Move-Item -LiteralPath $SkillStaging -Destination $SkillDestination
-    Write-Host "Installed the ADH agent skill at $SkillDestination."
-}
-
-function Install-AdhCodexMcp {
+function Install-AdhAgentIntegration {
     $InstalledAdh = Join-Path $InstallRoot "adh.exe"
     if (-not (Test-Path -LiteralPath $InstalledAdh -PathType Leaf)) {
         throw "The installed ADH CLI is missing: $InstalledAdh"
     }
-    & $InstalledAdh install mcp --client codex --scope user
+    & $InstalledAdh install agent --client codex --scope user
     if ($LASTEXITCODE -ne 0) {
-        throw "ADH Codex MCP registration or four-tool inventory probe failed (exit $LASTEXITCODE)"
+        throw "ADH agent skill installation or Codex MCP registration failed (exit $LASTEXITCODE)"
     }
-    Write-Host "Registered the ADH MCP server for Codex. Restart Codex to refresh its tool inventory."
+    Write-Host "Installed the shared ADH agent skill and registered Codex MCP. Restart Codex to reload them."
 }
 
 if (-not (Test-Path -LiteralPath $Adh)) {
@@ -95,5 +73,4 @@ if ($InstallExitCode -ne 0) {
 }
 
 Add-AdhDevToUserPath
-Install-AdhAgentSkill
-Install-AdhCodexMcp
+Install-AdhAgentIntegration

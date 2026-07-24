@@ -7,11 +7,11 @@ use adh_protocol::{
     ActionResult, ArtifactType, AttachSessionRequest, CellRequest, CellResult, CellStatus,
     CloseSessionRequest, CoordinateSpace, DriverAction, DriverActionRequest, DriverActionResponse,
     DriverElementTarget, DriverGetWindowRequest, DriverLaunchRequest, DriverLaunchResponse,
-    DriverListWindowsRequest, DriverObservation, DriverObserveRequest, DriverWindow, ElementRef,
-    ErrorInfo, LaunchResult, LeaseOwner, Observation, Platform, Point, ReleaseSessionLeaseRequest,
-    RequestEnvelope, ResponseEnvelope, ScreenInfo, SessionLeaseRequest, StartSessionRequest,
-    VerificationResult, VersionIdentity, WindowId, WindowRef, WorkerCapabilityContext,
-    WorkerCellRequest, WorkerChildRequest, WorkerChildResult,
+    DriverListAppsRequest, DriverListWindowsRequest, DriverObservation, DriverObserveRequest,
+    DriverWindow, ElementRef, ErrorInfo, LaunchResult, LeaseOwner, Observation, Platform, Point,
+    ReleaseSessionLeaseRequest, RequestEnvelope, ResponseEnvelope, ScreenInfo, SessionLeaseRequest,
+    StartSessionRequest, VerificationResult, VersionIdentity, WindowId, WindowRef,
+    WorkerCapabilityContext, WorkerCellRequest, WorkerChildRequest, WorkerChildResult,
 };
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -52,6 +52,11 @@ pub struct RouteOutcome {
 struct ListWindowsRequest {
     session_id: String,
     app: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ListAppsRequest {
+    session_id: String,
 }
 
 #[derive(Deserialize)]
@@ -232,10 +237,12 @@ pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
                         .into_iter()
                         .collect(),
                 })
-                .and_then(|artifact| to_value(artifact))
+                .and_then(to_value)
         }),
         "computer.list_windows" => decode::<ListWindowsRequest>(&request.params)
             .and_then(|params| list_windows(state, params, true)),
+        "computer.list_apps" => decode::<ListAppsRequest>(&request.params)
+            .and_then(|params| list_apps(state, params, true)),
         "computer.get_window" => decode::<GetWindowRequest>(&request.params)
             .and_then(|params| get_window(state, params, true)),
         "computer.launch_app" => decode::<LaunchAppRequest>(&request.params)
@@ -556,6 +563,12 @@ fn run_python_cell(state: &DaemonState, mut request: CellRequest) -> Result<Valu
                 has_side_effects: progress.completed_action_count > 0,
                 partial_effects: progress.completed_action_count > 0,
                 emitted: Vec::new(),
+                emitted_truncated: false,
+                emitted_bytes: 2,
+                emitted_original_bytes: 2,
+                emitted_dropped_count: 0,
+                emitted_duplicate_count: 0,
+                emitted_limit_bytes: 64 * 1024,
                 stdout: String::new(),
                 stderr: String::new(),
                 stdout_truncated: false,
@@ -674,6 +687,9 @@ fn dispatch_worker_child(
     match request.method.as_str() {
         "computer.list_windows" => decode::<ListWindowsRequest>(&params)
             .and_then(|value| list_windows(state, value, false)),
+        "computer.list_apps" => {
+            decode::<ListAppsRequest>(&params).and_then(|value| list_apps(state, value, false))
+        }
         "computer.get_window" => {
             decode::<GetWindowRequest>(&params).and_then(|value| get_window(state, value, false))
         }
@@ -798,6 +814,17 @@ fn list_windows(
     })
 }
 
+fn list_apps(
+    state: &DaemonState,
+    request: ListAppsRequest,
+    lease: bool,
+) -> Result<Value, ErrorInfo> {
+    with_optional_sdk_lease(state, &request.session_id, lease, || {
+        let params = to_value(DriverListAppsRequest {})?;
+        state.driver_request("computer.list_apps", params)
+    })
+}
+
 fn get_window(
     state: &DaemonState,
     request: GetWindowRequest,
@@ -826,7 +853,7 @@ fn launch_app(
         let path = if request.aumid.is_some() {
             "windows.shell.activate_application"
         } else {
-            "windows.process.create"
+            "windows.app.resolve"
         };
         let input = json!({
             "app": request.app,
@@ -866,6 +893,11 @@ fn launch_app(
         })();
         match result {
             Ok((public, verified, window_count)) => {
+                let action_path = if public.app.id.starts_with("aumid:") {
+                    "windows.shell.activate_application"
+                } else {
+                    "windows.process.create"
+                };
                 append_action_event(
                     state,
                     "action.end",
@@ -875,9 +907,9 @@ fn launch_app(
                         "method": "launch_app",
                         "input": input,
                         "dispatch": {
-                            "attempted_paths": [path],
+                            "attempted_paths": [path, action_path],
                             "rejected_paths": [],
-                            "action_path": path,
+                            "action_path": action_path,
                             "fallback_used": false,
                         },
                         "outcome": {

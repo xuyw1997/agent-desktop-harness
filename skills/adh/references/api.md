@@ -6,6 +6,7 @@ The Windows x64 alpha supports these synchronous methods:
 
 ```python
 Computer.connect(*, session_id=None) -> Computer
+computer.list_apps() -> list[AppRef]
 computer.list_windows(app=None) -> list[WindowRef]
 computer.get_window(window=None, *, app=None, title_contains=None, pid=None) -> WindowRef
 computer.launch_app(app=None, *, bundle_id=None, aumid=None, args=None, wait_for_window=10.0) -> LaunchResult
@@ -22,8 +23,15 @@ computer.drag(window, *, start, end, delivery="auto", verify="auto") -> ActionRe
 computer.verify(window, condition) -> VerificationResult
 ```
 
-`list_apps` is not ready in the Windows alpha. Do not simulate application
-discovery through undocumented driver calls.
+Use `computer.list_apps()` before launch when the installed application identity
+is unknown. Its canonical IDs are directly reusable with `launch_app`:
+`exe:<absolute-path>` and `aumid:<AUMID>`. Do not use PowerShell,
+`Get-StartApps`, shell commands, or guessed install paths for discovery.
+
+`launch_app` also resolves an exact display name, executable filename/stem,
+absolute executable path, canonical ID, or AUMID. If it returns compact
+`app_ambiguous` candidates, retry once with the selected canonical ID; do not
+repeat the same query.
 
 Ready option values are:
 
@@ -83,18 +91,39 @@ ADH exposes only four MCP tools:
 - `reset_python({session_id?})`
 - `close_session({session_id?})`
 
-`run_python` defaults to a 30-second timeout. Its structured result includes
-`status`, `emitted`, `stdout`,
-`stderr`, `completed_action_count`, `has_side_effects`, `partial_effects`,
-`artifacts`, and `error`.
+`start_session` is optional. Without `session_id`, `run_python` reuses the
+connection-default session or creates one when none is live.
+
+Each tool returns compact JSON in a text content block; ADH does not duplicate
+the result in `structuredContent`. `run_python` always includes `status` and
+`emitted`. Non-default action counts, partial effects, output, errors,
+truncation metadata, and unreferenced artifacts appear only when relevant.
 
 When a cell creates screenshot artifacts, MCP returns at most the latest
 non-redacted screenshot as an image content block. Windows BMP capture is
-converted to PNG for transport. Image bytes never appear in
-`structuredContent`; the image block metadata carries the matching artifact id
+converted to PNG for transport. Image bytes never appear in the JSON text
+content; the image block metadata carries the matching artifact id
 and, when the observation was emitted, snapshot id. If image conversion or
 reading fails, use the returned textual tree fallback and do not retry the same
 artifact path.
+
+`emitted` has a 64 KiB compact UTF-8 budget. Exact duplicate JSON values are
+kept once; oversized whole items are dropped and reported through the emitted
+metadata. If `truncation.emitted_dropped_count` is present, narrow the next
+projection/filter; do not retry the same broad emit.
+
+## CLI-only execution
+
+Use the CLI only when the four host-managed MCP tools are unavailable and
+`platform-diagnostics.md` confirms the installed CLI path is appropriate. Run
+`adh python` for the REPL, or use `adh python --code <code> --json` and
+`adh python --file <path> --json` for noninteractive cells.
+
+The CLI reuses one daemon-owned current session across invocations. Inspect and
+manage it with `adh python session current|start|list|use|reset|close`. Use
+`--session <id>` for isolated parallel work and `--ephemeral` only for a
+one-shot cell that must close immediately. `:quit` leaves the current session
+alive; use `:close` to destroy it.
 
 CLI-only hosts can consume a daemon artifact without guessing its internal
 path:

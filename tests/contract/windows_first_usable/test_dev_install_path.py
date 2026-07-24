@@ -16,15 +16,13 @@ def test_dev_installer_registers_stable_install_root_on_user_path() -> None:
     assert "if ($InstallExitCode -ne 0)" in installer
 
 
-def test_dev_installer_refreshes_packaged_skill_in_user_agents_directory() -> None:
+def test_dev_installer_uses_atomic_agent_integration_command() -> None:
     installer = (ROOT / "scripts/dev/windows/install.ps1").read_text(encoding="utf-8")
 
-    assert 'Join-Path $InstallRoot "skills\\adh"' in installer
-    assert 'Join-Path $env:USERPROFILE ".agents\\skills"' in installer
-    assert 'Join-Path $UserSkillsRoot "adh"' in installer
-    assert 'Join-Path $SkillSource "SKILL.md"' in installer
-    assert "Copy-Item -LiteralPath $SkillSource -Destination $SkillStaging -Recurse" in installer
-    assert "Install-AdhAgentSkill" in installer
+    assert "Install-AdhAgentIntegration" in installer
+    assert "install agent --client codex --scope user" in installer
+    assert "Install-AdhAgentSkill" not in installer
+    assert "install mcp --client codex --scope user" not in installer
 
 
 def test_refresh_defaults_to_concise_progress_with_failure_log() -> None:

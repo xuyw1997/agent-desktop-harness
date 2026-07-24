@@ -9,6 +9,7 @@ ADH version: `0.1.0`
 | Method | Readiness |
 |---|---|
 | `connect` | ready |
+| `list_apps` | ready |
 | `list_windows` | ready |
 | `get_window` | ready |
 | `launch_app` | ready |
@@ -28,7 +29,6 @@ ADH version: `0.1.0`
 
 | Method | Reason |
 |---|---|
-| `list_apps` | `not_in_windows_first_usable` |
 
 ## Ready options
 

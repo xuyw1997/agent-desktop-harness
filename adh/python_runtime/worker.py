@@ -20,6 +20,7 @@ from adh.sdk.models import CellRequest, WorkerCapabilityContext
 from adh.sdk.protocol import VersionIdentity, worker_cell_request
 
 MAX_OUTPUT_CHARS = 64 * 1024
+MAX_EMITTED_BYTES = 64 * 1024
 MAX_FRAME_BYTES = 16 * 1024 * 1024
 
 
@@ -72,10 +73,10 @@ class TrustedWorker:
                 _execute_code(request.code, self.namespace)
         except BaseException as exception:  # trusted cells intentionally expose normal Python failures
             status = "error"
-            traceback.print_exc(file=stderr)
             if isinstance(exception, ADHError):
                 error = exception.info.model_dump()
             else:
+                traceback.print_exc(file=stderr)
                 error = {
                     "code": "serialization_failed" if isinstance(exception, SerializationError) else "worker_crashed",
                     "message": f"{type(exception).__name__}: {exception}",
@@ -83,8 +84,20 @@ class TrustedWorker:
                     "retryable": False,
                     "details": {"exception_type": type(exception).__name__},
                 }
+        emitted_truncated = False
+        emitted_bytes = 2
+        emitted_original_bytes = 2
+        emitted_dropped_count = 0
+        emitted_duplicate_count = 0
         try:
-            emitted = ensure_json_value(list(bindings.emitted))
+            (
+                emitted,
+                emitted_truncated,
+                emitted_bytes,
+                emitted_original_bytes,
+                emitted_dropped_count,
+                emitted_duplicate_count,
+            ) = _bounded_emitted(bindings.emitted)
         except SerializationError as exception:
             status = "error"
             emitted = []
@@ -109,6 +122,12 @@ class TrustedWorker:
             "has_side_effects": getattr(active_capability, "completed_action_count", 0) > 0,
             "partial_effects": status != "ok" and getattr(active_capability, "completed_action_count", 0) > 0,
             "emitted": emitted,
+            "emitted_truncated": emitted_truncated,
+            "emitted_bytes": emitted_bytes,
+            "emitted_original_bytes": emitted_original_bytes,
+            "emitted_dropped_count": emitted_dropped_count,
+            "emitted_duplicate_count": emitted_duplicate_count,
+            "emitted_limit_bytes": MAX_EMITTED_BYTES,
             "stdout": stdout_value,
             "stderr": stderr_value,
             "stdout_truncated": stdout_truncated,
@@ -126,6 +145,53 @@ def _execute_code(code: str, namespace: dict[str, Any]) -> None:
 
 def _bounded(value: str) -> tuple[str, bool]:
     return (value[:MAX_OUTPUT_CHARS], True) if len(value) > MAX_OUTPUT_CHARS else (value, False)
+
+
+def _compact_json_bytes(value: Any, *, canonical: bool = False) -> bytes:
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        allow_nan=False,
+        separators=(",", ":"),
+        sort_keys=canonical,
+    ).encode("utf-8")
+
+
+def _bounded_emitted(
+    values: tuple[dict[str, Any], ...],
+) -> tuple[list[dict[str, Any]], bool, int, int, int, int]:
+    serialized = ensure_json_value(list(values))
+    original_bytes = len(_compact_json_bytes(serialized))
+    unique: list[dict[str, Any]] = []
+    seen: set[bytes] = set()
+    duplicate_count = 0
+    for item in serialized:
+        fingerprint = _compact_json_bytes(item, canonical=True)
+        if fingerprint in seen:
+            duplicate_count += 1
+            continue
+        seen.add(fingerprint)
+        unique.append(item)
+
+    kept: list[dict[str, Any]] = []
+    used = 2
+    dropped_count = 0
+    for item in unique:
+        item_size = len(_compact_json_bytes(item))
+        added = item_size + (1 if kept else 0)
+        if used + added <= MAX_EMITTED_BYTES:
+            kept.append(item)
+            used += added
+        else:
+            dropped_count += 1
+    return (
+        kept,
+        dropped_count > 0,
+        used,
+        original_bytes,
+        dropped_count,
+        duplicate_count,
+    )
 
 
 CapabilityFactory = Callable[[WorkerCapabilityContext], CapabilityClient]

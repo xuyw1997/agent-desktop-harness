@@ -256,6 +256,7 @@ def _atomic_write(path: Path, value: str) -> None:
 
 
 __all__ = [
+    "claude_config_path",
     "codex_config_path",
     "install_mcp_config",
     "mcp_status",

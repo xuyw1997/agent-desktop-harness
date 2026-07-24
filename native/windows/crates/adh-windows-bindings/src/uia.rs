@@ -32,7 +32,9 @@ use windows::Win32::UI::Accessibility::{
 use crate::{screen_rect_to_screenshot, NativeRect, PixelRect};
 
 const MAX_NODES: usize = 10_000;
-const MAX_COMPACT_TEXT_BYTES: usize = 64 * 1024;
+// Leave room for observation identity, artifact metadata, and JSON escaping
+// inside the worker's 64 KiB emitted-result budget.
+const MAX_COMPACT_TEXT_BYTES: usize = 48 * 1024;
 const MAX_CAPTURE_ATTEMPTS: u32 = 3;
 
 #[derive(Clone, Debug, Eq, PartialEq)]

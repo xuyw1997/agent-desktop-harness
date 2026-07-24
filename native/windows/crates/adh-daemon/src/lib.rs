@@ -15,7 +15,7 @@ pub mod runtime;
 pub mod session_registry;
 pub mod snapshot_store;
 
-pub use client::{ClientError, DaemonClient};
+pub use client::{named_pipe_access_was_denied, ClientError, DaemonClient};
 pub use daemon_host::{DaemonConfig, DaemonHost};
 pub use data_root::DataRoot;
 pub use runtime::{InstallLayout, RuntimeManifest};

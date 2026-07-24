@@ -2,8 +2,10 @@
 
 ## MCP session
 
-Call `start_session`, retain its `session_id`, and use `run_python` for composed
-desktop work. Variables persist between cells in the same session.
+Call `run_python` directly for sequential work; ADH creates and reuses a
+connection-default session when `session_id` is omitted. Call `start_session`
+and retain its `session_id` only for isolated or parallel work. Use `run_python`
+for composed desktop work. Variables persist between cells in the same session.
 
 Start by discovering and observing:
 

@@ -301,7 +301,7 @@ base runtime 运行时只读；pycache、temp、session artifact 和 Robot outpu
 | W6.2 | 实现 compiler/instrumentation/serializer | `cell_compiler.py`、`serializer.py` | source span、last expression、bounded output、artifact serialization |
 | W6.3 | 集成 Stage 5B session core 与 Execution Service lifecycle API | daemon `python_session.rs`、Python `worker_manager.py` facade | `start/run/reset/close` 只使用 `session_id`；每 session 一个 worker；busy 请求立即失败、不排队；daemon restart/orphan cleanup |
 | W6.4 | 实现 CLI adapter | `adh/cli.py` | code/file/REPL、stdout/stderr/exit-code mapping |
-| W6.5 | 实现 `adh mcp`、`adh install mcp` 与 MCP 四工具 adapter | `adh/mcp/`、CLI registration | schema、connection default session、structuredContent mapping、client config |
+| W6.5 | 实现 `adh mcp`、`adh install mcp`、`adh install agent` 与 MCP 四工具 adapter | `adh/mcp/`、CLI registration、shared skill install | schema、connection default session、compact content mapping、client config、skill/MCP 原子安装与回滚 |
 | W6.6 | 扩展 Stage 2 runner，加入 `python_cell`、`adapter_parity`、real-app fixture/cleanup orchestration | `adh/smoke_runner.py`、`tests/smoke/` | platform/tier filter、timeout、cleanup、machine-readable result |
 | W6.7 | 实现 CLI/MCP parity harness | `tests/contract/python_adapters/` | success、Python error、`ADHActionError`、timeout、emit、artifact、stdout truncation；canonical fields exact、shape fields 等价、adapter-specific fields 分离 |
 | W6.8 | 删除/隔离 legacy 单动作入口和旧 hard-coded smoke | CLI/MCP registration、legacy modules | 默认 help/tool inventory 不出现单动作 API |
@@ -543,10 +543,11 @@ Stage 9 exit gate：
 合同：
 
 - `adh install mcp --client codex --scope user|project` 写入 Codex `config.toml` 的 `[mcp_servers.adh]`，command 必须是当前安装 identity 下的绝对 `adh.exe`，args 固定为 `["mcp"]`；重复安装幂等，不破坏其他配置。
+- `adh install agent --client <client> --scope user|project` 在上述 MCP 配置和 inventory probe 成功后原子替换 `~/.agents/skills/adh`；失败恢复原配置和原 skill，且不得触碰其他共享 skill。
 - `adh mcp` 无子命令时仍启动 STDIO server；`adh mcp status --client codex` 同时检查配置和真实 server `tools/list`，inventory 必须且只能为 `start_session/run_python/reset_python/close_session`。
 - Windows dev `refresh` 安装 CLI/runtime/skill 后同步注册 user-scoped Codex MCP，并在 verify 阶段执行 status probe；使用者需重启 Codex host 才能刷新工具清单。
 - worker 将 cell 内 daemon 创建的 artifact refs 汇总到 `CellResult.artifacts`，按 artifact id 去重；MCP adapter 选择最后一个非 redacted screenshot artifact 作为主图。
-- MCP `run_python` 的 `content` 同时返回 bounded text summary 与一个标准 image block；图片数据只出现在 image block，不进入 `structuredContent`。Windows BMP 在 adapter 内确定性转为 PNG；图片缺失、过大、损坏或不可读时保留结构化结果并返回明确 textual fallback，不把成功 cell 伪装成失败。MCP STDIO 固定使用 UTF-8，不能继承中文 Windows 上的 GBK code page。
+- MCP `run_python` 只通过 `content` 返回结果：第一个 text block 是 compact agent-facing JSON，图片只出现在后续标准 image block，不返回 `structuredContent`。Windows BMP 在 adapter 内确定性转为 PNG；图片缺失、过大、损坏或不可读时保留 cell 状态并返回明确 textual fallback，不把成功 cell 伪装成失败。MCP STDIO 固定使用 UTF-8，不能继承中文 Windows 上的 GBK code page。
 - image block、`CellResult.artifacts` 与 emitted observation 必须引用同一 daemon artifact id；单次 tool result 最多内联一个主截图，避免多个 observation 造成无界图片输出。
 - CLI 提供 `adh artifact get <id>` 与 `adh artifact export <id> --output <path>`；get 返回规范 `ArtifactRef`，export 从 daemon 校验后的 artifact path原子复制到 host 指定路径并返回 exported path、size 与 sha256。默认拒绝覆盖，显式 `--force` 才可替换。
 - artifact id 不能解释为路径；daemon 只允许查询自己 data root 中已登记或可重新发现的直接子文件，CLI 不接受任意 source path。
@@ -561,6 +562,56 @@ Stage 10 exit gate：
 - Codex 重启后的新任务中四个 ADH 工具可见，并能通过 `run_python` 实际收到一张可解码 screenshot。
 
 验证证据（2026-07-21 20:54:30 +08:00）：聚焦 Python contract `9 passed`；完整 Python suite `76 passed, 9 skipped`；Rust workspace 共 67 项通过；`refresh.cmd` 五阶段通过；installed `adh.exe mcp status --client codex --scope user` 返回 configured/probe ready 且 inventory 精确为四工具；真实 installed MCP/Notepad transport 测试 `1 passed`，收到可解码 PNG，并以同一 artifact id 通过 CLI 导出 BMP、校验 size 与 SHA-256。Codex host 需在安装后重启或新建任务以重新加载 MCP 工具清单。
+
+## 11.9 Stage 11：Codex sandbox 与 daemon IPC 边界
+
+状态：`gate_passed`（2026-07-22 17:23:27 +08:00）。
+
+目标：关闭集成测试问题 P0-6，不放宽当前用户 SID + Terminal Session 的 named-pipe 安全边界，同时让 Codex 默认 sandbox 下的桌面工作流通过 host-managed ADH MCP 稳定访问 daemon，并让 shell CLI 对访问拒绝给出准确诊断。
+
+合同：
+
+- daemon pipe DACL 保持当前用户 SID only，连接后继续校验 caller SID 与 Terminal Session ID；禁止加入宽泛 principal 来兼容 sandbox。
+- Codex task 已加载 `start_session/run_python/reset_python/close_session` 时，skill 与仓库执行约定要求桌面操作优先走 MCP；CLI-only、人类 PowerShell和原生 conformance 仍直接连接 daemon。
+- Windows CLI 将 named-pipe `ERROR_ACCESS_DENIED`/`PermissionDenied` 映射为标准错误 `sandbox_ipc_denied`，恢复动作固定为 `use_registered_mcp_or_run_cli_outside_sandbox`；pipe 不存在或超时仍为 `daemon_unavailable/start_daemon`。
+- `adh doctor --json` 在访问拒绝时返回 pipe、原始 OS error、client SID、Terminal Session、desktop 与 integrity 诊断；`adh start` 遇到该错误立即返回，不得误启动第二个 daemon。
+- skill/AGENTS 明确：MCP 已加载时使用 MCP；未加载时仅在 sandbox 外检查/安装 MCP 并重启 Codex；不得削弱 ACL 或切换非 ADH 桌面路径。
+
+Stage 11 exit gate：
+
+- 错误分类单元测试覆盖 access denied 与 missing pipe，生成的 Python/Rust/fixture error-code registry 无漂移；
+- 默认 Codex shell 中 `adh doctor` 返回 `sandbox_ipc_denied` 和正确 recovery，不再返回 `daemon_unavailable/start_daemon`；
+- 同一任务的 host-managed ADH MCP 能在无需 shell 提权的情况下完成 `start_session/run_python/close_session`；
+- 普通 sandbox 外 PowerShell 的 `adh doctor` 仍为 `ready=true`；
+- 原有 same-user/session allow 与 cross-user/session deny 安全测试继续通过，pipe DACL 无宽化。
+
+验证证据（2026-07-22 17:23:27 +08:00）：固定路径 debug CLI 在默认 Codex shell sandbox 内返回 `sandbox_ipc_denied` 和 `use_registered_mcp_or_run_cli_outside_sandbox`，包含 pipe 与 restricted desktop/client identity；同一二进制在 sandbox 外返回 `ready=true`、daemon PID `1880`、`acl_user_only=true`、pipe reachable。当前 Codex task 通过 host-managed ADH MCP 无 shell 提权完成 `start_session/run_python/close_session`。Rust `adh-daemon` 30 项、`adh-protocol` 8 项、`adh-windows-bindings` 28 项通过，Python generation/packaging contract 16 项通过；错误码生成检查与 `git diff --check` 无漂移/错误。初始尝试新增 CLI bin unit-test target 时，endpoint policy 拒绝首次出现的哈希测试 EXE（`os error 786`）；测试随后移入已有 `adh-daemon` library target，避免为本修复永久增加额外 CLI test executable 路径，最终所有目标测试通过。
+
+## 11.10 Stage 12：Bounded output、compact recovery 与 Windows app discovery
+
+状态：`gate_passed`（2026-07-22 21:50:37 +08:00）。
+
+目标：关闭 Codex 集成测试问题 P1-2、P1-4 与 P1-5，使 code-first CLI/MCP 输出具有协议级硬预算，让失败一次即可返回可执行的 compact recovery，并让 Agent 只通过 `Computer` API 发现和启动 Windows 应用，不再调用 `Get-StartApps` 或猜测安装路径。
+
+合同：
+
+- `CellResult.emitted` 使用 64 KiB UTF-8 compact JSON 硬预算。worker 在安全序列化后按 canonical JSON 对完全相同的 emit item 去重，保留首次出现顺序；超过预算时只返回能完整装入的 item，不产生无效 JSON 或截断半个对象。
+- `CellResult` 增加 `emitted_truncated`、`emitted_bytes`、`emitted_original_bytes`、`emitted_dropped_count`、`emitted_duplicate_count` 与 `emitted_limit_bytes`。预算丢弃不会把成功 cell 改成失败；调用者通过这些协议字段明确知道结果不完整。stdout/stderr 的既有独立预算保持不变。
+- `window_ambiguous` / `app_ambiguous` 的 `details.candidates` 最多 8 项，只含 canonical id、name/app、title、pid 等决策字段；同时返回 `candidate_count`、`candidates_truncated=true|false` 与 `retry_same_query=false`。字符串有独立 compact 上限，禁止错误结果携带完整窗口/应用状态。
+- `app_not_found`、`launch_failed` 和 `window_not_found` 返回 query/resolution stage、已尝试 launch kind、可执行 recovery 与 `retry_same_query=false`；相同失败不得建议盲重跑完整 workflow。
+- Windows `list_apps()` ready。driver inventory 原生合并当前运行应用、用户/系统 Start Menu shortcuts、App Paths 注册和当前用户 packaged app entries，按 canonical id 去重并返回 running first、随后 name/id 稳定排序。
+- Windows canonical app id 固定为 `exe:<absolute-path>` 或 `aumid:<AppUserModelId>`。`launch_app(AppRef)` 直接消费该 id；字符串 query 按 canonical id、绝对路径/AUMID、executable filename/stem、显示名的确定性优先级解析，同一优先级多候选返回 `app_ambiguous`，零候选返回 `app_not_found`。args 始终作为原始 token 传递，不经 shell。
+- resolver 可以使用 `SearchPathW` 补充 PATH executable，但不得启动 PowerShell、cmd、`Get-StartApps` 或通过 shell 猜测路径。
+
+Stage 12 exit gate：
+
+- emitted 预算边界、UTF-8、多 item、重复 item、单个超大 item、错误 cell 和 MCP/CLI DTO parity 合同测试通过；最终 `CellResult` frame 始终小于 worker 16 MiB transport limit。
+- window/app ambiguity 与 not-found 错误的 candidate count、8 项上限、字符串上限、recovery 和 `retry_same_query=false` 测试通过。
+- capability registry、Python SDK、Rust protocol/daemon/driver、doctor inventory 与 packaged conformance 均将 `list_apps` 标为 ready，无生成漂移。
+- 真实 Windows 验收至少覆盖：`list_apps()` 找到一个 PATH 外 Start Menu executable 和一个 packaged AUMID；按 display name/canonical id 启动或复用窗口；模糊查询返回 compact `app_ambiguous`；不存在应用返回 `app_not_found` 且不启动 shell。
+- Rust workspace、Python contract、skill validation、完整 refresh 与 installed MCP/CLI probe 通过后，P1-2、P1-4、P1-5 才能关闭。
+
+Exit gate 记录（2026-07-22 21:50:37 +08:00）：Rust workspace test 通过（daemon 30、protocol contract 8、bindings 29、driver 4），workspace clippy `-D warnings` 通过；Python 全量 78 passed、9 skipped，generation check 无 drift，完整 refresh 5/5 通过。installed CLI 发现 115 个应用与 43 个 AUMID，正确返回 `QQ音乐` 的 `exe:C:\Program Files (x86)\Tencent\QQMusic\QQMusic.exe`，按显示名启动后按 canonical id 复用；`Microsoft` 模糊查询返回 8/21 个 compact candidates 且 `retry_same_query=false`，不存在查询返回 `app_not_found`；210,142-byte emit 实测压到 76 bytes 并正确报告 duplicate/drop/truncation。refresh 的 Codex MCP status/inventory probe 通过。P1-2、P1-4、P1-5 关闭。
 
 ## 12. Canonical Smoke 映射
 

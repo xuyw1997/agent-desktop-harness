@@ -391,10 +391,11 @@ class Computer(Protocol):
 
 ### 4.1 Windows first-usable readiness
 
-Windows alpha 保留上述完整 Python 类型表面。动作补全后，除 `list_apps` 外的 15 个方法均为 ready；readiness 随当前 `adh_version` 整体发布，不引入独立 profile version 或 `contract_version`：
+Windows alpha 保留上述完整 Python 类型表面。16 个公共方法均为 ready；readiness 随当前 `adh_version` 整体发布，不引入独立 profile version 或 `contract_version`：
 
 ```text
 connect
+list_apps
 list_windows
 get_window
 launch_app
@@ -413,7 +414,7 @@ verify
 
 首版 Windows 语义：
 
-- `launch_app` 支持明确 executable name/path、canonical app id、Windows `aumid` 和不经 shell 解释的 `args`；不要求完整 installed-app inventory。
+- `list_apps` 和 `launch_app` 共享 native installed-app inventory；`launch_app` 支持显示名、executable name、绝对路径、canonical app id、Windows `aumid` 和不经 shell 解释的 `args`。
 - `observe` 支持 `include_tree/include_screenshot`；`include_actions=True` 会采集可执行的 UIA secondary actions，并要求 `include_tree=True`。
 - `click` 支持 `ElementRef` 和窗口截图实际像素坐标。
 - `double_click` 使用带双击时序的 foreground pointer path，不把两次 semantic invoke 伪装成双击。
@@ -429,13 +430,7 @@ verify
 - action 的 `verify="auto"` 与 `verify="none"` ready；显式 `verify="tree"` / `"screenshot"` 尚未 ready，返回 `platform_not_supported`。`auto` 可以在内部选择已实现的 UIA 或 screenshot verification，不承诺调用方指定 verification backend。
 - `click/double_click` ready forms 为 element 或 point；`perform_secondary/set_value` 要求 element；`type_text` ready forms 为 element 或当前窗口目标；`press_key` ready forms 为单键/chord `key` 或 sequence `keys`；`scroll` ready forms 为 element、point 或默认窗口中心；`drag` 要求不同的 start/end point。
 
-以下方法在 Windows alpha 暂不 ready：
-
-```text
-list_apps
-```
-
-它不得以 no-op/stub 返回成功，而是返回 `platform_not_supported`。`delivery="background"` 和显式 `verify="tree"/"screenshot"` 按上述稳定错误失败。daemon 的 capability registry 同时生成 method 与 option readiness metadata；调用方不得根据 CLI help、方法是否存在或一次偶然成功来推断 readiness。
+`delivery="background"` 和显式 `verify="tree"/"screenshot"` 仍按上述稳定错误失败。daemon 的 capability registry 同时生成 method 与 option readiness metadata；调用方不得根据 CLI help、方法是否存在或一次偶然成功来推断 readiness。
 
 ## 5. 应用、窗口与观察 API
 
@@ -449,10 +444,11 @@ list_apps
 
 ### 5.1 `list_apps()`
 
-返回可发现应用及其当前 targetable windows。列表可以包含未运行但可启动的应用。
+返回可发现应用及其当前 targetable windows。Windows inventory 使用原生 API 合并 Start Menu shortcuts、App Paths registry、packaged app entries 和当前可见窗口；不得调用 PowerShell、`Get-StartApps`、`cmd` 或通过 shell 猜测路径。列表可以包含未运行但可启动的应用。
 
 - 参数：无。
-- 返回：`list[AppRef]`，running first、最近使用优先、最后按 name/id 排序。
+- 返回：`list[AppRef]`，running first，然后按 name/id 稳定排序。
+- `AppRef.id` 是可直接传给 `launch_app` 的 canonical id：`exe:<absolute-path>` 或 `aumid:<AUMID>`。
 - 副作用：无，不激活窗口。
 - 主要错误：`daemon_unavailable`、`driver_unavailable`。
 
@@ -477,7 +473,7 @@ list_apps
 
 启动应用，并在 `wait_for_window` 秒内轮询第一个 targetable window。
 
-- `app`：推荐使用 `AppRef` 或 canonical id；也可使用明确的 executable path/name。
+- `app`：推荐使用 `AppRef` 或 canonical id；也可使用显示名、executable name 或绝对 executable path。
 - `bundle_id`：仅 macOS。
 - `aumid`：仅 Windows packaged/UWP app。
 - `args`：原样参数序列，不通过 shell 解释。
@@ -486,6 +482,8 @@ list_apps
 - 主要错误：`invalid_argument`、`app_not_found`、`launch_failed`、`platform_not_supported`。
 
 `app`、`bundle_id`、`aumid` 必须且只能提供一种身份。
+
+Windows resolver 按 canonical id/target、executable filename、stem、显示名、包含匹配的顺序解析；同一优先级出现多个候选时返回 `app_ambiguous`，不得默认取第一个。PATH executable 通过原生 `SearchPathW` 解析；Start Menu、App Paths 和 packaged app identity 来自 `list_apps` 的同一 inventory。`exe:` 目标必须是绝对 `.exe` 路径，命令串不作为 executable 解析。
 
 ### 5.5 `focus_window(window)`
 
@@ -734,6 +732,7 @@ DTO 不得包含 live native handle、Python object repr、未声明二进制数
 | `foreground_swap_failed` | 未确认切到目标窗口 | 重新取得窗口/检查权限 |
 | `verification_failed` | 动作效果未确认 | `observe` 后决策 |
 | `permission_denied` | OS/TCC/UIAccess 权限不足 | doctor/permissions flow |
+| `sandbox_ipc_denied` | 受限 host token 无法打开当前用户/session 的 ADH pipe | 使用已注册 MCP，或在 host sandbox 外运行 CLI；不得放宽 ACL |
 | `policy_denied` | policy 拒绝桌面动作 | 改变任务或配置 |
 | `desktop_locked` | 桌面不可交互 | 请用户解锁 |
 | `capture_unavailable` | 窗口不能截图 | 检查权限/恢复窗口 |
@@ -744,6 +743,8 @@ DTO 不得包含 live native handle、Python object repr、未声明二进制数
 | `worker_crashed` | Python worker 异常退出 | reset session |
 | `serialization_failed` | 结果不能安全序列化 | emit 可序列化 DTO |
 | `platform_not_supported` | 当前平台不支持参数/能力 | 使用平台支持项 |
+
+`app_ambiguous`、`window_ambiguous`、`app_not_found` 和 `window_not_found` 的 `details` 使用 compact recovery contract：`candidates` 最多 8 项，每个决策字符串最多 160 字符，同时返回真实 `candidate_count`、`candidates_truncated`、原始 `query` 和 `retry_same_query=false`。应用解析错误还返回 `resolution_stage`。调用方应选择 canonical id 或增加条件，不得以相同 query 盲目重跑完整 workflow。预期的 `ADHError` 只写入 `CellResult.error`，不在 stderr 重复 Python traceback。
 
 普通 trusted Python 的 `open()`、`subprocess`、`socket`、import 等失败使用 Python/OS 原生异常。只有 `computer.*` 进入 ADH 错误模型。
 
@@ -812,6 +813,12 @@ class CellResult:
     has_side_effects: bool
     partial_effects: bool
     emitted: tuple[EmitItem, ...]
+    emitted_truncated: bool
+    emitted_bytes: int
+    emitted_original_bytes: int
+    emitted_dropped_count: int
+    emitted_duplicate_count: int
+    emitted_limit_bytes: int
     stdout: str
     stderr: str
     stdout_truncated: bool
@@ -833,7 +840,9 @@ class ResetResult:
 - 成功完成全部动作时 `partial_effects=False`。
 - `completed_action_count` 只统计有 completed `action.end` child event 的有副作用方法；discovery 与 `observe` 不计入。
 - `emit(value)` 是唯一的 cell 结果通道；末尾 expression 会正常执行，但其值被丢弃。
-- `emitted` 只包含显式 `emit(...)` 的安全 JSON 序列化结果。
+- `emitted` 只包含显式 `emit(...)` 的安全 JSON 序列化结果；完全相同的 JSON 值只保留第一次出现，顺序不变。
+- 整个 compact JSON `emitted` 数组受 `emitted_limit_bytes=65536` 的 UTF-8 硬预算约束。超出预算的完整 item 被丢弃，后续较小 item 仍可进入结果，不生成非法半截 JSON。
+- `emitted_bytes` 是最终数组字节数，`emitted_original_bytes` 是去重前所有 item 的 compact JSON 字节总量；`emitted_duplicate_count` 记录去重数，`emitted_dropped_count` 记录预算丢弃数，且 `emitted_truncated == (emitted_dropped_count > 0)`。
 - partial effects 后必须重新 observe，不能自动重跑整个 cell。
 - 未被 Python `try/except` 捕获的 `ADHActionError` 令 `status="error"`，并把异常的 `ErrorInfo` 写入 `CellResult.error`；已经完成的动作决定 `has_side_effects` 和 `partial_effects`。
 - 被 agent 显式捕获的动作异常按普通 Python 控制流处理，cell 可以继续；失败 child event 仍保留在 session event log，但不增加 `completed_action_count`。
@@ -875,11 +884,11 @@ MCP 默认只广告四个 execution tools。桌面操作仍通过 `run_python` �
 
 返回：
 
-- `content`：由 `emit` 和 image/artifact adapter 生成的 MCP content blocks；`print` 只进入诊断用 stdout；
-- `structuredContent`：完整 `CellResult` JSON；
-- tool transport error 仅用于 MCP 协议/服务完全不可用；未捕获的 Python 异常或 `ADHActionError` 返回 `structuredContent.status="error"` 和标准 `ErrorInfo`。
+- `content`：第一个 text block 是紧凑 JSON，始终包含 `status` 和 `emitted`；非默认动作计数、partial effects、stdout/stderr、error、truncation 与未被 emitted/image 引用的 artifacts 仅在相关时出现；
+- MCP 不再重复返回 `structuredContent`；完整 `CellResult` 仍是 daemon/service 内部的 transport-neutral DTO；
+- tool transport error 仅用于 MCP 协议/服务完全不可用；未捕获的 Python 异常或 `ADHActionError` 在 JSON text content 中返回 `status="error"` 和标准 `ErrorInfo`。
 
-当 cell 创建 screenshot artifact 时，`content` 最多追加最后一个非 redacted screenshot image block。Windows `image/bmp` 在 adapter 中转为 `image/png`；image bytes 只存在于 image block，不得复制进 `structuredContent`。block `_meta` 携带同一 `artifact_id`，若 emitted observation 可确定 snapshot，则同时携带 `snapshot_id`。读取、转换或大小检查失败不会改变成功 cell 的 `status`，而是返回 textual tree fallback。
+当 cell 创建 screenshot artifact 时，`content` 最多追加最后一个非 redacted screenshot image block。Windows `image/bmp` 在 adapter 中转为 `image/png`；image bytes 只存在于 image block，不得复制进 JSON text content。block `_meta` 携带同一 `artifact_id`，若 emitted observation 可确定 snapshot，则同时携带 `snapshot_id`。读取、转换或大小检查失败不会改变成功 cell 的 `status`，而是返回 textual tree fallback。
 
 CLI-only host 使用 `adh artifact get <id>` 获取 daemon 校验后的 `ArtifactRef`，使用 `adh artifact export <id> --output <path> [--force]` 原子导出并获得 size/SHA-256。artifact id 是 opaque identity，不接受路径；默认拒绝覆盖。
 

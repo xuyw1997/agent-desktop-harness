@@ -21,7 +21,7 @@ adh python --code 'window = computer.get_window(app="TextEdit"); emit(computer.o
 npm install -g @adhq/adh
 adh grant
 adh doctor --json
-adh install mcp --client codex
+adh install agent --client codex --scope user
 ```
 
 macOS 上由 `adh python` / MCP / Robot 发出的 `computer.observe`、capture 和 action 的真实执行进程必须是同一个稳定签名的 `ADH.app`，而不是 Terminal、iTerm、Node、Python、Homebrew Ruby 或 npm package 临时路径。

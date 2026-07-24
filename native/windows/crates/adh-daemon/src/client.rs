@@ -34,6 +34,11 @@ impl From<io::Error> for ClientError {
     }
 }
 
+#[must_use]
+pub fn named_pipe_access_was_denied(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied || error.raw_os_error() == Some(5)
+}
+
 pub struct DaemonClient {
     pipe_name: String,
     identity: VersionIdentity,
@@ -99,5 +104,30 @@ impl DaemonClient {
                 response.error.expect("validated error response"),
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::named_pipe_access_was_denied;
+    use std::io;
+
+    #[test]
+    fn classifies_win32_access_denied() {
+        assert!(named_pipe_access_was_denied(&io::Error::from_raw_os_error(
+            5
+        )));
+        assert!(named_pipe_access_was_denied(&io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "restricted token",
+        )));
+    }
+
+    #[test]
+    fn missing_pipe_is_not_access_denied() {
+        assert!(!named_pipe_access_was_denied(&io::Error::new(
+            io::ErrorKind::NotFound,
+            "pipe not found",
+        )));
     }
 }

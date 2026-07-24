@@ -9,14 +9,22 @@ use std::time::{Duration, Instant};
 use adh_daemon::runtime::{
     data_root, dev_install_root, validate_dev_install_root, DEV_RUNTIME_MANIFEST_NAME,
 };
-use adh_daemon::{ClientError, DaemonClient, DataRoot, InstallLayout, RuntimeManifest};
+use adh_daemon::{
+    named_pipe_access_was_denied, ClientError, DaemonClient, DataRoot, InstallLayout,
+    RuntimeManifest,
+};
 use adh_protocol::{
     DoctorIssue, DoctorMode, DoctorReport, InstallChannel, InstallIdentity, IssueSeverity, Platform,
 };
 use adh_windows_bindings::{
-    current_session_identity, install_crash_handler, process_is_running, spawn_process_no_inherit,
+    current_process_security, current_session_identity, install_crash_handler, process_is_running,
+    spawn_process_no_inherit,
 };
 use serde_json::{json, Value};
+
+const SANDBOX_IPC_DENIED: &str = "sandbox_ipc_denied";
+const SANDBOX_IPC_RECOVERY: &str = "use_registered_mcp_or_run_cli_outside_sandbox";
+const DAEMON_UNAVAILABLE_RECOVERY: &str = "start_daemon";
 
 fn main() -> ExitCode {
     let crash_root = data_root()
@@ -34,7 +42,8 @@ fn main() -> ExitCode {
                 print_json(&json!({
                     "ok": false,
                     "error": error.code,
-                    "message": error.message
+                    "message": error.message,
+                    "recovery": error.recovery
                 }));
                 ExitCode::from(error.exit_code)
             }
@@ -46,7 +55,8 @@ fn main() -> ExitCode {
                 print_json(&json!({
                     "ok": false,
                     "error": error.code,
-                    "message": error.message
+                    "message": error.message,
+                    "recovery": error.recovery
                 }));
                 return ExitCode::from(error.exit_code);
             }
@@ -70,7 +80,8 @@ fn main() -> ExitCode {
             print_json(&json!({
                 "ok": false,
                 "error": error.code,
-                "message": error.message
+                "message": error.message,
+                "recovery": error.recovery
             }));
             ExitCode::from(error.exit_code)
         }
@@ -138,6 +149,7 @@ fn run_embedded_adapter(arguments: &[std::ffi::OsString]) -> io::Result<u8> {
 struct CliFailure {
     code: String,
     message: String,
+    recovery: Option<String>,
     exit_code: u8,
 }
 
@@ -151,14 +163,21 @@ impl CliFailure {
         Self {
             code: code.to_owned(),
             message: error.to_string(),
+            recovery: None,
             exit_code: 1,
         }
+    }
+
+    fn with_recovery(mut self, recovery: &str) -> Self {
+        self.recovery = Some(recovery.to_owned());
+        self
     }
 
     fn usage(error: impl std::fmt::Display) -> Self {
         Self {
             code: "invalid_argument".to_owned(),
             message: error.to_string(),
+            recovery: None,
             exit_code: 2,
         }
     }
@@ -676,8 +695,12 @@ fn copy_directory_required(source: &Path, destination: &Path) -> Result<(), CliF
 }
 
 fn start_daemon() -> Result<Value, CliFailure> {
-    if let Ok(status) = daemon_request("daemon.status", json!({})) {
-        return Ok(json!({"ok": true, "already_running": true, "status": status}));
+    match daemon_request("daemon.status", json!({})) {
+        Ok(status) => {
+            return Ok(json!({"ok": true, "already_running": true, "status": status}));
+        }
+        Err(error) if error.code == SANDBOX_IPC_DENIED => return Err(error),
+        Err(_) => {}
     }
     let layout = installed_layout()?;
     DataRoot::initialize(layout.data_root.clone())
@@ -686,14 +709,19 @@ fn start_daemon() -> Result<Value, CliFailure> {
         .map_err(|error| CliFailure::new("start_daemon", error))?;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if let Ok(status) = daemon_request("daemon.status", json!({})) {
-            return Ok(json!({"ok": true, "already_running": false, "status": status}));
+        match daemon_request("daemon.status", json!({})) {
+            Ok(status) => {
+                return Ok(json!({"ok": true, "already_running": false, "status": status}));
+            }
+            Err(error) if error.code == SANDBOX_IPC_DENIED => return Err(error),
+            Err(_) => {}
         }
         if Instant::now() >= deadline {
             return Err(CliFailure::new(
                 "daemon_unavailable",
                 "daemon did not become reachable before timeout",
-            ));
+            )
+            .with_recovery(DAEMON_UNAVAILABLE_RECOVERY));
         }
         thread::sleep(Duration::from_millis(50));
     }
@@ -735,7 +763,14 @@ fn stop_daemon() -> Result<Value, CliFailure> {
 fn doctor() -> Result<Value, CliFailure> {
     match daemon_request("doctor", json!({})) {
         Ok(report) => Ok(report),
-        Err(error) if error.code == "daemon_unavailable" => fallback_doctor(error),
+        Err(error)
+            if matches!(
+                error.code.as_str(),
+                "daemon_unavailable" | SANDBOX_IPC_DENIED
+            ) =>
+        {
+            fallback_doctor(error)
+        }
         Err(error) => Err(error),
     }
 }
@@ -747,31 +782,72 @@ fn fallback_doctor(error: CliFailure) -> Result<Value, CliFailure> {
     })?;
     let manifest = RuntimeManifest::load(&layout.manifest_path)
         .map_err(|source| CliFailure::new("install_stable_binaries", source))?;
+    let development = layout.is_development();
+    let session = current_session_identity().ok();
+    let process_security = current_process_security().ok();
+    let sandbox_denied = error.code == SANDBOX_IPC_DENIED;
+    let issue_code = error.code.clone();
+    let connection_error = error.message.clone();
+    let recovery = error.recovery.clone().unwrap_or_else(|| {
+        if sandbox_denied {
+            SANDBOX_IPC_RECOVERY.into()
+        } else {
+            DAEMON_UNAVAILABLE_RECOVERY.into()
+        }
+    });
+    let issue_message = if sandbox_denied {
+        format!(
+            "The current host token was denied access to the ADH named pipe. Use the registered ADH MCP tools or run the CLI outside the host sandbox; do not weaken the pipe ACL. OS error: {}",
+            error.message
+        )
+    } else {
+        error.message
+    };
     serde_json::to_value(DoctorReport {
         adh_version: manifest.adh_version,
         platform: Platform::Windows,
-        mode: if layout.is_development() {
+        mode: if development {
             DoctorMode::Dev
         } else {
             DoctorMode::Release
         },
         ready: false,
         issues: vec![DoctorIssue {
-            code: "daemon_unavailable".into(),
+            code: issue_code,
             severity: IssueSeverity::Error,
-            message: error.message,
-            recovery: Some("start_daemon".into()),
+            message: issue_message,
+            recovery: Some(recovery.clone()),
         }],
-        next_action: Some("start_daemon".into()),
+        next_action: Some(recovery),
         install: InstallIdentity {
             install_channel: install_channel(&layout),
             install_root: layout.install_root.display().to_string(),
             runtime_id: manifest.runtime_id,
         },
-        platform_details: [(
-            "ipc".into(),
-            json!({"reachable": false, "pipe_name": current_session_identity().ok().map(|s| s.pipe_name(layout.is_development()))}),
-        )]
+        platform_details: [
+            (
+                "ipc".into(),
+                json!({
+                    "reachable": false,
+                    "transport": "windows_named_pipe",
+                    "pipe_name": session.as_ref().map(|value| value.pipe_name(development)),
+                    "access_denied": sandbox_denied,
+                    "connection_error": connection_error,
+                }),
+            ),
+            (
+                "client_identity".into(),
+                json!({
+                    "user_sid": session.as_ref().map(|value| &value.user_sid),
+                    "terminal_session_id": session.as_ref().map(|value| value.terminal_session_id),
+                    "window_station": session.as_ref().map(|value| &value.window_station),
+                    "desktop": session.as_ref().map(|value| &value.desktop),
+                    "interactive": session.as_ref().map(|value| value.interactive),
+                    "integrity": process_security.as_ref().map(|value| &value.integrity),
+                    "elevated": process_security.as_ref().map(|value| value.elevated),
+                }),
+            ),
+        ]
         .into_iter()
         .collect(),
     })
@@ -839,9 +915,17 @@ fn map_client_error(error: ClientError) -> CliFailure {
         ClientError::Remote(error) => CliFailure {
             code: error.code,
             message: error.message,
+            recovery: error.recovery,
             exit_code: 1,
         },
-        ClientError::Io(error) => CliFailure::new("daemon_unavailable", error),
+        ClientError::Io(error) if named_pipe_access_was_denied(&error) => CliFailure::new(
+            SANDBOX_IPC_DENIED,
+            format!("ADH named-pipe access was denied: {error}"),
+        )
+        .with_recovery(SANDBOX_IPC_RECOVERY),
+        ClientError::Io(error) => {
+            CliFailure::new("daemon_unavailable", error).with_recovery(DAEMON_UNAVAILABLE_RECOVERY)
+        }
         ClientError::Protocol(message) => CliFailure::new("protocol_error", message),
     }
 }

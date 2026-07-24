@@ -22,6 +22,10 @@ adh-protocol = { path = "crates/adh-protocol" }
 adh-windows-bindings = { path = "crates/adh-windows-bindings" }
 windows = { version = "=0.58.0", features = [
   "Foundation",
+  "Foundation_Collections",
+  "ApplicationModel",
+  "ApplicationModel_Core",
+  "Management_Deployment",
   "Graphics_Capture",
   "Graphics_DirectX",
   "Graphics_DirectX_Direct3D11",
@@ -37,8 +41,10 @@ windows = { version = "=0.58.0", features = [
   "Win32_Security_Cryptography",
   "Win32_Security_WinTrust",
   "Win32_Storage_Xps",
+  "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_ProcessStatus",
+  "Win32_System_Registry",
   "Win32_System_StationsAndDesktops",
   "Win32_System_Threading",
   "Win32_System_WinRT",

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,24 +9,26 @@ use std::time::{Duration, Instant};
 use adh_protocol::{
     AppRef, DriverAction, DriverActionRequest, DriverActionResponse, DriverCapture,
     DriverElementTarget, DriverForegroundResult, DriverGetWindowRequest, DriverLaunchRequest,
-    DriverLaunchResponse, DriverListWindowsRequest, DriverObservation, DriverObserveRequest,
-    DriverRejectedPath, DriverTree, DriverWindow, ElementSummary, ErrorInfo, Platform, Point, Rect,
-    RequestEnvelope, ResponseEnvelope, SecondaryAction, WindowId, WindowRef,
+    DriverLaunchResponse, DriverListAppsRequest, DriverListWindowsRequest, DriverObservation,
+    DriverObserveRequest, DriverRejectedPath, DriverTree, DriverWindow, ElementSummary, ErrorInfo,
+    Platform, Point, Rect, RequestEnvelope, ResponseEnvelope, SecondaryAction, WindowId, WindowRef,
 };
 use adh_windows_bindings::{
     activate_application, capture_window_to_bmp, current_process_security,
-    current_session_identity, ensure_foreground, enumerate_windows,
+    current_session_identity, discover_installed_apps, ensure_foreground, enumerate_windows,
     initialize_per_monitor_dpi_awareness, input_desktop_available, install_crash_handler,
     perform_uia_action, process_is_running, process_security, read_control_tree, resolve_window,
-    send_key_tokens, send_mouse_click, send_mouse_double_click, send_mouse_drag, send_text_input,
-    send_wheel_input, ForegroundState, NamedPipeServer, UiActionError, UiActionKind,
-    UiActionTarget, WindowInfo,
+    search_path_executable, send_key_tokens, send_mouse_click, send_mouse_double_click,
+    send_mouse_drag, send_text_input, send_wheel_input, AppLaunchKind, ForegroundState,
+    InstalledApp, NamedPipeServer, UiActionError, UiActionKind, UiActionTarget, WindowInfo,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
 
 const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+const MAX_ERROR_CANDIDATES: usize = 8;
+const MAX_CANDIDATE_TEXT_CHARS: usize = 160;
 
 #[derive(Serialize)]
 struct DriverStatus<'a> {
@@ -184,6 +186,9 @@ fn route(state: &DriverState, request: RequestEnvelope) -> ResponseEnvelope {
             "computer.list_windows" => decode::<DriverListWindowsRequest>(&request.params)
                 .and_then(list_windows)
                 .and_then(to_value),
+            "computer.list_apps" => decode::<DriverListAppsRequest>(&request.params)
+                .and_then(list_apps)
+                .and_then(to_value),
             "computer.get_window" => decode::<DriverGetWindowRequest>(&request.params)
                 .and_then(get_window)
                 .and_then(to_value),
@@ -230,12 +235,18 @@ fn list_windows(request: DriverListWindowsRequest) -> Result<Vec<DriverWindow>, 
     let mut windows = enumerate_windows()
         .map_err(|error| platform_error("driver_unavailable", error, "restart_driver"))?;
     if let Some(app) = request.app {
-        windows.retain(|window| app_matches(window, &app));
+        filter_windows_by_app(&mut windows, &app);
     }
     Ok(windows.into_iter().map(driver_window).collect())
 }
 
 fn get_window(request: DriverGetWindowRequest) -> Result<DriverWindow, ErrorInfo> {
+    let query = json!({
+        "window_id": request.window_id.as_ref().map(compact_window_id),
+        "app": request.app.as_deref().map(compact_text),
+        "title_contains": request.title_contains.as_deref().map(compact_text),
+        "pid": request.pid,
+    });
     let mut windows = enumerate_windows()
         .map_err(|error| platform_error("driver_unavailable", error, "restart_driver"))?;
     if let Some(window_id) = request.window_id {
@@ -253,7 +264,7 @@ fn get_window(request: DriverGetWindowRequest) -> Result<DriverWindow, ErrorInfo
         windows.retain(|window| window.id == id);
     } else {
         if let Some(app) = request.app {
-            windows.retain(|window| app_matches(window, &app));
+            filter_windows_by_app(&mut windows, &app);
         }
         if let Some(title) = request.title_contains {
             let title = title.to_lowercase();
@@ -263,7 +274,15 @@ fn get_window(request: DriverGetWindowRequest) -> Result<DriverWindow, ErrorInfo
             windows.retain(|window| window.process_id == pid);
         }
     }
-    unique_window(windows)
+    unique_window(windows, query)
+}
+
+fn list_apps(_request: DriverListAppsRequest) -> Result<Vec<AppRef>, ErrorInfo> {
+    let windows = enumerate_windows()
+        .map_err(|error| platform_error("driver_unavailable", error, "restart_driver"))?;
+    let installed = discover_installed_apps()
+        .map_err(|error| platform_error("driver_unavailable", error, "restart_driver"))?;
+    Ok(public_app_inventory(installed, &windows))
 }
 
 fn launch_app(request: DriverLaunchRequest) -> Result<DriverLaunchResponse, ErrorInfo> {
@@ -275,39 +294,56 @@ fn launch_app(request: DriverLaunchRequest) -> Result<DriverLaunchResponse, Erro
             false,
         ));
     }
-    if let Some(app) = request.app {
-        let existing = list_windows(DriverListWindowsRequest {
-            app: Some(app.clone()),
-        })?;
-        if request.args.is_empty() && !existing.is_empty() {
-            let pid = existing.first().and_then(|window| window.window.pid);
-            return Ok(launch_response(app, false, pid, existing));
-        }
-        let existing_ids = existing
-            .iter()
-            .filter_map(|window| match &window.window.id {
-                WindowId::String(id) => Some(id.clone()),
-                WindowId::Integer(_) => None,
-            })
-            .collect::<HashSet<_>>();
-        let child = Command::new(&app)
-            .args(&request.args)
-            .spawn()
-            .map_err(|error| platform_error("launch_failed", error, "check_app_identity"))?;
-        let pid = child.id();
-        let windows = wait_for_windows(request.wait_for_window_ms, |window| {
-            window.process_id == pid
-                || (app_matches(window, &app) && !existing_ids.contains(&window.id))
-        })?;
-        Ok(launch_response(app, true, Some(pid), windows))
+    let resolved = if let Some(app) = request.app {
+        resolve_launch_query(&app)?
     } else {
         let aumid = request.aumid.expect("exclusive identity checked");
-        let pid = activate_application(&aumid, &request.args)
-            .map_err(|error| platform_error("launch_failed", error, "check_aumid"))?;
-        let windows = wait_for_windows(request.wait_for_window_ms, |window| {
-            window.process_id == pid
-        })?;
-        Ok(launch_response(aumid, true, Some(pid), windows))
+        InstalledApp {
+            canonical_id: format!("aumid:{aumid}"),
+            name: aumid.clone(),
+            target: aumid,
+            kind: AppLaunchKind::Aumid,
+        }
+    };
+    let existing = enumerate_windows()
+        .map_err(|error| platform_error("driver_unavailable", error, "restart_driver"))?
+        .into_iter()
+        .filter(|window| installed_app_matches(window, &resolved))
+        .map(driver_window)
+        .collect::<Vec<_>>();
+    if request.args.is_empty() && !existing.is_empty() {
+        let pid = existing.first().and_then(|window| window.window.pid);
+        return Ok(launch_response(&resolved, false, pid, existing));
+    }
+    let existing_ids = existing
+        .iter()
+        .filter_map(|window| match &window.window.id {
+            WindowId::String(id) => Some(id.clone()),
+            WindowId::Integer(_) => None,
+        })
+        .collect::<HashSet<_>>();
+    match resolved.kind {
+        AppLaunchKind::Executable => {
+            let child = Command::new(&resolved.target)
+                .args(&request.args)
+                .spawn()
+                .map_err(|error| launch_failure(&resolved, error, "verify_executable_access"))?;
+            let pid = child.id();
+            let windows = wait_for_windows(request.wait_for_window_ms, |window| {
+                window.process_id == pid
+                    || (installed_app_matches(window, &resolved)
+                        && !existing_ids.contains(&window.id))
+            })?;
+            Ok(launch_response(&resolved, true, Some(pid), windows))
+        }
+        AppLaunchKind::Aumid => {
+            let pid = activate_application(&resolved.target, &request.args)
+                .map_err(|error| launch_failure(&resolved, error, "verify_aumid_registration"))?;
+            let windows = wait_for_windows(request.wait_for_window_ms, |window| {
+                window.process_id == pid
+            })?;
+            Ok(launch_response(&resolved, true, Some(pid), windows))
+        }
     }
 }
 
@@ -946,18 +982,379 @@ fn wait_for_windows(
     }
 }
 
-fn unique_window(windows: Vec<WindowInfo>) -> Result<DriverWindow, ErrorInfo> {
+fn public_app_inventory(installed: Vec<InstalledApp>, windows: &[WindowInfo]) -> Vec<AppRef> {
+    let mut apps = BTreeMap::<String, (InstalledApp, Vec<WindowRef>)>::new();
+    for app in installed {
+        let matching = windows
+            .iter()
+            .filter(|window| installed_app_matches(window, &app))
+            .cloned()
+            .map(driver_window)
+            .map(|window| window.window)
+            .collect();
+        apps.insert(app.canonical_id.to_lowercase(), (app, matching));
+    }
+    for window in windows {
+        let Some(path) = window.executable_path.as_deref() else {
+            continue;
+        };
+        let app = executable_app_from_path(path, None);
+        let entry = apps
+            .entry(app.canonical_id.to_lowercase())
+            .or_insert_with(|| (app, Vec::new()));
+        if !entry
+            .1
+            .iter()
+            .any(|item| item.id == WindowId::String(window.id.clone()))
+        {
+            entry.1.push(driver_window(window.clone()).window);
+        }
+    }
+    let mut result = apps
+        .into_values()
+        .map(|(app, windows)| {
+            let pid = windows.first().and_then(|window| window.pid);
+            AppRef {
+                id: app.canonical_id,
+                name: app.name,
+                platform: Platform::Windows,
+                is_running: !windows.is_empty(),
+                pid,
+                windows,
+            }
+        })
+        .collect::<Vec<_>>();
+    result.sort_by(|left, right| {
+        right
+            .is_running
+            .cmp(&left.is_running)
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+            .then_with(|| left.id.to_lowercase().cmp(&right.id.to_lowercase()))
+    });
+    result
+}
+
+fn resolve_launch_query(query: &str) -> Result<InstalledApp, ErrorInfo> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Err(invalid_app_query("application query cannot be empty"));
+    }
+    if let Some(target) = query.strip_prefix("aumid:") {
+        if target.is_empty() {
+            return Err(invalid_app_query("canonical AUMID cannot be empty"));
+        }
+        return Ok(InstalledApp {
+            canonical_id: query.to_owned(),
+            name: target.to_owned(),
+            target: target.to_owned(),
+            kind: AppLaunchKind::Aumid,
+        });
+    }
+    if let Some(target) = query.strip_prefix("exe:") {
+        return executable_query(target, query);
+    }
+    if Path::new(query).is_absolute() || query.contains('\\') || query.contains('/') {
+        return executable_query(query, query);
+    }
+
+    let mut inventory = discover_installed_apps()
+        .map_err(|error| platform_error("driver_unavailable", error, "restart_driver"))?;
+    if let Some(path) = search_path_executable(query) {
+        inventory.push(executable_app_from_path(&path, None));
+    }
+    let query_lower = query.to_lowercase();
+    let mut ranked = inventory
+        .iter()
+        .filter_map(|app| app_match_score(app, &query_lower).map(|score| (score, app.clone())))
+        .collect::<Vec<_>>();
+    ranked.sort_by(|left, right| {
+        left.0.cmp(&right.0).then_with(|| {
+            left.1
+                .canonical_id
+                .to_lowercase()
+                .cmp(&right.1.canonical_id.to_lowercase())
+        })
+    });
+    ranked.dedup_by(|left, right| {
+        left.1
+            .canonical_id
+            .eq_ignore_ascii_case(&right.1.canonical_id)
+    });
+    let Some(best_score) = ranked.first().map(|item| item.0) else {
+        let candidates = inventory
+            .iter()
+            .filter(|app| {
+                app.name.to_lowercase().contains(&query_lower)
+                    || app.target.to_lowercase().contains(&query_lower)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        return Err(app_not_found(query, &candidates));
+    };
+    let best = ranked
+        .into_iter()
+        .take_while(|item| item.0 == best_score)
+        .map(|item| item.1)
+        .collect::<Vec<_>>();
+    if best.len() != 1 {
+        return Err(app_ambiguous(query, &best));
+    }
+    Ok(best.into_iter().next().expect("one best app"))
+}
+
+fn executable_query(target: &str, query: &str) -> Result<InstalledApp, ErrorInfo> {
+    let path = fs::canonicalize(target).map_err(|error| ErrorInfo {
+        code: "app_not_found".into(),
+        message: format!("Executable application was not found: {error}"),
+        recovery: Some("list_apps".into()),
+        retryable: false,
+        details: [
+            ("query".into(), Value::String(compact_text(query))),
+            (
+                "resolution_stage".into(),
+                Value::String("explicit_executable".into()),
+            ),
+            ("retry_same_query".into(), Value::Bool(false)),
+            ("candidates".into(), Value::Array(Vec::new())),
+            ("candidate_count".into(), Value::from(0)),
+            ("candidates_truncated".into(), Value::Bool(false)),
+        ]
+        .into_iter()
+        .collect(),
+    })?;
+    if !path.is_file() {
+        return Err(app_not_found(query, &[]));
+    }
+    Ok(executable_app_from_path(&path.display().to_string(), None))
+}
+
+fn app_match_score(app: &InstalledApp, query: &str) -> Option<u8> {
+    let id = app.canonical_id.to_lowercase();
+    let target = app.target.to_lowercase();
+    let name = app.name.to_lowercase();
+    let filename = Path::new(&app.target)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_lowercase();
+    let stem = Path::new(&app.target)
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_lowercase();
+    if id == query || target == query {
+        Some(0)
+    } else if filename == query {
+        Some(1)
+    } else if stem == query {
+        Some(2)
+    } else if name == query {
+        Some(3)
+    } else if name.contains(query) || target.contains(query) {
+        Some(4)
+    } else {
+        None
+    }
+}
+
+fn app_not_found(query: &str, candidates: &[InstalledApp]) -> ErrorInfo {
+    app_resolution_error(
+        "app_not_found",
+        "No installed application matched the supplied query.",
+        "list_apps",
+        query,
+        candidates,
+        false,
+    )
+}
+
+fn app_ambiguous(query: &str, candidates: &[InstalledApp]) -> ErrorInfo {
+    app_resolution_error(
+        "app_ambiguous",
+        "Multiple installed applications matched the supplied query.",
+        "launch_with_canonical_app_id",
+        query,
+        candidates,
+        true,
+    )
+}
+
+fn app_resolution_error(
+    code: &str,
+    message: &str,
+    recovery: &str,
+    query: &str,
+    candidates: &[InstalledApp],
+    retryable: bool,
+) -> ErrorInfo {
+    let candidate_count = candidates.len();
+    let compact = candidates
+        .iter()
+        .take(MAX_ERROR_CANDIDATES)
+        .map(|app| {
+            json!({
+                "id": compact_text(&app.canonical_id),
+                "name": compact_text(&app.name),
+                "launch_kind": launch_kind(app.kind),
+            })
+        })
+        .collect();
+    ErrorInfo {
+        code: code.into(),
+        message: message.into(),
+        recovery: Some(recovery.into()),
+        retryable,
+        details: [
+            ("query".into(), Value::String(compact_text(query))),
+            (
+                "resolution_stage".into(),
+                Value::String("installed_app_resolver".into()),
+            ),
+            ("retry_same_query".into(), Value::Bool(false)),
+            ("candidates".into(), Value::Array(compact)),
+            ("candidate_count".into(), Value::from(candidate_count)),
+            (
+                "candidates_truncated".into(),
+                Value::Bool(candidate_count > MAX_ERROR_CANDIDATES),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    }
+}
+
+fn invalid_app_query(message: &str) -> ErrorInfo {
+    driver_error("invalid_argument", message, None, false)
+}
+
+fn launch_failure(app: &InstalledApp, error: io::Error, recovery: &str) -> ErrorInfo {
+    ErrorInfo {
+        code: "launch_failed".into(),
+        message: error.to_string(),
+        recovery: Some(recovery.into()),
+        retryable: false,
+        details: [
+            (
+                "app_id".into(),
+                Value::String(compact_text(&app.canonical_id)),
+            ),
+            (
+                "launch_kind".into(),
+                Value::String(launch_kind(app.kind).into()),
+            ),
+            ("resolution_stage".into(), Value::String("dispatch".into())),
+            ("retry_same_query".into(), Value::Bool(false)),
+        ]
+        .into_iter()
+        .collect(),
+    }
+}
+
+fn filter_windows_by_app(windows: &mut Vec<WindowInfo>, query: &str) {
+    let direct = windows
+        .iter()
+        .filter(|window| app_matches(window, query))
+        .cloned()
+        .collect::<Vec<_>>();
+    if !direct.is_empty() {
+        *windows = direct;
+        return;
+    }
+    if let Ok(app) = resolve_launch_query(query) {
+        windows.retain(|window| installed_app_matches(window, &app));
+    } else {
+        windows.clear();
+    }
+}
+
+fn installed_app_matches(window: &WindowInfo, app: &InstalledApp) -> bool {
+    match app.kind {
+        AppLaunchKind::Executable => window
+            .executable_path
+            .as_deref()
+            .is_some_and(|path| path.eq_ignore_ascii_case(&app.target)),
+        AppLaunchKind::Aumid => window.app_id.eq_ignore_ascii_case(&app.target),
+    }
+}
+
+fn executable_app_from_path(path: &str, name: Option<&str>) -> InstalledApp {
+    let canonical =
+        normalize_windows_path(fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path)));
+    let target = canonical.display().to_string();
+    let name = name
+        .map(str::to_owned)
+        .or_else(|| {
+            canonical
+                .file_stem()
+                .and_then(|value| value.to_str())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| target.clone());
+    InstalledApp {
+        canonical_id: format!("exe:{target}"),
+        name,
+        target,
+        kind: AppLaunchKind::Executable,
+    }
+}
+
+fn normalize_windows_path(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    path
+}
+
+fn launch_kind(kind: AppLaunchKind) -> &'static str {
+    match kind {
+        AppLaunchKind::Executable => "executable",
+        AppLaunchKind::Aumid => "aumid",
+    }
+}
+
+fn compact_text(value: &str) -> String {
+    let mut result = value
+        .chars()
+        .take(MAX_CANDIDATE_TEXT_CHARS)
+        .collect::<String>();
+    if value.chars().count() > MAX_CANDIDATE_TEXT_CHARS {
+        result.push_str("...");
+    }
+    result
+}
+
+fn compact_window_id(value: &WindowId) -> Value {
+    match value {
+        WindowId::String(value) => Value::String(compact_text(value)),
+        WindowId::Integer(value) => Value::from(*value),
+    }
+}
+
+fn unique_window(windows: Vec<WindowInfo>, query: Value) -> Result<DriverWindow, ErrorInfo> {
     match windows.len() {
-        0 => Err(driver_error(
-            "window_not_found",
-            "No window matched the supplied query.",
-            Some("list_windows"),
-            true,
-        )),
+        0 => Err(ErrorInfo {
+            code: "window_not_found".into(),
+            message: "No window matched the supplied query.".into(),
+            recovery: Some("list_windows".into()),
+            retryable: false,
+            details: [
+                ("query".into(), query),
+                ("retry_same_query".into(), Value::Bool(false)),
+                ("candidate_count".into(), Value::from(0)),
+                ("candidates".into(), Value::Array(Vec::new())),
+                ("candidates_truncated".into(), Value::Bool(false)),
+            ]
+            .into_iter()
+            .collect(),
+        }),
         1 => Ok(driver_window(
             windows.into_iter().next().expect("length checked"),
         )),
-        _ => Err(ErrorInfo {
+        count => Err(ErrorInfo {
             code: "window_ambiguous".into(),
             message: "Multiple windows matched the supplied query.".into(),
             recovery: Some("add_window_query_condition".into()),
@@ -967,11 +1364,12 @@ fn unique_window(windows: Vec<WindowInfo>) -> Result<DriverWindow, ErrorInfo> {
                 Value::Array(
                     windows
                         .iter()
+                        .take(MAX_ERROR_CANDIDATES)
                         .map(|window| {
                             json!({
-                                "id": window.id,
-                                "app": window.app_id,
-                                "title": window.title,
+                                "id": compact_text(&window.id),
+                                "app": compact_text(&window.app_id),
+                                "title": compact_text(&window.title),
                                 "pid": window.process_id
                             })
                         })
@@ -979,6 +1377,15 @@ fn unique_window(windows: Vec<WindowInfo>) -> Result<DriverWindow, ErrorInfo> {
                 ),
             )]
             .into_iter()
+            .chain([
+                ("query".into(), query),
+                ("candidate_count".into(), Value::from(count)),
+                (
+                    "candidates_truncated".into(),
+                    Value::Bool(count > MAX_ERROR_CANDIDATES),
+                ),
+                ("retry_same_query".into(), Value::Bool(false)),
+            ])
             .collect(),
         }),
     }
@@ -1007,23 +1414,19 @@ fn driver_window(window: WindowInfo) -> DriverWindow {
 }
 
 fn launch_response(
-    requested_id: String,
+    requested: &InstalledApp,
     started: bool,
     process_id: Option<u32>,
     windows: Vec<DriverWindow>,
 ) -> DriverLaunchResponse {
-    let canonical_id = windows
-        .first()
-        .map(|window| window.window.app.clone())
-        .unwrap_or(requested_id);
     let pid = windows
         .first()
         .and_then(|window| window.window.pid)
         .or(process_id);
     DriverLaunchResponse {
         app: AppRef {
-            id: canonical_id.clone(),
-            name: canonical_id,
+            id: requested.canonical_id.clone(),
+            name: requested.name.clone(),
             platform: Platform::Windows,
             is_running: pid.is_some(),
             pid,
@@ -1035,7 +1438,7 @@ fn launch_response(
 }
 
 fn app_matches(window: &WindowInfo, app: &str) -> bool {
-    let app = app.to_lowercase();
+    let app = app.strip_prefix("exe:").unwrap_or(app).to_lowercase();
     window.app_id.eq_ignore_ascii_case(&app)
         || window
             .executable_path
@@ -1139,9 +1542,10 @@ fn write_status(path: &Path, status: &DriverStatus<'_>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use adh_protocol::DriverGetWindowRequest;
+    use serde_json::json;
 
-    use super::{app_matches, integrity_rank, unique_window};
-    use adh_windows_bindings::{NativeRect, WindowInfo};
+    use super::{app_matches, app_resolution_error, integrity_rank, unique_window};
+    use adh_windows_bindings::{AppLaunchKind, InstalledApp, NativeRect, WindowInfo};
 
     fn window(id: &str, title: &str) -> WindowInfo {
         WindowInfo {
@@ -1169,21 +1573,65 @@ mod tests {
         assert!(app_matches(&window, "notepad.exe"));
         assert!(app_matches(&window, "notepad"));
         assert!(app_matches(&window, r"C:\Windows\System32\notepad.exe"));
+        assert!(app_matches(&window, r"exe:C:\Windows\System32\notepad.exe"));
     }
 
     #[test]
     fn zero_and_ambiguous_window_matches_are_structured() {
         assert_eq!(
-            unique_window(Vec::new()).unwrap_err().code,
-            "window_not_found"
-        );
-        assert_eq!(
-            unique_window(vec![window("hwnd:1", "A"), window("hwnd:2", "A")])
+            unique_window(Vec::new(), json!({"app": "missing"}))
                 .unwrap_err()
                 .code,
-            "window_ambiguous"
+            "window_not_found"
+        );
+        let many = (0..12)
+            .map(|index| window(&format!("hwnd:{index}"), &"A".repeat(300)))
+            .collect();
+        let ambiguous = unique_window(many, json!({"app": "notepad"})).unwrap_err();
+        assert_eq!(ambiguous.code, "window_ambiguous");
+        assert_eq!(ambiguous.details["candidate_count"], 12);
+        assert_eq!(ambiguous.details["candidates"].as_array().unwrap().len(), 8);
+        assert_eq!(ambiguous.details["candidates_truncated"], true);
+        assert_eq!(ambiguous.details["retry_same_query"], false);
+        assert!(
+            ambiguous.details["candidates"][0]["title"]
+                .as_str()
+                .unwrap()
+                .len()
+                < 200
         );
         let _ = DriverGetWindowRequest::default();
+    }
+
+    #[test]
+    fn app_ambiguity_is_compact_and_forbids_same_query_retry() {
+        let candidates = (0..12)
+            .map(|index| InstalledApp {
+                canonical_id: format!(r"exe:C:\Apps\Editor{index}.exe"),
+                name: "x".repeat(300),
+                target: format!(r"C:\Apps\Editor{index}.exe"),
+                kind: AppLaunchKind::Executable,
+            })
+            .collect::<Vec<_>>();
+        let error = app_resolution_error(
+            "app_ambiguous",
+            "ambiguous",
+            "launch_with_canonical_app_id",
+            "Editor",
+            &candidates,
+            true,
+        );
+        assert_eq!(error.details["candidate_count"], 12);
+        assert_eq!(error.details["candidates"].as_array().unwrap().len(), 8);
+        assert_eq!(error.details["candidates_truncated"], true);
+        assert_eq!(error.details["retry_same_query"], false);
+        assert!(
+            error.details["candidates"][0]["name"]
+                .as_str()
+                .unwrap()
+                .len()
+                < 200
+        );
     }
 
     #[test]

@@ -25,8 +25,8 @@ pub use diagnostics::{
 pub use driver::{
     DriverAction, DriverActionRequest, DriverActionResponse, DriverCapture, DriverElementTarget,
     DriverForegroundResult, DriverGetWindowRequest, DriverLaunchRequest, DriverLaunchResponse,
-    DriverListWindowsRequest, DriverObservation, DriverObserveRequest, DriverRejectedPath,
-    DriverTree, DriverWindow,
+    DriverListAppsRequest, DriverListWindowsRequest, DriverObservation, DriverObserveRequest,
+    DriverRejectedPath, DriverTree, DriverWindow,
 };
 pub use element_record::{ElementRef, ElementSummary, SecondaryAction};
 pub use error::ErrorInfo;

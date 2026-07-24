@@ -39,6 +39,27 @@ def test_worker_persists_namespace_and_returns_only_emitted_values() -> None:
     assert first["status"] == second["status"] == "ok"
 
 
+def test_emitted_output_is_deduplicated_and_has_a_utf8_byte_budget() -> None:
+    current = worker()
+    result = current.execute(CellRequest(
+        "emit({'same': '值'})\n"
+        "emit({'same': '值'})\n"
+        "emit('大' * 70000, type='text')\n"
+        "emit({'tail': 42})"
+    ))
+    assert result["status"] == "ok"
+    assert result["emitted"] == [
+        {"type": "json", "value": {"same": "值"}},
+        {"type": "json", "value": {"tail": 42}},
+    ]
+    assert result["emitted_duplicate_count"] == 1
+    assert result["emitted_dropped_count"] == 1
+    assert result["emitted_truncated"] is True
+    assert result["emitted_bytes"] <= result["emitted_limit_bytes"] == 64 * 1024
+    assert result["emitted_original_bytes"] > result["emitted_limit_bytes"]
+    assert len(json.dumps(result, ensure_ascii=False).encode("utf-8")) < 16 * 1024 * 1024
+
+
 def test_worker_prebinds_adh_and_serializes_failures() -> None:
     current = worker()
     emitted = current.execute(CellRequest("adh.emit({'answer': 42})\n'complete'"))

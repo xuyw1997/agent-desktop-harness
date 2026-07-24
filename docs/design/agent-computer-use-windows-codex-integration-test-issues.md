@@ -1,12 +1,12 @@
 # ADH Windows Codex 集成测试问题记录
 
-状态：Stage 8 CLI/session 与 Stage 10 MCP/screenshot/artifact 修复项已关闭；应用发现等独立问题仍 Open
+状态：Stage 8 CLI/session、Stage 10 MCP/screenshot/artifact 与 Stage 11 Codex sandbox/IPC 修复项已关闭；应用发现等独立问题仍 Open
 发现日期：2026-07-20
-最后核对时间：2026-07-21 20:54:30 +08:00
+最后核对时间：2026-07-22 17:23:27 +08:00
 触发测试：`codex://threads/019f7f64-87d8-75d3-b665-e60e8f83b045`
 范围：Windows CLI、Python execution session、persistent worker、Codex CLI 接入效率
 
-完成记录（最后核对：2026-07-21 20:54:30 +08:00）：P0-1～P0-5、P0-7、P1-1、P1-3 与 P2-1 已关闭。Stage 8 修复已经通过真实跨进程、故障、性能、dev install 和 release packaging gate；Stage 10 已完成 Codex MCP 注册/四工具探针、MCP PNG image content 与 CLI artifact get/export 合同，并通过 installed payload 端到端验收。P0-6、P1-2、P1-4～P1-6 仍未完全关闭，其中 P1-2 和 P1-6 为部分修复。
+完成记录（最后核对：2026-07-22 21:50:37 +08:00）：P0-1～P0-7、P1-1～P1-5 与 P2-1 已关闭，仅 P1-6 仍为部分修复。Stage 8 通过真实跨进程、故障、性能、dev install 和 release packaging gate；Stage 10 完成 Codex MCP 注册/四工具探针、MCP PNG image content 与 CLI artifact get/export；Stage 11 保持 user-only pipe ACL，以 host-managed ADH MCP 跨越 Codex shell sandbox；Stage 12 完成 64 KiB emitted budget/去重/截断元数据、compact structured recovery，以及 native Windows `list_apps`/launch resolver，并通过 installed CLI/refresh 与全量回归。
 
 ## 1. 文档目的
 
@@ -161,6 +161,10 @@ adh python --session <session_id> --code "..."
 
 ### P0-6：Codex sandbox 与 daemon/named pipe 权限边界不一致
 
+**状态：已关闭（2026-07-22 17:23:27 +08:00）。** 根因已实测为 Codex shell restricted token/resource policy：sandbox client 与普通 PowerShell client 使用相同用户 SID、Terminal Session ID 和 medium integrity，但 sandbox desktop/token 不能打开 user-only ADH named pipe；同一任务的 host-managed ADH MCP 可以连接同一 daemon。因此修复没有放宽 DACL：Codex 桌面工作流优先使用已注册的四个 MCP 工具，CLI 将 `ERROR_ACCESS_DENIED`/`PermissionDenied` 映射为 `sandbox_ipc_denied`，recovery/`next_action` 为 `use_registered_mcp_or_run_cli_outside_sandbox`，并返回 pipe、OS error、client SID/session/desktop/integrity。`adh start` 遇到该错误立即返回，不再误启动第二个 daemon。以下内容保留为修复前现象与验收基线。
+
+验证证据：最终固定路径 CLI 在默认 Codex shell sandbox 内返回 `sandbox_ipc_denied`，在 sandbox 外返回 `ready=true`、daemon PID `1880`、`acl_user_only=true`、pipe reachable；当前 Codex task 的 host-managed MCP 在无 shell 提权下完成 `start_session → run_python → close_session`。Rust `adh-daemon` 30 项、`adh-protocol` 8 项、`adh-windows-bindings` 28 项通过；Python generation/packaging contract 16 项通过。测试继续证明 pipe DACL 只允许当前用户，caller 必须同时匹配 SID 与 Terminal Session。
+
 测试启动阶段出现以下序列：
 
 - sandbox 内 `doctor` 返回 `daemon_unavailable`；
@@ -181,7 +185,7 @@ adh python --session <session_id> --code "..."
 
 ### P0-7：截图实际上没有传给模型
 
-**状态：已关闭（2026-07-21 20:54:30 +08:00）。** MCP `run_python` 现在把最新非 redacted screenshot artifact 转成单个标准 PNG image block；base64 不重复进入 `structuredContent`，image metadata、`CellResult.artifacts` 和 emitted observation 共享同一 artifact/snapshot identity。缺失、损坏、不支持或超限图片保留 cell 结果并返回 textual tree fallback。Windows STDIO 已强制 UTF-8，避免 UIA 私用区字符在中文系统的 GBK stdout 上导致 MCP 崩溃。真实 installed MCP/Notepad 验收已收到并解码 PNG。
+**状态：已关闭（2026-07-21 20:54:30 +08:00）。** MCP `run_python` 现在把最新非 redacted screenshot artifact 转成单个标准 PNG image block；base64 不进入 JSON text content，image metadata、`CellResult.artifacts` 和 emitted observation 共享同一 artifact/snapshot identity。缺失、损坏、不支持或超限图片保留 cell 结果并返回 textual tree fallback。Windows STDIO 已强制 UTF-8，避免 UIA 私用区字符在中文系统的 GBK stdout 上导致 MCP 崩溃。真实 installed MCP/Notepad 验收已收到并解码 PNG。
 
 本次 ADH observation 返回的是本地 BMP artifact/path。模型两次调用 `view_image`，两次都因为 Windows sandbox 包装或路径读取失败而没有获得图片；把 BMP 复制到当前 task 目录后仍然失败。因此，这次任务中模型实际主要依赖 accessibility tree 和文本输出进行判断，没有看到 ADH 截图像素。
 
@@ -190,7 +194,7 @@ adh python --session <session_id> --code "..."
 - 不能把本次体验解释为“模型同时使用了 screenshot + tree”；
 - 对缺少可靠 UIA 语义、图标型控件、画布或复杂视觉布局的应用，Agent 无法使用视觉信息补足 tree。
 
-当前 MCP server 也只返回文字与 `structuredContent`：
+修复前的 MCP server 只返回动作计数文字与 `structuredContent`：
 
 ```python
 "content": [{"type": "text", "text": summary}]
@@ -235,7 +239,7 @@ Codex shell tool
 
 ### P1-2：CLI 输出过大，增加模型读取和下一步规划时间
 
-**状态：部分修复。** Cell 协议已删除 `last_value/result_mode`，末尾 expression 的值不再自动进入结果，只有显式 `emit(...)` 产生 `emitted`。整体 Observation emit 已改为 tree-first projection，默认省略 elements 并提示按任务筛选；显式筛选后的 elements 正常返回。协议级 emitted 字节预算和自动截断仍待完成。
+**状态：已关闭（2026-07-22 21:50:37 +08:00）。** Cell 协议保持 emit-only 与 tree-first/default-no-elements projection，并为整个 compact JSON `emitted` 数组增加 64 KiB UTF-8 硬预算。完全相同的 JSON item 按 canonical fingerprint 去重并保留首次顺序；超预算 item 整体丢弃，后续较小 item 仍可返回。`CellResult` 显式报告 bytes/original bytes、limit、duplicate/drop count 和 truncation。installed CLI 实测把 210,142 bytes 原始 emit 压到 76 bytes：去重 1 项、丢弃 1 个超大项、保留尾部小对象。
 
 本次测试中 ADH 输出约 97,335 个字符。完整 observation、accessibility tree、screenshot/artifact 信息和格式化 JSON 被多次返回给模型。
 
@@ -268,6 +272,8 @@ adh python --code <code> --json
 
 ### P1-4：失败与重试放大整体耗时
 
+**状态：已关闭（2026-07-22 21:50:37 +08:00）。** app/window not-found 与 ambiguity 使用结构化 compact recovery：候选最多 8 项、字符串最多 160 字符，并报告 `candidate_count`、`candidates_truncated`、`resolution_stage` 与 `retry_same_query=false`。daemon child `ErrorInfo` 现在完整透传到 Python `ADHError` 和 `CellResult.error`，不再退化成 `worker_crashed`；预期 ADH 失败不再把重复 Python traceback 写入 stderr。installed CLI 用 `Microsoft` 实测返回 8/21 个候选、`recovery=launch_with_canonical_app_id`、空 stderr；不存在应用返回 `app_not_found`、`recovery=list_apps` 且不可盲重试。
+
 测试中存在 3 次失败调用，包括 executable 解析失败和窗口选择歧义等情况。失败后需要重新 list/observe/定位，增加了额外 CLI 冷启动、截图读取和模型规划时间。
 
 需要分别改进：
@@ -278,6 +284,8 @@ adh python --code <code> --json
 - 对重复失败保留结构化诊断，不输出无关的大型状态。
 
 ### P1-5：Windows 应用发现和启动解析能力不足
+
+**状态：已关闭（2026-07-22 21:50:37 +08:00）。** `computer.list_apps()` 已 ready，native inventory 合并当前窗口、用户/系统 Start Menu、App Paths registry 与当前用户 packaged app entries，不启动 PowerShell/cmd。canonical id 为 `exe:<normal-absolute-path>` 或 `aumid:<AUMID>`；`launch_app` 统一解析 canonical id、绝对路径、PATH executable、filename/stem、显示名和 AUMID，同优先级多候选明确失败。带参数 shortcut 不伪装成仅 executable 的 AppRef。installed CLI 实测发现 115 个应用、43 个 AUMID 和 PATH 外的 `QQ音乐`；按显示名首次启动获得窗口，再按 canonical id 调用复用同一窗口。
 
 `computer.launch_app("QQMusic.exe")` 失败后，模型不得不：
 
@@ -460,17 +468,17 @@ Stage 10 已于 2026-07-21 20:54:30 +08:00 通过 exit gate；P0-5、P0-7 与 P2
 
 ### Work package 8：补齐应用发现
 
-- 决定 `list_apps` 与增强 `launch_app` resolver 的正式 API；
-- 覆盖 Start Menu、AUMID、executable name、absolute path 和歧义；
-- 返回 compact candidates 和可操作 recovery；
-- 禁止内部通过 shell 拼接或执行不受控命令。
+- [x] 同时交付 `list_apps` 与增强 `launch_app` resolver 的正式 API；
+- [x] 覆盖 Start Menu、App Paths、AUMID、executable name、absolute path、显示名和歧义；
+- [x] 返回 compact candidates 和可操作 recovery；
+- [x] 禁止内部通过 shell 拼接或执行不受控命令。
 
 ### Work package 9：优化输出和 Agent 策略
 
 - [x] Observation 整体 emit 增加 tree-first/default projection，默认省略 elements 并返回筛选提示；
 - [x] 删除 `last_value/result_mode`，统一为显式 `emit(...)` 输出；
 - [x] skill 禁止无目的 `emit(state)`，要求字段投影、候选过滤和列表限量；
-- [ ] 为 emitted 增加协议级字节预算、截断标记和去重；
+- [x] 为 emitted 增加协议级字节预算、截断标记和去重；
 - 文本输入示例强制传递已定位 element；
 - 增加“答案充分后停止”规则；
 - screenshot transport failure 不得重复同一路径尝试。
@@ -550,7 +558,7 @@ adh python --code "'value' in globals()"
 - 完成 MCP 安装后，Codex 工具清单包含且只包含约定的四个 ADH 工具；
 - skill 已安装但 MCP 未注册时，status 给出明确提示；
 - `run_python` 返回 observation 时，模型侧实际收到可解码图片；
-- image、structured result、artifact reference 指向同一 snapshot；
+- image、compact JSON result、artifact reference 指向同一 snapshot；
 - 图片失败时有结构化错误且文本 fallback 可继续工作。
 
 ### 7.9 Sandbox 与 pipe 权限
@@ -567,7 +575,13 @@ adh python --code "'value' in globals()"
 
 ### 7.12 Windows 动作补全
 
-**状态：已修复并关闭。** capability inventory 已从 9 个 ready method 扩展为 15 个，仅保留 `list_apps` deferred。`focus_window`、`double_click`、`perform_secondary`、`set_value`、`drag`、`verify` 与 `observe(include_actions=True)` 已接入 daemon-owned CLI 路径：secondary actions 从同一次 cached Raw View snapshot 披露并校验；`set_value` 只走 ValuePattern；double-click/drag 走受审计 foreground SendInput；`verify` 只观察一次。Rust workspace、Python 全量测试、完整 refresh 和记事本真实 CLI 闭环均已通过。
+**状态：已修复并关闭。** Stage 9 capability inventory 已从 9 个 ready method 扩展为 15 个；Stage 12 又将 `list_apps` 转为 ready，当前共 16 个。`focus_window`、`double_click`、`perform_secondary`、`set_value`、`drag`、`verify` 与 `observe(include_actions=True)` 已接入 daemon-owned CLI 路径：secondary actions 从同一次 cached Raw View snapshot 披露并校验；`set_value` 只走 ValuePattern；double-click/drag 走受审计 foreground SendInput；`verify` 只观察一次。Rust workspace、Python 全量测试、完整 refresh 和记事本真实 CLI 闭环均已通过。
+
+### 7.13 Bounded output、compact recovery 与 Windows app discovery
+
+**状态：已修复并关闭（2026-07-22 21:50:37 +08:00）。** Stage 12 同时关闭 P1-2、P1-4 和 P1-5。协议增加 emitted 64 KiB UTF-8 budget、精确去重与显式截断元数据；driver 错误候选采用 8 项/160 字符 compact 上限且禁止同查询盲重试；Python capability bridge 保留完整 `ErrorInfo` 并移除预期 ADH 错误的重复 traceback；Windows 原生 inventory/resolver 交付 `list_apps`、Start Menu、App Paths、packaged AUMID、`SearchPathW` 和 canonical IDs，全链路不执行 shell。
+
+关闭证据：Rust workspace 测试通过（daemon 30、protocol contract 8、bindings 29、driver 4），workspace clippy 在 `-D warnings` 下通过；Python 全量 78 passed、9 skipped，capability generation 无 drift，完整 refresh 5/5 通过。installed CLI 实测 QQ 音乐 display-name/canonical-id 启动复用、43 个 AUMID、app ambiguity/not-found compact recovery，以及 210,142 → 76 bytes emitted budget。refresh 的 Codex MCP 配置与 inventory 探针同时通过。
 
 ## 8. 完成标准
 
@@ -609,9 +623,9 @@ adh python --code "'value' in globals()"
 2. current session 是否只允许一个，还是支持名称/alias；
 3. 显式 session 是否继续永久保留到 close/daemon shutdown；
 4. native CLI fast path 是本次修复的必选 gate，还是在 daemon persistence 后单独交付；
-5. compact observation/result 的默认字段预算和 full/debug 开关；
+5. **已决定：** 默认 `emitted` 预算为 64 KiB compact UTF-8 JSON，使用协议元数据报告截断；不提供绕过硬上限的 full 开关；
 6. artifact reference 与 Codex 宿主之间的稳定读取合同。
 7. MCP image content 使用原始 BMP、转换 PNG，还是由 artifact service 提供规范格式；
-8. 应用发现采用独立 `list_apps`，还是只增强 `launch_app` resolver；
+8. **已决定：** 同时交付 ready `list_apps` 与共享同一 native inventory 的 `launch_app` resolver；
 9. CLI-first 安装是否默认注册 MCP，还是由显式开关启用；
 10. Codex sandbox、MCP host 和 daemon 的支持权限矩阵。

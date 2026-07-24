@@ -23,6 +23,7 @@ pub const STANDARD_ERROR_CODES: &[&str] = &[
     "foreground_swap_failed",
     "verification_failed",
     "permission_denied",
+    "sandbox_ipc_denied",
     "policy_denied",
     "desktop_locked",
     "capture_unavailable",

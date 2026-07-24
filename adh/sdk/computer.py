@@ -98,7 +98,10 @@ class Computer:
         return self._client.request(f"computer.{method}", values)
 
     def list_apps(self) -> list[AppRef]:
-        self._unavailable("list_apps")
+        result = self._call("list_apps")
+        if not isinstance(result, list):
+            raise ADHError(ErrorInfo("protocol_error", "list_apps result must be an array.", "restart_daemon", True, {}))
+        return [app_ref(_object(item, "app")) for item in result]
 
     def list_windows(self, app: AppRef | str | None = None) -> list[WindowRef]:
         result = self._call("list_windows", {"app": app.id if isinstance(app, AppRef) else app})
@@ -345,7 +348,7 @@ class Computer:
 
 
 assert READY_METHODS == frozenset({
-    "connect", "list_windows", "get_window", "launch_app", "observe",
+    "connect", "list_apps", "list_windows", "get_window", "launch_app", "observe",
     "focus_window", "click", "double_click", "perform_secondary", "type_text",
     "set_value", "press_key", "scroll", "drag", "verify",
 }), "generated Windows readiness inventory drifted from the public Computer surface"

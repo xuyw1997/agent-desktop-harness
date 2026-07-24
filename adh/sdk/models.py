@@ -91,6 +91,29 @@ class AppRef(ModelMixin):
     def __post_init__(self) -> None:
         _require_literal("platform", self.platform, ("windows", "macos"))
 
+    def model_dump_for_emit(self) -> dict[str, JSONValue]:
+        """Return the compact agent projection used by list_apps emits."""
+        value: dict[str, JSONValue] = {
+            "id": self.id,
+            "name": self.name,
+            "is_running": self.is_running,
+        }
+        if self.platform != "windows":
+            value["platform"] = self.platform
+        if self.pid is not None:
+            value["pid"] = self.pid
+        if self.windows:
+            windows: list[JSONValue] = []
+            for window in self.windows:
+                item: dict[str, JSONValue] = {"id": window.id}
+                if window.title is not None:
+                    item["title"] = window.title
+                if window.pid is not None:
+                    item["pid"] = window.pid
+                windows.append(item)
+            value["windows"] = windows
+        return value
+
 
 @dataclass(frozen=True)
 class LaunchResult(ModelMixin):
@@ -396,6 +419,12 @@ class CellResult(ModelMixin):
     has_side_effects: bool
     partial_effects: bool
     emitted: tuple[EmitItem, ...]
+    emitted_truncated: bool
+    emitted_bytes: int
+    emitted_original_bytes: int
+    emitted_dropped_count: int
+    emitted_duplicate_count: int
+    emitted_limit_bytes: int
     stdout: str
     stderr: str
     stdout_truncated: bool
@@ -410,6 +439,18 @@ class CellResult(ModelMixin):
         _require_literal("status", self.status, ("ok", "error", "timeout"))
         if self.worker_generation < 0 or self.completed_action_count < 0 or self.duration_ms < 0:
             raise ValueError("cell result counters cannot be negative")
+        if min(
+            self.emitted_bytes,
+            self.emitted_original_bytes,
+            self.emitted_dropped_count,
+            self.emitted_duplicate_count,
+            self.emitted_limit_bytes,
+        ) < 0:
+            raise ValueError("emitted result counters cannot be negative")
+        if self.emitted_bytes > self.emitted_limit_bytes:
+            raise ValueError("emitted bytes cannot exceed the result limit")
+        if self.emitted_truncated != (self.emitted_dropped_count > 0):
+            raise ValueError("emitted_truncated must match emitted_dropped_count")
         if self.status == "ok" and self.partial_effects:
             raise ValueError("successful CellResult cannot report partial_effects")
         if self.partial_effects and (not self.has_side_effects or self.completed_action_count == 0):

@@ -3,6 +3,7 @@
   "platform": "windows",
   "ready_methods": [
     "connect",
+    "list_apps",
     "list_windows",
     "get_window",
     "launch_app",
@@ -18,9 +19,7 @@
     "drag",
     "verify"
   ],
-  "unavailable_methods": {
-    "list_apps": "not_in_windows_first_usable"
-  },
+  "unavailable_methods": {},
   "ready_options": {
     "action.delivery": [
       "auto",

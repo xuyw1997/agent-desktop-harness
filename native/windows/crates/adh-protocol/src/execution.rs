@@ -138,6 +138,18 @@ pub struct CellResult {
     pub partial_effects: bool,
     #[serde(default)]
     pub emitted: Vec<EmitItem>,
+    #[serde(default)]
+    pub emitted_truncated: bool,
+    #[serde(default)]
+    pub emitted_bytes: u64,
+    #[serde(default)]
+    pub emitted_original_bytes: u64,
+    #[serde(default)]
+    pub emitted_dropped_count: u64,
+    #[serde(default)]
+    pub emitted_duplicate_count: u64,
+    #[serde(default)]
+    pub emitted_limit_bytes: u64,
     pub stdout: String,
     pub stderr: String,
     pub stdout_truncated: bool,

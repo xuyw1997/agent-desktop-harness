@@ -12,7 +12,7 @@ from adh.python_runtime.execution_service import PythonExecutionService
 from adh.python_runtime.serializer import serialize_value
 from adh.python_runtime.worker import TrustedWorker
 from adh.python_runtime.worker_manager import WorkerManager
-from adh.sdk.models import CellRequest, ElementSummary, Observation, WindowRef
+from adh.sdk.models import AppRef, CellRequest, ElementSummary, Observation, WindowRef
 from adh.sdk.protocol import VersionIdentity
 
 
@@ -188,6 +188,38 @@ def test_whole_observation_emit_omits_elements_but_explicit_matches_serialize() 
     assert serialize_value([element]) == [element.model_dump()]
 
 
+def test_list_apps_emit_uses_a_compact_agent_projection() -> None:
+    apps = [
+        AppRef(
+            id="aumid:example",
+            name="Example",
+            platform="windows",
+            is_running=False,
+            pid=None,
+            windows=(),
+        ),
+        AppRef(
+            id="exe:C:/example.exe",
+            name="Running",
+            platform="windows",
+            is_running=True,
+            pid=42,
+            windows=(WindowRef("exe:C:/example.exe", "window-1", "Main", 42),),
+        ),
+    ]
+
+    assert serialize_value(apps) == [
+        {"id": "aumid:example", "name": "Example", "is_running": False},
+        {
+            "id": "exe:C:/example.exe",
+            "name": "Running",
+            "is_running": True,
+            "pid": 42,
+            "windows": [{"id": "window-1", "title": "Main", "pid": 42}],
+        },
+    ]
+
+
 def test_service_persists_globals_emit_and_lifecycle() -> None:
     current = service()
     session = current.start_session()
@@ -302,6 +334,55 @@ def test_worker_collects_daemon_artifacts_once_for_cell_transport() -> None:
     )
     assert result["status"] == "ok"
     assert result["artifacts"] == [artifact]
+
+
+def test_worker_preserves_structured_child_error_for_compact_recovery() -> None:
+    class ChildDaemon:
+        def request(self, method: str, params: dict[str, object]) -> dict[str, object]:
+            assert method == "python.child"
+            return {
+                "id": params["id"],
+                "ok": False,
+                "event_id": "event-app-ambiguous",
+                "is_action": False,
+                "result": None,
+                "error": {
+                    "code": "app_ambiguous",
+                    "message": "Multiple installed applications matched the supplied query.",
+                    "recovery": "launch_with_canonical_app_id",
+                    "retryable": True,
+                    "details": {
+                        "query": "Microsoft",
+                        "candidate_count": 12,
+                        "candidates": [{"id": "aumid:one", "name": "One"}],
+                        "candidates_truncated": True,
+                        "retry_same_query": False,
+                    },
+                },
+            }
+
+    capability = CapabilityClient.for_daemon(
+        ChildDaemon(),
+        CapabilityContext("session-error", 1, "cell-error", "token"),
+    )
+    worker = TrustedWorker(
+        adh_version=IDENTITY.adh_version,
+        runtime_id=IDENTITY.runtime_id,
+        session_id="session-error",
+        generation=1,
+    )
+    result = worker.execute(
+        CellRequest("computer.launch_app('Microsoft')"),
+        cell_id="cell-error",
+        capability=capability,
+    )
+    assert result["status"] == "error"
+    assert result["error"]["code"] == "app_ambiguous"
+    assert result["error"]["recovery"] == "launch_with_canonical_app_id"
+    assert result["error"]["details"]["candidate_count"] == 12
+    assert result["error"]["details"]["retry_same_query"] is False
+    assert result["stderr"] == ""
+    assert result["partial_effects"] is False
 
 
 def test_separate_facades_attach_the_same_daemon_worker() -> None:

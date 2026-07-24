@@ -51,6 +51,7 @@ Robot keyword adapter ──────→ adh.sdk.Computer → adhd.exe
 - agent Python 不在 MCP、daemon 或 driver 进程内执行；只在 trusted、可终止的 worker 中执行。worker 是生命周期边界，不是安全 sandbox。
 - 官方 `computer` binding 的 endpoint locator 不接受 env/argv/user config override。daemon 必须拒绝随机、stale 及跨 session/worker generation/cell 的 capability，并在 cell end 或 worker exit 后撤销；不承诺 opaque token 对当前 trusted worker 保密，因为普通 trusted Python 可以 monkeypatch binding 或自行访问 OS pipe/socket。worker 不得直接写 canonical event log。
 - `adhd.exe` 是当前用户 session 的可信调度者，不做跨用户、跨 desktop、LocalSystem 服务。
+- named pipe DACL 继续只允许当前用户 SID，daemon 连接后继续校验调用方 SID 与 Terminal Session ID；不得为了 Codex shell sandbox 加入 `Everyone`、`ALL APPLICATION PACKAGES` 或其他宽泛 principal。Codex 桌面操作通过 host-managed ADH MCP 进入同一 daemon，普通 PowerShell CLI 直接连接；受限 shell token 被拒绝时返回 `sandbox_ipc_denied`，而不是误报 `daemon_unavailable` 或启动第二个 daemon。
 - `adh-windows-driver.exe` 执行所有平台敏感 API，但不拥有长期产品状态。
 - `snapshot_id + element_index` 的完整记录由 session 层保存；native UIA handle 只留在 driver 进程或 driver-owned cache 中。
 - event log 与 artifact path 由 daemon 统一分配，避免 driver 直接决定用户可见目录结构。

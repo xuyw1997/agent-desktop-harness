@@ -3,6 +3,7 @@
 //! All raw ABI calls live in `sys`; higher-level crates must not use raw handles.
 
 mod action;
+mod app_discovery;
 mod capture;
 mod coordinate;
 mod crash;
@@ -22,6 +23,9 @@ mod uia;
 mod windowing;
 
 pub use action::{perform_uia_action, UiActionError, UiActionKind, UiActionResult, UiActionTarget};
+pub use app_discovery::{
+    discover_installed_apps, search_path_executable, AppLaunchKind, InstalledApp,
+};
 pub use capture::{capture_window_to_bmp, CaptureResult};
 pub use coordinate::{screen_rect_to_screenshot, NativeRect, PixelRect};
 pub use crash::{install_crash_handler, write_crash_evidence};

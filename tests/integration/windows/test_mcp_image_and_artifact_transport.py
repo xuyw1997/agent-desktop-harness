@@ -61,16 +61,17 @@ def test_installed_mcp_returns_png_and_cli_exports_the_same_artifact(tmp_path: P
     responses = {item["id"]: item for item in map(json.loads, completed.stdout.splitlines())}
     result = responses[3]["result"]
     assert result["isError"] is False, json.dumps(result, ensure_ascii=False, indent=2)
-    structured = result["structuredContent"]
-    assert structured["status"] == "ok"
+    assert "structuredContent" not in result
+    text = next(item for item in result["content"] if item["type"] == "text")
+    payload = json.loads(text["text"])
+    assert payload["status"] == "ok"
     images = [item for item in result["content"] if item["type"] == "image"]
     assert len(images) == 1
     image = images[0]
     assert image["mimeType"] == "image/png"
     assert base64.b64decode(image["data"]).startswith(b"\x89PNG\r\n\x1a\n")
     artifact_id = image["_meta"]["adh/artifactId"]
-    assert any(item["id"] == artifact_id for item in structured["artifacts"])
-    emitted = structured["emitted"][-1]["value"]
+    emitted = payload["emitted"][-1]["value"]
     assert emitted["snapshot_id"] == image["_meta"]["adh/snapshotId"]
     assert any(item["id"] == artifact_id for item in emitted["artifacts"])
 

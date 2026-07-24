@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::fs::OpenOptions;
 use std::io;
 use std::process::{Child, Command, Stdio};
@@ -282,10 +283,10 @@ impl Drop for PythonWorkerSupervisor {
 
 fn private_worker_pipe_name() -> io::Result<String> {
     let random = secure_random_bytes::<24>()?;
-    let token = random
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let mut token = String::with_capacity(48);
+    for byte in random {
+        write!(&mut token, "{byte:02x}").expect("writing to a String cannot fail");
+    }
     Ok(format!(r"\\.\pipe\adh-worker-{token}"))
 }
 

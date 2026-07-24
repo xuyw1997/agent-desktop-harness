@@ -422,7 +422,7 @@ dist/windows/x64/
 
 `adh.exe` 启动时按解析后的真实自身路径查找 daemon / driver / Python worker / embedded base runtime，避免 npm global shim 工作目录或 PATH 改变 runtime identity。venv、user site、`--pythonpath` 和外部 `PYTHONPATH` 均不能改变 execution environment。
 
-`adh install mcp --client codex --scope user|project` 在 Windows 上幂等写入 Codex `config.toml` 的 `[mcp_servers.adh]`，command 指向 npm shim 或稳定绝对 `adh.exe`，args 固定为 `["mcp"]`。`adh mcp status --client codex` 必须启动真实 STDIO server 并证明工具 inventory 恰好为四个 execution tools；最终 daemon/driver identity 仍由 `adh doctor --json` 证明。开发 `refresh` 自动执行 user-scope 注册和 probe，完成后提示重启 Codex。
+`adh install agent --client <client> --scope user|project` 先验证并暂存安装包内的 ADH skill，再幂等配置所选 agent host 的 MCP；MCP 配置和四工具 probe 成功后，才原子替换共享的 `~/.agents/skills/adh`。失败必须恢复原 MCP 配置和原 skill，不得影响 `.agents/skills` 下的其他 skill。`--client codex` 在 Windows 上写入 Codex `config.toml` 的 `[mcp_servers.adh]`，command 指向 npm shim 或稳定绝对 `adh.exe`，args 固定为 `["mcp"]`。原有 `adh install mcp` 保留为只配置 MCP 的兼容命令。`adh mcp status --client codex` 必须启动真实 STDIO server并证明工具 inventory 恰好为四个 execution tools；最终 daemon/driver identity 仍由 `adh doctor --json` 证明。开发 `refresh` 自动执行 `install agent` 的 user-scope 安装和 probe，完成后提示重启 agent host。
 
 ## 10. Windows 不做的事
 

@@ -1,132 +1,92 @@
 ---
 name: adh
-description: Control real Windows desktop applications through the ADH Computer SDK using trusted Python over MCP or the ADH CLI. Use when an agent needs to launch, find, or focus an app window; observe its screenshot, accessibility tree, or secondary actions; click, type, set values, press keys, scroll, drag, verify UI state, diagnose ADH readiness, or turn an observed desktop workflow into an RPA draft.
+description: Control real Windows desktop applications with the ADH trusted-Python Computer SDK over four MCP tools or the ADH CLI. Use to discover, launch, or focus apps; observe screenshots and accessibility; click, type, set values, press keys, scroll, drag, or verify UI state; diagnose ADH readiness; or draft an RPA workflow.
 ---
 
 # ADH Computer Use
 
 Use ADH through its Python code-first surface. Do not call the native driver,
-named pipes, or internal action paths directly, and do not invent standalone
-commands such as `adh click` or `adh screenshot`.
+named pipes, internal action paths, or another desktop automation library.
 
-Before controlling an app, read:
+## Read first
 
-- `references/basic-workflows.md` for the required observe/action loop.
-- `references/confirmations.md` before deciding whether an action needs user confirmation.
+Before controlling an app, read `references/basic-workflows.md` for the required
+observe/action loop.
 
-Read other references only when needed:
+Read only the reference needed for the current task:
 
-- `references/api.md` for method signatures, selectors, results, and MCP tools.
-- `references/action-path-diagnostics.md` after an action or cell fails.
-- `references/platform-diagnostics.md` for installation, readiness, Windows session, capture, or elevation problems.
-- `references/rpa-generation.md` when producing a reusable Robot Framework draft.
-- `references/development-practice.md` when developing or testing ADH itself.
+- `references/api.md` for method signatures, selectors, result transport, MCP
+  lifecycle, or CLI-only execution.
+- `references/action-path-diagnostics.md` after an action, cell, selector, or
+  partial-effects failure.
+- `references/platform-diagnostics.md` when MCP tools are absent or ADH has an
+  installation, readiness, session, capture, integrity, or elevation problem.
+- `references/rpa-generation.md` only when producing a reusable Robot Framework draft.
 
 ## Initialize
 
-Prefer the four MCP tools when they are available:
+Prefer the four host-managed MCP tools when they are available. Call
+`run_python` with Python code; each cell already provides `computer`, `session`,
+and `emit`. Omit `session_id` for sequential work so ADH creates or reuses the
+connection-default session. Use explicit `start_session` plus `session_id` only
+for isolation or parallel sessions. Use `reset_python` only to discard broken
+Python state, and call `close_session` when the desktop task is complete.
 
-1. Call `start_session` once.
-2. Call `run_python` with Python code. The cell already provides `computer`,
-   `session`, and `emit`; do not reconnect or import an alternate automation library.
-3. Reuse the returned `session_id` across related cells.
-4. Call `reset_python` only to discard worker globals after a code-state problem.
-5. Call `close_session` when the desktop task is complete.
-
-When `run_python` observes a screenshot, the MCP result can include one image
-content block in addition to the structured cell result. Treat that image and
-the emitted observation as the same snapshot when their ADH artifact/snapshot
-metadata matches. Do not decode, print, or re-emit image base64.
-
-If only the CLI is available, run `adh python`. Use `:quit` to leave the REPL.
-For noninteractive work, run `adh python --code <code> --json` or
-`adh python --file <path> --json`.
-
-The CLI reuses one daemon-owned current session across separate invocations, so
-globals and the worker remain available after a command or REPL exits. Inspect
-it with `adh python session current`; use `session start`, `list`, `use`,
-`reset`, and `close` for lifecycle control. Use `--session <id>` for parallel
-tasks that must not share globals. Use `--ephemeral` only for a one-shot cell
-that must close its worker immediately. `:quit` leaves the current session
-alive; use `:close` or `adh python session close` to destroy it.
-
-When shell access is available, inspect readiness before the first desktop
-action with:
-
-```powershell
-adh dev doctor --json
-```
-
-If the four MCP tools are unexpectedly absent, run `adh mcp status --client
-codex --scope user`. A configured server with an exact four-tool probe still
-requires restarting Codex before the current host refreshes its inventory.
-
-Proceed only when `ready` is true. If it is false, follow `next_action`; do not
-guess at repairs or bypass policy. In an MCP-only host, use `start_session` as
-the readiness boundary. If it fails, report the structured error and recovery;
-do not invent a shell, alternate automation path, or repair.
-
-## Core workflow
-
-Always observe before acting. Emit the whole observation to inspect its tree;
-the emit projection omits `elements` and tells you how to request matches:
-
-```python
-window = computer.get_window(app="Notepad")
-state = computer.observe(window, include_screenshot=True, include_tree=True)
-emit(state)
-```
-
-Stop and inspect the returned tree. If one index is sufficient, use it directly
-in the next cell without emitting any element metadata:
-
-```python
-editor = state.element(42)  # Replace 42 with the current tree index.
-computer.click(window, element=editor)
-computer.type_text(window, "hello from ADH", element=editor)
-state = computer.observe(window, include_screenshot=True, include_tree=True)
-emit(state)
-```
-
-`emit(...)` is the only cell result channel. A final Python expression is
-executed but its value is discarded. Explicitly emit every value needed by the
-next step.
-
-Whole-observation output is tree-first: it includes the tree and identity but no
-`elements`. When the tree is not enough, filter `state.elements` by a
-task-specific index, role, name, or value and emit only matching fields. Do not
-emit all elements, use a broad role-only filter, or mechanically return the
-first N controls. Windows uses the role `textbox`, not `edit`. Use `print` only
-for bounded diagnostics, never as a result channel.
-
-Use `state.find(...)` when a semantic selector identifies exactly one element.
-Use `state.element(index)` only with an index from the current observation.
-Never pass a bare `element_index` to an action. Element references are snapshot
-scoped; after navigation, mutation, failure, timeout, reset, or process restart,
-observe again before reusing a target.
-
-Prefer element targets. Use screenshot-relative points only when the tree lacks
-a usable element. Coordinates start at `(0, 0)` in the current window capture,
-not at the desktop origin.
-
-Tree indexes are sufficient for `click`, `double_click`, element-targeted
-`type_text`, `set_value`, and element-targeted `scroll` through
-`state.element(index)`. If a secondary action is needed, observe with
-`include_actions=True`, then filter and emit only that element's `actions`.
-Pass a disclosed id or label to `perform_secondary`; never infer one from the
-tree. Observe again after an action changes the UI before reusing an element.
+Use `emit(...)` for every value the agent must see; final-expression values are
+discarded. Emit compact, task-relevant projections rather than broad element or
+application dumps.
 
 ## Execution boundaries
 
-Treat each `computer.*` call as a real desktop side effect. Follow the host
-agent's confirmation policy before sending, purchasing, deleting, publishing,
-or changing external state. ADH v1 enforces allow/deny policy but does not pause
-to collect approval on the agent's behalf.
+Use uncertainty, not individual SDK actions, as the boundary of a `run_python`
+cell. Keep deterministic branching, bounded retries or waits, filtering,
+sorting, and loops in the same cell while the next step can be decided from
+existing state. End the cell only when new model judgment, user confirmation,
+or final reporting is required.
 
-Python cells are trusted, full Python. File, network, subprocess, import, and
-`ctypes` operations are governed by the agent host and OS, not by ADH desktop
-policy, and are not guaranteed to appear in the ADH action log.
+Drive observation from possible UI state changes, not from completed steps.
+Reuse existing windows and observations while their evidence remains current,
+including after pure Python or data-processing errors that did not change the
+UI. Observe again only when an action or external event may have made the
+evidence stale, or when the next decision requires information not already
+available. Request a screenshot only when visual evidence is needed.
 
-If a cell reports `partial_effects=true`, never rerun the whole cell blindly.
-Observe the current UI, determine which actions completed, and continue from the
-actual state.
+If the MCP tools are unavailable, read `references/platform-diagnostics.md`
+before using the CLI fallback. Do not route a desktop workflow through a shell
+CLI when host-managed ADH MCP tools are already loaded.
+
+## Core loop
+
+1. Discover or select the intended app/window using ADH identities.
+2. Observe the window and inspect the returned screenshot/tree.
+3. Resolve a semantic selector or a current snapshot-scoped element reference.
+4. Perform a short, coherent action sequence.
+5. Observe again when the action may have changed the UI and fresh evidence is
+   needed to continue or verify success.
+
+On failure, timeout, or `partial_effects=true`, do not rerun the whole cell.
+If the UI may have changed, observe its actual state. Otherwise reuse the
+current evidence. Read `references/action-path-diagnostics.md`, and continue
+only the unfinished work.
+
+## Boundaries
+
+Treat every `computer.*` action as a real desktop side effect. ADH does not wait
+for approval itself; apply the host agent's confirmation policy before a
+`run_python` or CLI cell that commits external state. A clear user request may
+already authorize the exact action, target, and values when host policy permits;
+do not ask redundantly. Otherwise confirm immediately before sending or
+publishing content, purchasing or transferring value, accepting terms, deleting
+or overwriting data, changing permissions, security, accounts, or credentials,
+or submitting sensitive personal, company, authentication, or payment data.
+
+Observation, discovery, and navigation that do not commit state can normally
+proceed without confirmation. Scope approval to the pending action and its
+meaningful parameters; do not reuse it for another target, recipient, amount,
+file, or value. Re-observe after approval if the UI may have changed. If the
+user declines or confirmation is unavailable, stop before the consequential
+action.
+
+Never use raw input injection, file or network access, subprocesses, imports,
+`ctypes`, or another automation path to perform or conceal a desktop side effect
+or bypass ADH policy, recovery, logging, or host confirmation requirements.

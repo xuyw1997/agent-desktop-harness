@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import struct
 import sys
 from pathlib import Path
@@ -10,6 +11,14 @@ from adh.mcp.server import MCPExecutionServer, TOOL_NAMES, serve_stdio
 from adh.python_runtime.execution_service import PythonExecutionService
 
 from tests.contract.windows_protocol.test_stage6_execution import service
+
+
+def _json_content(call: dict[str, object]) -> dict[str, object]:
+    assert "structuredContent" not in call
+    content = call["content"]
+    assert isinstance(content, list)
+    text = next(item for item in content if isinstance(item, dict) and item.get("type") == "text")
+    return json.loads(str(text["text"]))
 
 
 def test_mcp_inventory_is_exactly_four_tools() -> None:
@@ -45,11 +54,34 @@ def test_cli_and_mcp_service_paths_have_canonical_parity() -> None:
     cli = current.run_python(code="emit({'value': 42})\n6 * 7", session_id=cli_session["session_id"], entry_adapter="cli")
     mcp_server = MCPExecutionServer(current)
     call = mcp_server.call_tool("run_python", {"code": "emit({'value': 42})\n6 * 7"})
-    mcp = call["structuredContent"]
-    for field in ("adh_version", "runtime_id", "status", "emitted", "stdout", "stderr", "error"):
-        assert cli[field] == mcp[field]
+    mcp = _json_content(call)
+    assert mcp == {
+        "status": "ok",
+        "emitted": [{"type": "json", "value": {"value": 42}}],
+    }
+    assert cli["status"] == mcp["status"]
+    assert cli["emitted"] == mcp["emitted"]
     assert cli["entry_adapter"] == "cli"
-    assert mcp["entry_adapter"] == "mcp"
+
+
+def test_mcp_lifecycle_results_are_compact_json_content() -> None:
+    current = service()
+    server = MCPExecutionServer(current)
+    started = _json_content(server.call_tool("start_session", {}))
+    assert started["status"] == "ready"
+    assert isinstance(started["session_id"], str)
+    assert isinstance(started["worker_generation"], int)
+    assert "worker_pid" not in started
+    assert "started_at" not in started
+
+    reset = _json_content(server.call_tool("reset_python", {}))
+    assert reset == {
+        "status": "reset",
+        "session_id": started["session_id"],
+        "worker_generation": started["worker_generation"] + 1,
+    }
+    closed = _json_content(server.call_tool("close_session", {}))
+    assert closed == {"status": "closed", "session_id": started["session_id"]}
 
 
 class _ImageService:
@@ -94,6 +126,7 @@ def test_mcp_run_python_returns_one_png_image_for_the_latest_screenshot(tmp_path
         "emitted": [{"type": "json", "value": {"snapshot_id": "snapshot-latest", "artifacts": [artifacts[-1]]}}],
     }
     call = MCPExecutionServer(_ImageService(structured)).call_tool("run_python", {"code": "emit(state)"})
+    payload = _json_content(call)
     images = [item for item in call["content"] if item["type"] == "image"]
     assert len(images) == 1
     assert images[0]["mimeType"] == "image/png"
@@ -102,10 +135,12 @@ def test_mcp_run_python_returns_one_png_image_for_the_latest_screenshot(tmp_path
         "adh/artifactId": "image-latest",
         "adh/snapshotId": "snapshot-latest",
     }
-    assert "data" not in call["structuredContent"]
+    assert "data" not in json.dumps(payload)
+    assert payload["emitted"] == structured["emitted"]
+    assert payload["artifacts"] == [artifacts[0]]
 
 
-def test_mcp_image_failure_keeps_structured_result_and_returns_tree_fallback(tmp_path: Path) -> None:
+def test_mcp_image_failure_keeps_json_result_and_returns_tree_fallback(tmp_path: Path) -> None:
     missing = tmp_path / "missing.bmp"
     structured = {
         "status": "ok",
@@ -114,7 +149,47 @@ def test_mcp_image_failure_keeps_structured_result_and_returns_tree_fallback(tmp
         "emitted": [],
     }
     call = MCPExecutionServer(_ImageService(structured)).call_tool("run_python", {"code": "emit(state)"})
+    payload = _json_content(call)
     assert call["isError"] is False
-    assert call["structuredContent"] is structured
     assert not any(item["type"] == "image" for item in call["content"])
     assert "textual tree fallback" in call["content"][-1]["text"]
+    assert payload["artifacts"] == structured["artifacts"]
+
+
+def test_mcp_run_python_only_returns_non_default_execution_metadata() -> None:
+    structured = {
+        "status": "error",
+        "completed_action_count": 2,
+        "has_side_effects": True,
+        "partial_effects": True,
+        "emitted": [],
+        "emitted_truncated": True,
+        "emitted_dropped_count": 3,
+        "emitted_duplicate_count": 1,
+        "stdout": "",
+        "stderr": "trace",
+        "stdout_truncated": False,
+        "stderr_truncated": True,
+        "artifacts": [],
+        "error": {"code": "worker_crashed", "message": "failed"},
+        "adh_version": "0.1.0",
+        "runtime_id": "runtime-test",
+        "session_id": "session-test",
+        "cell_id": "cell-test",
+        "duration_ms": 10,
+    }
+    call = MCPExecutionServer(_ImageService(structured)).call_tool("run_python", {"code": "raise Exception()"})
+    assert call["isError"] is True
+    assert _json_content(call) == {
+        "status": "error",
+        "emitted": [],
+        "completed_action_count": 2,
+        "partial_effects": True,
+        "stderr": "trace",
+        "error": {"code": "worker_crashed", "message": "failed"},
+        "truncation": {
+            "emitted_dropped_count": 3,
+            "emitted_duplicate_count": 1,
+            "stderr": True,
+        },
+    }

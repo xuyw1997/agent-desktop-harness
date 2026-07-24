@@ -8,39 +8,27 @@ expected_methods = json.loads(
     os.environ.get("ADH_SMOKE_EXPECTED_ACTION_METHODS", '["click", "type_text"]')
 )
 
-for field in (
-    "adh_version",
-    "runtime_id",
-    "status",
-    "completed_action_count",
-    "has_side_effects",
-    "partial_effects",
-    "emitted",
-    "stdout",
-    "stderr",
-    "stdout_truncated",
-    "stderr_truncated",
-    "error",
-):
+for field in ("status", "completed_action_count", "emitted"):
     assert cli[field] == mcp[field], f"CellResult mismatch for {field}: {cli[field]!r} != {mcp[field]!r}"
 
-assert cli["child_action_methods"] == mcp["child_action_methods"]
 assert cli["child_action_methods"] == expected_methods
 
 assert cli["entry_adapter"] == "cli"
-assert mcp["entry_adapter"] == "mcp"
-for result in (cli, mcp):
-    assert result["status"] == "ok"
-    assert result["error"] is None
-    assert result["completed_action_count"] == len(expected_methods)
-    assert result["has_side_effects"] is True
-    assert result["partial_effects"] is False
-    assert result["child_event_ids"]
-    assert result["child_events_resolved"] is True
-    for field in ("session_id", "cell_id"):
-        assert isinstance(result[field], str) and result[field]
-    assert isinstance(result["worker_generation"], int) and result["worker_generation"] >= 1
-    assert isinstance(result["duration_ms"], (int, float)) and result["duration_ms"] >= 0
+assert cli["status"] == mcp["status"] == "ok"
+assert "error" not in mcp
+assert "partial_effects" not in mcp
+assert "adh_version" not in mcp
+assert "runtime_id" not in mcp
+assert cli["error"] is None
+assert cli["completed_action_count"] == len(expected_methods)
+assert cli["has_side_effects"] is True
+assert cli["partial_effects"] is False
+assert cli["child_event_ids"]
+assert cli["child_events_resolved"] is True
+for field in ("session_id", "cell_id"):
+    assert isinstance(cli[field], str) and cli[field]
+assert isinstance(cli["worker_generation"], int) and cli["worker_generation"] >= 1
+assert isinstance(cli["duration_ms"], (int, float)) and cli["duration_ms"] >= 0
 
 def artifact_shape(result):
     return [

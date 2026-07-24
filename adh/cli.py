@@ -65,6 +65,14 @@ def build_parser() -> argparse.ArgumentParser:
     install_mcp.add_argument("--client", choices=("codex", "claude"), default="codex")
     install_mcp.add_argument("--scope", choices=("user", "project"), default="user")
     install_mcp.add_argument("--no-probe", action="store_true")
+    install_agent = install_sub.add_parser(
+        "agent",
+        help="Install the shared ADH skill and configure one agent host's MCP connection.",
+    )
+    install_agent.add_argument("--config", type=Path)
+    install_agent.add_argument("--client", choices=("codex", "claude"), default="codex")
+    install_agent.add_argument("--scope", choices=("user", "project"), default="user")
+    install_agent.add_argument("--no-probe", action="store_true")
 
     artifact = sub.add_parser("artifact", help="Inspect or export daemon-owned artifacts by id.")
     artifact_sub = artifact.add_subparsers(dest="artifact_command")
@@ -388,6 +396,17 @@ def main(argv: list[str] | None = None) -> None:
         from .mcp.install import install_mcp_config
 
         result = install_mcp_config(
+            args.config,
+            client=args.client,
+            scope=args.scope,
+            probe=not args.no_probe,
+        )
+        emit(result, as_json=True)
+        raise SystemExit(0 if result["ok"] else 1)
+    if args.command == "install" and args.install_command == "agent":
+        from .agent_install import install_agent_integration
+
+        result = install_agent_integration(
             args.config,
             client=args.client,
             scope=args.scope,
