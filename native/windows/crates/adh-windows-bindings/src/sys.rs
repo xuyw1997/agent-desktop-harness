@@ -42,6 +42,18 @@ const CREATE_NO_WINDOW: Dword = 0x0800_0000;
 const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: Dword = 9;
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: Dword = 0x0000_2000;
 const BCRYPT_USE_SYSTEM_PREFERRED_RNG: Dword = 0x0000_0002;
+const ERROR_FILE_NOT_FOUND: i32 = 2;
+const HKEY_CURRENT_USER: Handle = 0x8000_0001_usize as Handle;
+const KEY_READ: Dword = 0x0002_0019;
+const KEY_SET_VALUE: Dword = 0x0002;
+const REG_OPTION_NON_VOLATILE: Dword = 0;
+const REG_SZ: Dword = 1;
+const REG_EXPAND_SZ: Dword = 2;
+const REG_DWORD: Dword = 4;
+const HWND_BROADCAST: Handle = 0xffff_usize as Handle;
+const WM_SETTINGCHANGE: Dword = 0x001a;
+const SMTO_ABORTIFHUNG: Dword = 0x0002;
+const MOVEFILE_DELAY_UNTIL_REBOOT: Dword = 0x0000_0004;
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -196,6 +208,8 @@ extern "system" {
     ) -> Handle;
     fn WaitNamedPipeW(name: *const u16, timeout: Dword) -> Bool;
     fn GetNamedPipeClientProcessId(pipe: Handle, client_process_id: *mut Dword) -> Bool;
+    fn MoveFileExW(existing_file_name: *const u16, new_file_name: *const u16, flags: Dword)
+        -> Bool;
     fn ReadFile(
         file: Handle,
         buffer: *mut c_void,
@@ -229,6 +243,15 @@ extern "system" {
         needed: *mut Dword,
     ) -> Bool;
     fn GetSystemMetrics(index: i32) -> i32;
+    fn SendMessageTimeoutW(
+        window: Handle,
+        message: Dword,
+        word_param: usize,
+        long_param: isize,
+        flags: Dword,
+        timeout: Dword,
+        result: *mut usize,
+    ) -> isize;
 }
 
 #[link(name = "advapi32")]
@@ -250,6 +273,42 @@ extern "system" {
     ) -> Bool;
     fn GetSidSubAuthorityCount(sid: *mut c_void) -> *mut u8;
     fn GetSidSubAuthority(sid: *mut c_void, sub_authority: Dword) -> *mut Dword;
+    fn RegOpenKeyExW(
+        key: Handle,
+        subkey: *const u16,
+        options: Dword,
+        desired: Dword,
+        result: *mut Handle,
+    ) -> i32;
+    fn RegCreateKeyExW(
+        key: Handle,
+        subkey: *const u16,
+        reserved: Dword,
+        class: *mut u16,
+        options: Dword,
+        desired: Dword,
+        security_attributes: *const SecurityAttributes,
+        result: *mut Handle,
+        disposition: *mut Dword,
+    ) -> i32;
+    fn RegQueryValueExW(
+        key: Handle,
+        value_name: *const u16,
+        reserved: *mut Dword,
+        value_type: *mut Dword,
+        data: *mut u8,
+        data_size: *mut Dword,
+    ) -> i32;
+    fn RegSetValueExW(
+        key: Handle,
+        value_name: *const u16,
+        reserved: Dword,
+        value_type: Dword,
+        data: *const u8,
+        data_size: Dword,
+    ) -> i32;
+    fn RegDeleteTreeW(key: Handle, subkey: *const u16) -> i32;
+    fn RegCloseKey(key: Handle) -> i32;
 }
 
 #[repr(C)]
@@ -846,6 +905,207 @@ pub(crate) fn write_current_process_minidump(path: &Path) -> io::Result<()> {
         )
     } == 0
     {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub(crate) fn read_current_user_registry_string(
+    subkey: &str,
+    value_name: &str,
+) -> io::Result<Option<String>> {
+    read_current_user_registry_string_value(subkey, value_name)
+        .map(|value| value.map(|(text, _)| text))
+}
+
+pub(crate) fn read_current_user_registry_string_value(
+    subkey: &str,
+    value_name: &str,
+) -> io::Result<Option<(String, bool)>> {
+    let subkey = wide(OsStr::new(subkey));
+    let value_name = wide(OsStr::new(value_name));
+    let mut key = null_mut();
+    // SAFETY: all string pointers are NUL-terminated and key is a valid output pointer.
+    let status =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut key) };
+    if status == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(status));
+    }
+    let result = (|| {
+        let mut value_type = 0;
+        let mut size = 0;
+        // SAFETY: this size query intentionally supplies a null data pointer.
+        let status = unsafe {
+            RegQueryValueExW(
+                key,
+                value_name.as_ptr(),
+                null_mut(),
+                &mut value_type,
+                null_mut(),
+                &mut size,
+            )
+        };
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status));
+        }
+        if !matches!(value_type, REG_SZ | REG_EXPAND_SZ) || size % 2 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "registry value is not a UTF-16 string",
+            ));
+        }
+        let mut bytes = vec![0_u8; size as usize];
+        // SAFETY: the byte buffer has exactly the size requested by the first query.
+        let status = unsafe {
+            RegQueryValueExW(
+                key,
+                value_name.as_ptr(),
+                null_mut(),
+                &mut value_type,
+                bytes.as_mut_ptr(),
+                &mut size,
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status));
+        }
+        let mut units = bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect::<Vec<_>>();
+        while units.last() == Some(&0) {
+            units.pop();
+        }
+        String::from_utf16(&units)
+            .map(|value| Some((value, value_type == REG_EXPAND_SZ)))
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid registry UTF-16"))
+    })();
+    // SAFETY: RegOpenKeyExW returned this owned registry key handle.
+    let _ = unsafe { RegCloseKey(key) };
+    result
+}
+
+pub(crate) fn set_current_user_registry_string(
+    subkey: &str,
+    value_name: &str,
+    value: &str,
+) -> io::Result<()> {
+    let units = wide(OsStr::new(value));
+    let bytes = units
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect::<Vec<_>>();
+    set_current_user_registry_value(subkey, value_name, REG_SZ, &bytes)
+}
+
+pub(crate) fn set_current_user_registry_expand_string(
+    subkey: &str,
+    value_name: &str,
+    value: &str,
+) -> io::Result<()> {
+    let units = wide(OsStr::new(value));
+    let bytes = units
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect::<Vec<_>>();
+    set_current_user_registry_value(subkey, value_name, REG_EXPAND_SZ, &bytes)
+}
+
+pub(crate) fn set_current_user_registry_dword(
+    subkey: &str,
+    value_name: &str,
+    value: u32,
+) -> io::Result<()> {
+    set_current_user_registry_value(subkey, value_name, REG_DWORD, &value.to_le_bytes())
+}
+
+fn set_current_user_registry_value(
+    subkey: &str,
+    value_name: &str,
+    value_type: Dword,
+    value: &[u8],
+) -> io::Result<()> {
+    let subkey = wide(OsStr::new(subkey));
+    let value_name = wide(OsStr::new(value_name));
+    let mut key = null_mut();
+    let mut disposition = 0;
+    // SAFETY: strings are NUL-terminated and output pointers are valid.
+    let status = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            null_mut(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            null(),
+            &mut key,
+            &mut disposition,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(status));
+    }
+    // SAFETY: the byte slice remains valid for the duration of the call.
+    let status = unsafe {
+        RegSetValueExW(
+            key,
+            value_name.as_ptr(),
+            0,
+            value_type,
+            value.as_ptr(),
+            u32::try_from(value.len()).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "registry value too large")
+            })?,
+        )
+    };
+    // SAFETY: RegCreateKeyExW returned this owned registry key handle.
+    let _ = unsafe { RegCloseKey(key) };
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(status));
+    }
+    Ok(())
+}
+
+pub(crate) fn delete_current_user_registry_tree(subkey: &str) -> io::Result<()> {
+    let subkey = wide(OsStr::new(subkey));
+    // SAFETY: the subkey pointer is NUL-terminated.
+    let status = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, subkey.as_ptr()) };
+    if matches!(status, 0 | ERROR_FILE_NOT_FOUND) {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(status))
+    }
+}
+
+pub(crate) fn broadcast_environment_change() -> io::Result<()> {
+    let environment = wide(OsStr::new("Environment"));
+    let mut result = 0_usize;
+    // SAFETY: the string remains valid for the synchronous timeout call.
+    let _ = unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            environment.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            5_000,
+            &mut result,
+        )
+    };
+    Ok(())
+}
+
+pub(crate) fn schedule_delete_on_reboot(path: &Path) -> io::Result<()> {
+    let path = wide(path.as_os_str());
+    // SAFETY: the source path is NUL-terminated and a null destination requests deletion.
+    if unsafe { MoveFileExW(path.as_ptr(), null(), MOVEFILE_DELAY_UNTIL_REBOOT) } == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())

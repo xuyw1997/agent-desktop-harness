@@ -88,6 +88,35 @@ impl InstallLayout {
     pub fn is_development(&self) -> bool {
         self.manifest_path.file_name() == Some(OsStr::new(DEV_RUNTIME_MANIFEST_NAME))
     }
+
+    #[must_use]
+    pub fn release_install_channel(&self) -> String {
+        if let Ok(channel) = env::var("ADH_INSTALL_CHANNEL") {
+            if matches!(
+                channel.as_str(),
+                "windows_zip" | "windows_npm" | "windows_installer"
+            ) {
+                return channel;
+            }
+        }
+        let marker = self
+            .install_root
+            .parent()
+            .filter(|_| self.install_root.file_name() == Some(OsStr::new("payload")))
+            .map(|parent| parent.join("install.json"))
+            .and_then(|path| fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .and_then(|value| {
+                value
+                    .get("channel")
+                    .and_then(|item| item.as_str())
+                    .map(str::to_owned)
+            });
+        match marker.as_deref() {
+            Some("windows_installer") => "windows_installer".into(),
+            _ => "windows_zip".into(),
+        }
+    }
 }
 
 #[must_use]

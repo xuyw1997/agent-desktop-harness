@@ -9,6 +9,7 @@ license.workspace = true
 adh-daemon = { path = "../adh-daemon" }
 adh-protocol.workspace = true
 adh-windows-bindings.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 [[bin]]

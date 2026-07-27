@@ -1,3 +1,6 @@
+mod installer;
+mod installer_bundle;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -27,11 +30,14 @@ const SANDBOX_IPC_RECOVERY: &str = "use_registered_mcp_or_run_cli_outside_sandbo
 const DAEMON_UNAVAILABLE_RECOVERY: &str = "start_daemon";
 
 fn main() -> ExitCode {
+    let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if is_installer_host() {
+        return installer::run(arguments);
+    }
     let crash_root = data_root()
         .map(|root| root.join("crash"))
         .unwrap_or_else(|_| std::env::temp_dir().join("ADH-crash"));
     install_crash_handler("adh", &crash_root);
-    let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
     if should_run_native_python(&arguments) {
         return match run_native_python(&arguments[1..]) {
             Ok(outcome) => {
@@ -88,6 +94,17 @@ fn main() -> ExitCode {
     }
 }
 
+fn is_installer_host() -> bool {
+    let installer_name = std::env::current_exe()
+        .ok()
+        .and_then(|path| {
+            path.file_stem()
+                .map(|value| value.to_string_lossy().to_ascii_lowercase())
+        })
+        .is_some_and(|name| name.contains("installer") || name.contains("uninstall"));
+    installer_name || installer_bundle::EmbeddedBundle::open_current().is_ok()
+}
+
 fn should_run_native_python(arguments: &[std::ffi::OsString]) -> bool {
     if arguments.first().and_then(|value| value.to_str()) != Some("python") {
         return false;
@@ -126,7 +143,7 @@ fn run_embedded_adapter(arguments: &[std::ffi::OsString]) -> io::Result<u8> {
     command.arg("-I").arg("-c").arg(bootstrap).args(arguments);
     command.env("ADH_INSTALL_ROOT", &layout.install_root);
     if !layout.is_development() && std::env::var_os("ADH_INSTALL_CHANNEL").is_none() {
-        command.env("ADH_INSTALL_CHANNEL", "windows_zip");
+        command.env("ADH_INSTALL_CHANNEL", layout.release_install_channel());
     }
     for name in [
         "PYTHONHOME",
@@ -906,7 +923,12 @@ fn install_channel(layout: &InstallLayout) -> InstallChannel {
     }
     match std::env::var("ADH_INSTALL_CHANNEL").as_deref() {
         Ok("windows_npm") => InstallChannel::WindowsNpm,
-        _ => InstallChannel::WindowsZip,
+        Ok("windows_installer") => InstallChannel::WindowsInstaller,
+        _ => match layout.release_install_channel().as_str() {
+            "windows_npm" => InstallChannel::WindowsNpm,
+            "windows_installer" => InstallChannel::WindowsInstaller,
+            _ => InstallChannel::WindowsZip,
+        },
     }
 }
 

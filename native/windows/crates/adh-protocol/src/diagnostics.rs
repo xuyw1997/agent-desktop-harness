@@ -25,7 +25,7 @@ pub enum DoctorMode {
 pub enum InstallChannel {
     WindowsZip,
     WindowsNpm,
-    WindowsMsi,
+    WindowsInstaller,
     MacosApp,
     HomebrewCask,
     MacosNpm,

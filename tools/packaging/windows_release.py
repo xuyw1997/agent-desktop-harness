@@ -32,6 +32,10 @@ SKILL_REQUIRED_FILES = (
     "skills/adh/references/rpa-generation.md",
     "skills/adh/references/development-practice.md",
 )
+INSTALLER_BUNDLE_MAGIC = b"ADHBNDL1"
+INSTALLER_FOOTER_MAGIC = b"ADHINST1"
+INSTALLER_FOOTER_SIZE = 56
+WINGET_PACKAGE_IDENTIFIER = "ADHProject.ADH"
 
 
 def read_json(path: Path) -> dict[str, Any]:
@@ -301,6 +305,183 @@ def write_checksum(path: Path, output: Path) -> None:
     output.write_text(f"{sha256_file(path)}  {path.name}\n", encoding="utf-8", newline="\n")
 
 
+def write_checksums(paths: Iterable[Path], output: Path) -> None:
+    records = sorted(
+        ((path.name, sha256_file(path)) for path in paths), key=lambda item: item[0].casefold()
+    )
+    if not records:
+        raise ValueError("at least one release file is required for checksums")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(
+        "".join(f"{digest}  {name}\n" for name, digest in records),
+        encoding="utf-8",
+        newline="\n",
+    )
+
+
+def write_embedded_installer(payload_root: Path, stub: Path, output: Path) -> dict[str, Any]:
+    verify_payload(payload_root)
+    if pe_machine(stub) != 0x8664:
+        raise ValueError("installer stub is not an x64 PE image")
+    files = file_records(payload_root)
+    metadata = canonical_json(
+        {
+            "schema_version": 1,
+            "adh_version": project_version(),
+            "files": files,
+        }
+    )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    with output.open("wb") as stream:
+        stub_bytes = stub.read_bytes()
+        stream.write(stub_bytes)
+        bundle_offset = stream.tell()
+
+        def write_bundle(value: bytes) -> None:
+            stream.write(value)
+            digest.update(value)
+
+        write_bundle(INSTALLER_BUNDLE_MAGIC)
+        write_bundle(struct.pack("<Q", len(metadata)))
+        write_bundle(metadata)
+        for path in relative_files(payload_root):
+            with path.open("rb") as source:
+                for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                    write_bundle(chunk)
+        bundle_length = stream.tell() - bundle_offset
+        stream.write(INSTALLER_FOOTER_MAGIC)
+        stream.write(struct.pack("<Q", bundle_offset))
+        stream.write(struct.pack("<Q", bundle_length))
+        stream.write(digest.digest())
+    result = inspect_embedded_installer(output)
+    if result["stub_size"] != len(stub_bytes):
+        raise ValueError("installer stub boundary mismatch")
+    return result
+
+
+def inspect_embedded_installer(path: Path) -> dict[str, Any]:
+    size = path.stat().st_size
+    if size < INSTALLER_FOOTER_SIZE:
+        raise ValueError("installer footer is missing")
+    with path.open("rb") as stream:
+        stream.seek(-INSTALLER_FOOTER_SIZE, os.SEEK_END)
+        footer = stream.read(INSTALLER_FOOTER_SIZE)
+        if footer[:8] != INSTALLER_FOOTER_MAGIC:
+            raise ValueError("installer footer magic is invalid")
+        offset, length = struct.unpack("<QQ", footer[8:24])
+        expected_digest = footer[24:56]
+        if offset <= 0 or length < 16 or offset + length + INSTALLER_FOOTER_SIZE != size:
+            raise ValueError("installer bundle bounds are invalid")
+        stream.seek(offset)
+        bundle = stream.read(length)
+    if hashlib.sha256(bundle).digest() != expected_digest:
+        raise ValueError("installer bundle checksum is invalid")
+    if bundle[:8] != INSTALLER_BUNDLE_MAGIC:
+        raise ValueError("installer bundle magic is invalid")
+    metadata_length = struct.unpack("<Q", bundle[8:16])[0]
+    metadata_end = 16 + metadata_length
+    if metadata_length <= 0 or metadata_end > len(bundle):
+        raise ValueError("installer metadata bounds are invalid")
+    metadata = json.loads(bundle[16:metadata_end])
+    records = _records_by_path(metadata.get("files"))
+    declared_bytes = sum(int(record["size"]) for record in records.values())
+    if metadata_end + declared_bytes != len(bundle):
+        raise ValueError("installer bundle data length does not match metadata")
+    return {
+        "ok": True,
+        "path": str(path),
+        "adh_version": metadata.get("adh_version"),
+        "file_count": len(records),
+        "stub_size": offset,
+        "bundle_size": length,
+        "sha256": sha256_file(path),
+    }
+
+
+def write_winget_manifests(
+    installer: Path,
+    output_root: Path,
+    repository: str = "xuyw1997/agent-desktop-harness",
+    tag: str | None = None,
+) -> dict[str, Any]:
+    version = project_version()
+    tag = tag or f"v{version}"
+    target = output_root / "a" / "ADHProject" / "ADH" / version
+    target.mkdir(parents=True, exist_ok=True)
+    installer_url = f"https://github.com/{repository}/releases/download/{tag}/{installer.name}"
+    installer_sha256 = sha256_file(installer).upper()
+    version_manifest = f"""# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.10.0.schema.json
+# Created by ADH release tooling
+PackageIdentifier: {WINGET_PACKAGE_IDENTIFIER}
+PackageVersion: {version}
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: 1.10.0
+"""
+    installer_manifest = f"""# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+# Created by ADH release tooling
+PackageIdentifier: {WINGET_PACKAGE_IDENTIFIER}
+PackageVersion: {version}
+MinimumOSVersion: 10.0.26100.0
+InstallerType: exe
+Scope: user
+UpgradeBehavior: install
+Commands:
+  - adh
+Installers:
+  - Architecture: x64
+    InstallerUrl: {installer_url}
+    InstallerSha256: {installer_sha256}
+    InstallerSwitches:
+      Silent: install --silent
+      SilentWithProgress: install --silent
+    AppsAndFeaturesEntries:
+      - DisplayName: Agent Desktop Harness
+        Publisher: ADH Project
+        DisplayVersion: {version}
+ManifestType: installer
+ManifestVersion: 1.10.0
+"""
+    locale_manifest = f"""# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+# Created by ADH release tooling
+PackageIdentifier: {WINGET_PACKAGE_IDENTIFIER}
+PackageVersion: {version}
+PackageLocale: en-US
+Publisher: ADH Project
+PublisherUrl: https://github.com/{repository}
+PublisherSupportUrl: https://github.com/{repository}/issues
+PackageName: Agent Desktop Harness
+PackageUrl: https://github.com/{repository}
+License: Apache-2.0
+ShortDescription: Trusted Python computer-use harness for Windows desktop agents.
+Tags:
+  - agent
+  - automation
+  - computer-use
+  - desktop
+  - mcp
+  - rpa
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0
+"""
+    outputs = {
+        target / f"{WINGET_PACKAGE_IDENTIFIER}.yaml": version_manifest,
+        target / f"{WINGET_PACKAGE_IDENTIFIER}.installer.yaml": installer_manifest,
+        target / f"{WINGET_PACKAGE_IDENTIFIER}.locale.en-US.yaml": locale_manifest,
+    }
+    for path, value in outputs.items():
+        path.write_text(value, encoding="utf-8", newline="\n")
+    return {
+        "ok": True,
+        "package_identifier": WINGET_PACKAGE_IDENTIFIER,
+        "version": version,
+        "installer_url": installer_url,
+        "installer_sha256": installer_sha256,
+        "manifest_root": str(target),
+    }
+
+
 def write_deterministic_zip(payload_root: Path, output: Path, prefix: str) -> None:
     metadata = read_json(payload_root / "release-metadata.json")
     epoch = max(int(metadata["source_date_epoch"]), 315532800)
@@ -335,10 +516,24 @@ def main() -> int:
     checksum = sub.add_parser("checksum")
     checksum.add_argument("--file", type=Path, required=True)
     checksum.add_argument("--output", type=Path, required=True)
+    checksums = sub.add_parser("checksums")
+    checksums.add_argument("--file", type=Path, action="append", required=True)
+    checksums.add_argument("--output", type=Path, required=True)
     zip_command = sub.add_parser("zip")
     zip_command.add_argument("--payload-root", type=Path, required=True)
     zip_command.add_argument("--output", type=Path, required=True)
     zip_command.add_argument("--prefix", required=True)
+    installer = sub.add_parser("installer")
+    installer.add_argument("--payload-root", type=Path, required=True)
+    installer.add_argument("--stub", type=Path, required=True)
+    installer.add_argument("--output", type=Path, required=True)
+    inspect_installer = sub.add_parser("inspect-installer")
+    inspect_installer.add_argument("--file", type=Path, required=True)
+    winget = sub.add_parser("winget")
+    winget.add_argument("--installer", type=Path, required=True)
+    winget.add_argument("--output-root", type=Path, required=True)
+    winget.add_argument("--repository", default="xuyw1997/agent-desktop-harness")
+    winget.add_argument("--tag")
     args = parser.parse_args()
     if args.command == "metadata":
         write_json(args.output, release_metadata(args.source_revision, args.source_date_epoch))
@@ -356,8 +551,26 @@ def main() -> int:
         print(json.dumps(compare_payload_copy(args.payload_root, args.copy_root), sort_keys=True))
     elif args.command == "checksum":
         write_checksum(args.file, args.output)
+    elif args.command == "checksums":
+        write_checksums(args.file, args.output)
     elif args.command == "zip":
         write_deterministic_zip(args.payload_root, args.output, args.prefix)
+    elif args.command == "installer":
+        print(json.dumps(write_embedded_installer(args.payload_root, args.stub, args.output), sort_keys=True))
+    elif args.command == "inspect-installer":
+        print(json.dumps(inspect_embedded_installer(args.file), sort_keys=True))
+    elif args.command == "winget":
+        print(
+            json.dumps(
+                write_winget_manifests(
+                    args.installer,
+                    args.output_root,
+                    repository=args.repository,
+                    tag=args.tag,
+                ),
+                sort_keys=True,
+            )
+        )
     return 0
 
 

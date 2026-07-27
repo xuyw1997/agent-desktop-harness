@@ -258,7 +258,7 @@ AUMID provided
   "issues": [],
   "next_action": null,
   "install": {
-    "install_channel": "windows_msi",
+    "install_channel": "windows_installer",
     "install_root": "C:\\Program Files\\ADH",
     "runtime_id": "adh-python-cp312-win-x64-0.1.0"
   },

@@ -7,6 +7,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+Push-Location $RepoRoot
+try {
 if (-not $PayloadRoot) { $PayloadRoot = Join-Path $RepoRoot "dist\release\windows\x64" }
 $BootstrapPython = Join-Path $RepoRoot ".venv\Scripts\python.exe"
 & (Join-Path $PSScriptRoot "verify-windows.ps1") -PayloadRoot $PayloadRoot -ExpectedPublisher $ExpectedPublisher -RequireAuthenticode:$RequireAuthenticode
@@ -14,11 +16,15 @@ if ($LASTEXITCODE -ne 0) { throw "canonical payload verification failed" }
 
 $Package = Get-Content -LiteralPath (Join-Path $RepoRoot "packaging\npm\package.json") -Raw | ConvertFrom-Json
 $Version = $Package.version
+if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne "v$Version") {
+    throw "release tag/version mismatch: tag=$($env:GITHUB_REF_NAME) package=v$Version"
+}
 $Prefix = "adh-$Version-windows-x64"
 $GithubRoot = Join-Path $RepoRoot "dist\release\github"
 $NpmStage = Join-Path $RepoRoot "dist\npm-staging\adh"
 $NpmRelease = Join-Path $RepoRoot "dist\release\npm"
-foreach ($root in @($GithubRoot, $NpmStage, $NpmRelease)) {
+$WingetRelease = Join-Path $RepoRoot "dist\release\winget\manifests"
+foreach ($root in @($GithubRoot, $NpmStage, $NpmRelease, $WingetRelease)) {
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $root | Out-Null
 }
@@ -26,8 +32,19 @@ foreach ($root in @($GithubRoot, $NpmStage, $NpmRelease)) {
 $Zip = Join-Path $GithubRoot "$Prefix.zip"
 & $BootstrapPython -m tools.packaging.windows_release zip --payload-root $PayloadRoot --output $Zip --prefix $Prefix
 if ($LASTEXITCODE -ne 0) { throw "deterministic ZIP packaging failed" }
-& $BootstrapPython -m tools.packaging.windows_release checksum --file $Zip --output (Join-Path $GithubRoot "checksums.txt")
-if ($LASTEXITCODE -ne 0) { throw "ZIP checksum generation failed" }
+
+$InstallerStub = Join-Path $PayloadRoot "adh.exe"
+if (-not (Test-Path -LiteralPath $InstallerStub)) { throw "canonical ADH installer stub is missing: $InstallerStub" }
+$Installer = Join-Path $GithubRoot "$Prefix-installer.exe"
+& $BootstrapPython -m tools.packaging.windows_release installer --payload-root $PayloadRoot --stub $InstallerStub --output $Installer
+if ($LASTEXITCODE -ne 0) { throw "self-contained installer packaging failed" }
+$InstallerIdentity = Get-Item -LiteralPath $Installer
+if (-not $InstallerIdentity.VersionInfo.FileVersion.StartsWith($Version)) { throw "installer PE version mismatch" }
+if ((Get-AuthenticodeSignature -LiteralPath $Installer).Status -ne "NotSigned") { throw "unsigned alpha installer has an unexpected signature state" }
+& $BootstrapPython -m tools.packaging.windows_release checksums --file $Zip --file $Installer --output (Join-Path $GithubRoot "checksums.txt")
+if ($LASTEXITCODE -ne 0) { throw "Windows channel checksum generation failed" }
+& $BootstrapPython -m tools.packaging.windows_release winget --installer $Installer --output-root $WingetRelease
+if ($LASTEXITCODE -ne 0) { throw "WinGet manifest generation failed" }
 
 Copy-Item -LiteralPath (Join-Path $RepoRoot "packaging\npm\package.json") -Destination $NpmStage
 Copy-Item -LiteralPath (Join-Path $RepoRoot "packaging\npm\README.md") -Destination $NpmStage
@@ -49,8 +66,12 @@ if ($NodeMajor -ne $Toolchain.node_major -or $NpmMajor -ne $Toolchain.npm_major)
     throw "Node/npm major mismatch: required $($Toolchain.node_major)/$($Toolchain.npm_major), got $NodeMajor/$NpmMajor"
 }
 
-& $Npm.Source pack $NpmStage --pack-destination $NpmRelease --json
+$NpmPackJson = (& $Npm.Source pack $NpmStage --pack-destination $NpmRelease --json | Out-String)
 if ($LASTEXITCODE -ne 0) { throw "npm pack failed" }
+$NpmPackResult = @($NpmPackJson | ConvertFrom-Json)
+if ($NpmPackResult.Count -ne 1 -or $NpmPackResult[0].name -ne $Package.name -or $NpmPackResult[0].version -ne $Version) {
+    throw "npm pack returned an unexpected package identity"
+}
 $Tgzs = @(Get-ChildItem -LiteralPath $NpmRelease -Filter *.tgz -File)
 if ($Tgzs.Count -ne 1) { throw "npm pack must produce exactly one retained .tgz" }
 & $BootstrapPython -m tools.packaging.windows_release checksum --file $Tgzs[0].FullName --output (Join-Path $NpmRelease "checksums.txt")
@@ -59,9 +80,14 @@ if ($LASTEXITCODE -ne 0) { throw "TGZ checksum generation failed" }
 [ordered]@{
     ok = $true
     zip = $Zip
+    installer = $Installer
     tgz = $Tgzs[0].FullName
+    winget_manifests = $WingetRelease
     canonical_payload = $PayloadRoot
     node_major = $NodeMajor
     npm_major = $NpmMajor
     npm_pack_count = 1
 } | ConvertTo-Json
+} finally {
+    Pop-Location
+}

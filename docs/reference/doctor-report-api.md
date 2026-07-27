@@ -18,7 +18,7 @@ class DoctorIssue:
 
 @dataclass(frozen=True)
 class InstallIdentity:
-    install_channel: Literal["windows_zip", "windows_npm", "windows_msi", "macos_app", "homebrew_cask", "macos_npm", "dev"]
+    install_channel: Literal["windows_zip", "windows_npm", "windows_installer", "macos_app", "homebrew_cask", "macos_npm", "dev"]
     install_root: str
     runtime_id: str
 
@@ -51,7 +51,7 @@ class DoctorReport:
 ```text
 Windows ZIP   → extracted portable root
 Windows npm   → npm package platform runtime root
-Windows MSI   → C:\Program Files\ADH（默认，可由安装器变更）
+Windows installer → %LOCALAPPDATA%\Programs\ADH（per-user）
 macOS         → ADH.app bundle root
 dev           → staged dev runtime root
 ```

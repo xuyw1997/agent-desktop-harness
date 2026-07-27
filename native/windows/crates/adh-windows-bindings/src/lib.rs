@@ -16,6 +16,7 @@ mod named_pipe;
 mod owned_handle;
 mod process;
 mod random;
+mod registry;
 mod session;
 mod signature;
 mod sys;
@@ -43,6 +44,12 @@ pub use named_pipe::{
 pub use owned_handle::OwnedHandle;
 pub use process::spawn_process_no_inherit;
 pub use random::secure_random_bytes;
+pub use registry::{
+    broadcast_environment_change, delete_current_user_registry_tree,
+    read_current_user_registry_string, read_current_user_registry_string_value,
+    schedule_delete_on_reboot, set_current_user_registry_dword,
+    set_current_user_registry_expand_string, set_current_user_registry_string,
+};
 pub use session::{
     current_process_security, current_session_identity, current_windows_version,
     process_is_running, process_security, ProcessSecurity, SessionIdentity, WindowsVersion,

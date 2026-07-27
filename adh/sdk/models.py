@@ -495,7 +495,7 @@ class DoctorIssue(ModelMixin):
 @dataclass(frozen=True)
 class InstallIdentity(ModelMixin):
     install_channel: Literal[
-        "windows_zip", "windows_npm", "windows_msi", "macos_app", "homebrew_cask", "macos_npm", "dev"
+        "windows_zip", "windows_npm", "windows_installer", "macos_app", "homebrew_cask", "macos_npm", "dev"
     ]
     install_root: str
     runtime_id: str
@@ -504,7 +504,7 @@ class InstallIdentity(ModelMixin):
         _require_literal(
             "install_channel",
             self.install_channel,
-            ("windows_zip", "windows_npm", "windows_msi", "macos_app", "homebrew_cask", "macos_npm", "dev"),
+            ("windows_zip", "windows_npm", "windows_installer", "macos_app", "homebrew_cask", "macos_npm", "dev"),
         )
 
 

@@ -9,6 +9,7 @@ dependencies = [
  "adh-daemon",
  "adh-protocol",
  "adh-windows-bindings",
+ "serde",
  "serde_json",
 ]
 

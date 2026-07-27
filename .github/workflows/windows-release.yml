@@ -70,6 +70,7 @@ jobs:
           path: |
             dist/release/github/**
             dist/release/npm/**
+            dist/release/winget/**
           if-no-files-found: error
 
   clean-interactive-vm:
@@ -84,9 +85,98 @@ jobs:
         with:
           name: adh-windows-x64-tested-channels
           path: dist/tested
-      - name: Run immutable ZIP/npm lifecycle, conformance, and canonical smoke gates
+      - name: Run immutable ZIP/installer/npm lifecycle, conformance, and canonical smoke gates
         shell: pwsh
         run: |
           $zip = Get-ChildItem dist/tested -Recurse -Filter *.zip | Select-Object -Single -ExpandProperty FullName
           $tgz = Get-ChildItem dist/tested -Recurse -Filter *.tgz | Select-Object -Single -ExpandProperty FullName
-          scripts/e2e/windows-package-gate.ps1 -ZipPath $zip -TgzPath $tgz
+          $installer = Get-ChildItem dist/tested -Recurse -Filter *-installer.exe | Select-Object -Single -ExpandProperty FullName
+          scripts/e2e/windows-package-gate.ps1 -ZipPath $zip -TgzPath $tgz -InstallerPath $installer
+
+  publish-installer-candidate:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [package-channels, clean-interactive-vm]
+    runs-on: windows-2025
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: adh-windows-x64-tested-channels
+          path: dist/tested
+      - name: Publish the tested channels as a public prerelease candidate
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $assets = @(
+            Get-ChildItem dist/tested -Recurse -File -Filter *.zip
+            Get-ChildItem dist/tested -Recurse -File -Filter *-installer.exe
+            Get-ChildItem dist/tested -Recurse -File -Filter *.tgz
+            Get-ChildItem dist/tested -Recurse -File -Filter *.yaml
+            Get-ChildItem dist/tested -Recurse -File -Filter checksums.txt | Where-Object { $_.DirectoryName -match '[\\/]github$' }
+          ) | Select-Object -ExpandProperty FullName
+          if (-not $assets -or @($assets).Count -lt 7) { throw "candidate release assets are incomplete" }
+          if (gh release view $env:GITHUB_REF_NAME 2>$null) {
+            gh release upload $env:GITHUB_REF_NAME @assets --clobber
+            gh release edit $env:GITHUB_REF_NAME --prerelease --title "ADH $env:GITHUB_REF_NAME candidate"
+          } else {
+            gh release create $env:GITHUB_REF_NAME @assets --verify-tag --prerelease --title "ADH $env:GITHUB_REF_NAME candidate"
+          }
+
+  remote-installer-and-winget-vm:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: publish-installer-candidate
+    runs-on: [self-hosted, Windows, X64, adh-clean-windows-26100-interactive]
+    steps:
+      - name: Download and exercise the public installer candidate
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $version = $tag.TrimStart('v')
+          $prefix = "adh-$version-windows-x64"
+          $base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag"
+          $installerName = "$prefix-installer.exe"
+          $checksums = (Invoke-WebRequest -Uri "$base/checksums.txt" -UseBasicParsing).Content
+          $line = @($checksums -split "`n" | Where-Object { $_ -match "\s+$([regex]::Escape($installerName))\s*$" })
+          if ($line.Count -ne 1) { throw "installer checksum is missing from the candidate release" }
+          $sha256 = ($line[0] -split "\s+")[0]
+          $gate = Join-Path $env:RUNNER_TEMP "windows-remote-installer-gate.ps1"
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$tag/scripts/e2e/windows-remote-installer-gate.ps1" -OutFile $gate -UseBasicParsing
+          & $gate -InstallerUrl "$base/$installerName" -InstallerSha256 $sha256
+      - name: Install the same remote candidate through WinGet manifests
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $version = $tag.TrimStart('v')
+          $base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag"
+          $manifests = Join-Path $env:RUNNER_TEMP "adh-winget-$version"
+          New-Item -ItemType Directory -Force -Path $manifests | Out-Null
+          foreach ($name in @("ADHProject.ADH.yaml", "ADHProject.ADH.installer.yaml", "ADHProject.ADH.locale.en-US.yaml")) {
+            Invoke-WebRequest -Uri "$base/$name" -OutFile (Join-Path $manifests $name) -UseBasicParsing
+          }
+          winget validate --manifest $manifests
+          if ($LASTEXITCODE -ne 0) { throw "WinGet candidate manifest validation failed" }
+          winget install --manifest $manifests --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { throw "WinGet remote install failed" }
+          $adh = Join-Path $env:LOCALAPPDATA "Programs\ADH\payload\adh.exe"
+          & $adh start | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "WinGet-installed ADH could not start" }
+          $doctor = (& $adh doctor --json | Out-String) | ConvertFrom-Json
+          if (-not $doctor.ready -or $doctor.install.install_channel -ne "windows_installer") { throw "WinGet-installed Doctor gate failed" }
+          & $adh stop | Out-Null
+          winget uninstall --id ADHProject.ADH --silent --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { throw "WinGet uninstall failed" }
+
+  promote-tested-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: remote-installer-and-winget-vm
+    runs-on: windows-2025
+    permissions:
+      contents: write
+    steps:
+      - name: Promote the remotely tested candidate
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit $env:GITHUB_REF_NAME --prerelease=false --latest

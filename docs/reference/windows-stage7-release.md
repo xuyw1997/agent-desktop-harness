@@ -1,9 +1,9 @@
 # Windows Stage 7 unsigned-alpha release runbook
 
-Stage 7 produces one canonical Windows x64 payload that can be distributed and installed through ZIP and npm. ZIP and npm jobs consume that payload byte-for-byte; they never rebuild it.
+Stage 7 produces one canonical Windows x64 payload distributed through a portable ZIP, a self-contained per-user EXE installer, WinGet manifests that point to that exact EXE, and npm. Every channel consumes the payload byte-for-byte; none rebuild it.
 
 The canonical payload includes the `skills/adh` agent reference skill. ZIP and
-npm consumers receive the same skill files covered by the payload manifest and
+installer, WinGet, ZIP, and npm consumers receive the same skill files covered by the payload manifest and
 SBOM; `adh dev install-windows --user` copies them to the stable install root.
 The payload also includes the Stage 8 daemon-owned persistent worker and native
 noninteractive CLI fast path. Package verification must exercise separate CLI
@@ -38,8 +38,13 @@ dist/release/windows/x64/              canonical unsigned-alpha payload
 dist/release/windows/x64/skills/adh/   agent reference skill
 dist/release/symbols/windows/x64/      private PDB artifact
 dist/release/github/*.zip              deterministic Windows ZIP
+dist/release/github/*-installer.exe    self-contained per-user installer
+dist/release/github/checksums.txt      ZIP and installer SHA-256 checksums
+dist/release/winget/manifests/         WinGet multi-file manifests
 dist/npm-staging/adh/                  npm staging tree
 dist/release/npm/*.tgz                 exact tested/published npm package
 ```
 
-The final interactive gate is `scripts/e2e/windows-package-gate.ps1`. It checks release-mode Doctor readiness, all nine first-usable methods, deferred methods/options, all eight Windows canonical smoke cases, install-root immutability, ZIP deletion/reinstall boundaries, and npm running-process/uninstall behavior.
+The local interactive gate is `scripts/e2e/windows-package-gate.ps1`. It checks release-mode Doctor readiness, first-usable conformance, canonical smoke cases, install-root immutability, native install/upgrade/uninstall rollback boundaries, running-process refusal, and npm lifecycle behavior. On a tag, the workflow publishes the tested assets as a prerelease candidate; a second clean VM downloads the installer and checksum from the public GitHub Release URL, exercises the remote lifecycle, validates the WinGet manifests, and installs the same candidate through `winget install --manifest`. Only after both remote paths pass does the workflow promote the candidate to a normal latest release.
+
+The native installer defaults to per-user `%LOCALAPPDATA%\Programs\ADH`, writes only an `install.json`, `adh-uninstall.exe`, and the immutable canonical payload, and registers an HKCU uninstall entry. User data remains in `%LOCALAPPDATA%\ADH` and is never removed by uninstall. Release maintainers submit the generated version directory under `dist/release/winget/manifests/a/ADHProject/ADH/<version>` to `microsoft/winget-pkgs` only after the remote candidate gate passes; once accepted, users install with `winget install --id ADHProject.ADH --exact`.

@@ -7,6 +7,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+Push-Location $RepoRoot
+try {
 $ReleaseRoot = Join-Path $RepoRoot "dist\release"
 New-Item -ItemType Directory -Force -Path $ReleaseRoot | Out-Null
 $ReleaseRoot = (Resolve-Path $ReleaseRoot).Path
@@ -84,3 +86,6 @@ if ($LASTEXITCODE -ne 0) { throw "release metadata generation failed" }
     architecture = "x86_64"
     arm64 = "unavailable"
 } | ConvertTo-Json
+} finally {
+    Pop-Location
+}

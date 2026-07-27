@@ -14,8 +14,11 @@ from tools.packaging.windows_release import (
     compare_payload_copy,
     generate_payload_manifest,
     generate_sbom,
+    inspect_embedded_installer,
     release_metadata,
     verify_payload,
+    write_embedded_installer,
+    write_winget_manifests,
     write_deterministic_zip,
     write_json,
 )
@@ -110,6 +113,45 @@ def test_windows_zip_is_deterministic_and_contains_manifest(stage7_root: Path) -
         assert "adh-0.1.0-windows-x64/skills/adh/SKILL.md" in archive.namelist()
 
 
+def test_self_contained_installer_embeds_exact_payload_and_detects_tampering(
+    stage7_root: Path,
+) -> None:
+    payload = _payload(stage7_root / "payload")
+    stub = stage7_root / "adh-installer-stub.exe"
+    stub.write_bytes(b"MZ installer stub fixture")
+    installer = stage7_root / "adh-0.1.0-windows-x64-installer.exe"
+    result = write_embedded_installer(payload, stub, installer)
+    assert result["ok"] is True
+    assert result["adh_version"] == "0.1.0"
+    assert result["file_count"] == len(list(path for path in payload.rglob("*") if path.is_file()))
+    assert result["stub_size"] == stub.stat().st_size
+    assert inspect_embedded_installer(installer) == result
+    tampered = bytearray(installer.read_bytes())
+    tampered[len(stub.read_bytes()) + 16] ^= 1
+    installer.write_bytes(tampered)
+    with pytest.raises(ValueError, match="checksum"):
+        inspect_embedded_installer(installer)
+
+
+def test_winget_manifests_reference_the_exact_installer(stage7_root: Path) -> None:
+    installer = stage7_root / "adh-0.1.0-windows-x64-installer.exe"
+    installer.write_bytes(b"installer")
+    result = write_winget_manifests(installer, stage7_root / "winget")
+    manifest_root = Path(result["manifest_root"])
+    installer_manifest = (
+        manifest_root / "ADHProject.ADH.installer.yaml"
+    ).read_text(encoding="utf-8")
+    assert "PackageIdentifier: ADHProject.ADH" in installer_manifest
+    assert "winget-manifest.installer.1.10.0.schema.json" in installer_manifest
+    assert "MinimumOSVersion: 10.0.26100.0" in installer_manifest
+    assert f"InstallerSha256: {windows_release.sha256_file(installer).upper()}" in installer_manifest
+    assert "Silent: install --silent" in installer_manifest
+    assert (
+        "InstallerUrl: https://github.com/xuyw1997/agent-desktop-harness/"
+        "releases/download/v0.1.0/adh-0.1.0-windows-x64-installer.exe"
+    ) in installer_manifest
+
+
 def test_payload_requires_complete_agent_skill(stage7_root: Path) -> None:
     payload = _payload(stage7_root / "payload")
     (payload / "skills/adh/references/api.md").unlink()
@@ -140,12 +182,18 @@ def test_unsigned_alpha_is_default_and_future_signing_stays_strict() -> None:
     assert "scripts/release/sign-windows.ps1" not in workflow
     assert "ADH_WINDOWS_SIGN_CERT_BASE64" not in workflow
     assert 'cd /d "{4}"' in build
+    assert "windows-remote-installer-gate.ps1" in workflow
+    assert "winget install --manifest" in workflow
+    assert "promote-tested-release" in workflow
     assert "$NativeWorkspace" in build
     assert '"skills\\adh"' in build
     dev_build = (ROOT / "scripts/dev/windows/build.ps1").read_text(encoding="utf-8")
     assert '"skills\\adh"' in dev_build
     installer = (ROOT / "native/windows/crates/adh-cli/src/main.rs").read_text(encoding="utf-8")
     assert 'staging.join("skills")' in installer
+    native_installer = ROOT / "native/windows/crates/adh-cli/src/installer.rs"
+    assert native_installer.is_file()
+    assert 'const CHANNEL: &str = "windows_installer"' in native_installer.read_text(encoding="utf-8")
     assert package.count("& $Npm.Source pack") == 1
     toolchain = json.loads((ROOT / "packaging/node-toolchain.json").read_text(encoding="utf-8"))
     assert toolchain == {"node_major": 24, "npm_major": 11}

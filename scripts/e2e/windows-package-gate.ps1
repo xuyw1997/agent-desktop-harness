@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$ZipPath,
     [Parameter(Mandatory = $true)][string]$TgzPath,
+    [Parameter(Mandatory = $true)][string]$InstallerPath,
     [string]$GateRoot = "C:\ADH-Stage7-Gate"
 )
 
@@ -45,6 +46,39 @@ if ($LASTEXITCODE -ne 0) { throw "packaged S1 smoke failed" }
 if ((Get-TreeDigest $Payload) -ne $Before) { throw "ZIP install root changed while running" }
 Remove-Item -LiteralPath $ZipRoot -Recurse -Force
 
+& $InstallerPath install --silent | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "native installer failed" }
+$InstalledRoot = Join-Path $env:LOCALAPPDATA "Programs\ADH"
+$InstalledPayload = Join-Path $InstalledRoot "payload"
+$InstalledAdh = Join-Path $InstalledPayload "adh.exe"
+$Uninstaller = Join-Path $InstalledRoot "adh-uninstall.exe"
+if (-not (Test-Path -LiteralPath $InstalledAdh) -or -not (Test-Path -LiteralPath $Uninstaller)) {
+    throw "native installer did not create the expected per-user layout"
+}
+$InstalledBefore = Get-TreeDigest $InstalledPayload
+& $InstalledAdh start | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "native installer could not start ADH" }
+$InstallerDoctor = (& $InstalledAdh doctor --json | Out-String) | ConvertFrom-Json
+if (-not $InstallerDoctor.ready -or $InstallerDoctor.install.install_channel -ne "windows_installer") {
+    throw "native installer Doctor gate failed"
+}
+& $InstallerPath install --silent | Out-Null
+if ($LASTEXITCODE -eq 0) { throw "native installer unexpectedly upgraded while ADH was running" }
+& $Uninstaller uninstall --silent | Out-Null
+if ($LASTEXITCODE -eq 0) { throw "native uninstaller unexpectedly removed ADH while it was running" }
+& $InstalledAdh stop | Out-Null
+& $InstallerPath install --silent | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "native installer idempotent upgrade failed" }
+if ((Get-TreeDigest $InstalledPayload) -ne $InstalledBefore) { throw "native installer payload changed across idempotent upgrade" }
+& $Uninstaller uninstall --silent | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "native uninstaller failed after ADH stopped" }
+$UninstallDeadline = [DateTime]::UtcNow.AddSeconds(15)
+while ((Test-Path -LiteralPath $InstalledRoot) -and [DateTime]::UtcNow -lt $UninstallDeadline) {
+    Start-Sleep -Milliseconds 100
+}
+if (Test-Path -LiteralPath $InstalledRoot) { throw "native installer root remained after uninstall" }
+if (-not (Test-Path -LiteralPath $DataRoot)) { throw "native uninstaller removed ADH_DATA_ROOT" }
+
 $Prefix = Join-Path $GateRoot "npm-prefix"
 $Cache = Join-Path $GateRoot "npm-cache"
 & npm.cmd install --global --prefix $Prefix --cache $Cache $TgzPath
@@ -67,4 +101,4 @@ if (Test-Path -LiteralPath $Shim) { throw "npm shim remained after uninstall" }
 if (Test-Path -LiteralPath (Join-Path $Prefix "node_modules\@adhq\adh")) { throw "npm package remained after uninstall" }
 if (-not (Test-Path -LiteralPath $DataRoot)) { throw "npm uninstall removed ADH_DATA_ROOT" }
 
-[ordered]@{ ok = $true; zip = $ZipPath; tgz = $TgzPath; data_root_preserved = $true } | ConvertTo-Json
+[ordered]@{ ok = $true; zip = $ZipPath; installer = $InstallerPath; tgz = $TgzPath; data_root_preserved = $true } | ConvertTo-Json

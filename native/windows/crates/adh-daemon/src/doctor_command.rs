@@ -41,10 +41,12 @@ pub fn build_doctor_report(
     let development = layout.is_development();
     let install_channel = if development {
         InstallChannel::Dev
-    } else if std::env::var("ADH_INSTALL_CHANNEL").as_deref() == Ok("windows_npm") {
-        InstallChannel::WindowsNpm
     } else {
-        InstallChannel::WindowsZip
+        match layout.release_install_channel().as_str() {
+            "windows_npm" => InstallChannel::WindowsNpm,
+            "windows_installer" => InstallChannel::WindowsInstaller,
+            _ => InstallChannel::WindowsZip,
+        }
     };
     let release_integrity = release_integrity(layout, development);
 

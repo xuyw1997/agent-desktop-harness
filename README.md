@@ -6,7 +6,18 @@ The project focuses on a cross-platform CLI/MCP architecture for controlling rea
 
 ## Current Status
 
-The Windows Stage 8 runtime and Stage 7 Windows x64 packaging implementation are present: Rust daemon/driver, daemon-owned persistent Python workers, a native noninteractive CLI fast path, shared CLI/MCP execution, canonical event chains, a progressively disclosed `skills/adh` agent reference, PE version resources, explicit unsigned-alpha identity, layered manifests, SBOM/notices, deterministic ZIP packaging, npm staging, and clean-VM gates. Separate `adh.exe` invocations reuse the current CLI session by default; explicit and ephemeral session modes remain available. Authenticode is on hold; the Windows alpha currently requires distributable/installable ZIP and npm artifacts, pinned Node 24/npm 11, checksums, and the fixed Windows 11 build 26100 interactive VM gate.
+The Windows Stage 8 runtime and Stage 7 Windows x64 packaging implementation are present: Rust daemon/driver, daemon-owned persistent Python workers, a native noninteractive CLI fast path, shared CLI/MCP execution, canonical event chains, a progressively disclosed `skills/adh` agent reference, PE version resources, explicit unsigned-alpha identity, layered manifests, SBOM/notices, deterministic ZIP packaging, a self-contained per-user installer, WinGet manifests, npm staging, and local/remote clean-VM gates. Separate `adh.exe` invocations reuse the current CLI session by default; explicit and ephemeral session modes remain available. Authenticode is on hold; the Windows alpha requires checksummed artifacts and the fixed Windows 11 build 26100 interactive VM gate.
+
+After a release has been accepted into the WinGet community repository, the preferred Windows install is:
+
+```powershell
+winget install --id ADHProject.ADH --exact
+adh start
+adh doctor --json
+adh install agent --client codex --scope user
+```
+
+Without WinGet, download `adh-X.Y.Z-windows-x64-installer.exe` and run `install`. The installer is self-contained, installs per-user under `%LOCALAPPDATA%\Programs\ADH`, adds the payload directory to the user PATH, and preserves `%LOCALAPPDATA%\ADH` when uninstalled. npm remains a secondary channel for users who already have the pinned Node/npm toolchain.
 
 Key Windows development checks:
 

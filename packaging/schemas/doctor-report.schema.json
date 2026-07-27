@@ -39,7 +39,7 @@
           "enum": [
             "windows_zip",
             "windows_npm",
-            "windows_msi",
+            "windows_installer",
             "macos_app",
             "homebrew_cask",
             "macos_npm",

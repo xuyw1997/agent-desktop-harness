@@ -7,6 +7,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+Push-Location $RepoRoot
+try {
 if (-not $PayloadRoot) { $PayloadRoot = Join-Path $RepoRoot "dist\release\windows\x64" }
 $BootstrapPython = Join-Path $RepoRoot ".venv\Scripts\python.exe"
 if (-not (Test-Path -LiteralPath $BootstrapPython)) { throw "repository Python 3.12 is missing: $BootstrapPython" }
@@ -95,3 +97,6 @@ if ($LASTEXITCODE -ne 0) { throw "payload manifest/static verification failed" }
     runtime_id = $Manifest.runtime_id
     static_doctor_ready = $Doctor.ready
 } | ConvertTo-Json
+} finally {
+    Pop-Location
+}
