@@ -12,7 +12,9 @@ expected_methods = json.loads(
 for field in ("status", "completed_action_count", "emitted"):
     assert cli[field] == mcp[field], f"CellResult mismatch for {field}: {cli[field]!r} != {mcp[field]!r}"
 
-assert cli["child_action_methods"] == expected_methods
+assert cli["child_action_methods"] == expected_methods, (
+    f"CLI child action methods: {cli['child_action_methods']!r}; expected {expected_methods!r}"
+)
 
 assert cli["entry_adapter"] == "cli"
 assert cli["status"] == mcp["status"] == "ok"
@@ -27,7 +29,10 @@ assert cli["partial_effects"] is False
 assert cli["child_event_ids"]
 assert cli["child_events_resolved"] is True
 assert mcp_event_diagnostics["child_event_ids"]
-assert mcp_event_diagnostics["child_action_methods"] == expected_methods
+assert mcp_event_diagnostics["child_action_methods"] == expected_methods, (
+    "MCP child action methods: "
+    f"{mcp_event_diagnostics['child_action_methods']!r}; expected {expected_methods!r}"
+)
 assert mcp_event_diagnostics["child_events_resolved"] is True
 for field in ("session_id", "cell_id"):
     assert isinstance(cli[field], str) and cli[field]

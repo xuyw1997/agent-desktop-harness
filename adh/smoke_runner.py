@@ -182,6 +182,13 @@ def _smoke_cell_source(
     )
 
 
+def _smoke_data_root() -> Path:
+    configured = os.environ.get("ADH_DATA_ROOT")
+    if configured:
+        return Path(configured)
+    return Path(os.environ.get("LOCALAPPDATA", str(Path.cwd()))) / "ADH"
+
+
 def _child_event_diagnostics(
     result: dict[str, object],
     event_log: Path,
@@ -312,7 +319,7 @@ class CanonicalSmokeExecutor:
             fixture_environment, fixture_app = self._fixture(case)
             fixture_environment.update(
                 {
-                    "ADH_DATA_ROOT": str(Path(os.environ.get("LOCALAPPDATA", str(Path.cwd()))) / "ADH"),
+                    "ADH_DATA_ROOT": str(_smoke_data_root()),
                     "ADH_SMOKE_RUN_ID": f"{case.id}-{int(time.time())}",
                 }
             )

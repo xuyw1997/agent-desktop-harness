@@ -17,6 +17,7 @@ from adh.smoke_runner import (
     RunnerProbeExecutor,
     _child_event_diagnostics,
     _smoke_cell_source,
+    _smoke_data_root,
 )
 
 
@@ -121,6 +122,14 @@ def test_smoke_cell_sets_case_environment_inside_existing_worker(
     )
     exec(source, namespace)
     assert namespace["observed"] == ("Notepad", "window-123")
+
+
+def test_smoke_data_root_preserves_gate_override(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    gate_root = tmp_path / "remote-gate-data"
+    monkeypatch.setenv("ADH_DATA_ROOT", str(gate_root))
+    assert _smoke_data_root() == gate_root
 
 
 def test_adapter_parity_injects_fixture_and_result_environment(
