@@ -292,10 +292,23 @@ fn finish_uninstall(root: &Path, parent_pid: u32) -> Result<Value, InstallerErro
         }
         thread::sleep(Duration::from_millis(50));
     }
-    retry_remove_dir_all(root).map_err(InstallerError::install)?;
     let current = std::env::current_exe().map_err(InstallerError::install)?;
-    schedule_delete_on_reboot(&current).map_err(InstallerError::install)?;
-    Ok(json!({"ok": true, "operation": "finish-uninstall"}))
+    let cleanup = retry_remove_dir_all_for_uninstall(root);
+    // The helper lives outside the install root. Always schedule its cleanup,
+    // including when a transient directory lock outlives the root retry window.
+    let helper_cleanup = schedule_delete_on_reboot(&current);
+    match (cleanup, helper_cleanup) {
+        (Ok(()), Ok(())) => Ok(json!({"ok": true, "operation": "finish-uninstall"})),
+        (Err(cleanup), Ok(())) => Err(InstallerError::install(format!(
+            "cannot remove ADH install root after extended retries: {cleanup}"
+        ))),
+        (Ok(()), Err(helper_cleanup)) => Err(InstallerError::install(format!(
+            "install root was removed but the uninstall helper could not schedule self-deletion: {helper_cleanup}"
+        ))),
+        (Err(cleanup), Err(helper_cleanup)) => Err(InstallerError::install(format!(
+            "cannot remove ADH install root after extended retries: {cleanup}; uninstall helper also could not schedule self-deletion: {helper_cleanup}"
+        ))),
+    }
 }
 
 fn ensure_supported_windows() -> Result<(), InstallerError> {
@@ -592,26 +605,34 @@ fn remove_known_temporary_directory(path: &Path) -> Result<(), InstallerError> {
 }
 
 fn retry_remove_dir_all(path: &Path) -> io::Result<()> {
-    retry_io(|| fs::remove_dir_all(path), true)
+    retry_io(|| fs::remove_dir_all(path), true, 80)
+}
+
+fn retry_remove_dir_all_for_uninstall(path: &Path) -> io::Result<()> {
+    // Security scanners can retain an empty directory handle well after every
+    // installed file and ADH process is gone. Keep the detached helper alive
+    // long enough to finish that final directory removal.
+    retry_io(|| fs::remove_dir_all(path), true, 1_200)
 }
 
 fn retry_rename(source: &Path, destination: &Path) -> io::Result<()> {
-    retry_io(|| fs::rename(source, destination), false)
+    retry_io(|| fs::rename(source, destination), false, 80)
 }
 
 fn retry_io(
     mut operation: impl FnMut() -> io::Result<()>,
     missing_is_success: bool,
+    attempts: usize,
 ) -> io::Result<()> {
-    const ATTEMPTS: usize = 80;
-    for attempt in 0..ATTEMPTS {
+    assert!(attempts > 0, "retry_io requires at least one attempt");
+    for attempt in 0..attempts {
         match operation() {
             Ok(()) => return Ok(()),
             Err(error) if missing_is_success && error.kind() == io::ErrorKind::NotFound => {
                 return Ok(())
             }
             Err(error)
-                if matches!(error.raw_os_error(), Some(5 | 32)) && attempt + 1 < ATTEMPTS =>
+                if matches!(error.raw_os_error(), Some(5 | 32)) && attempt + 1 < attempts =>
             {
                 thread::sleep(Duration::from_millis(50));
             }

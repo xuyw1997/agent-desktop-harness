@@ -76,11 +76,17 @@ if ($LASTEXITCODE -ne 0) { throw "native installer idempotent upgrade failed" }
 if ((Get-TreeDigest $InstalledPayload) -ne $InstalledBefore) { throw "native installer payload changed across idempotent upgrade" }
 & $Uninstaller uninstall --silent | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "native uninstaller failed after ADH stopped" }
-$UninstallDeadline = [DateTime]::UtcNow.AddSeconds(15)
-while ((Test-Path -LiteralPath $InstalledRoot) -and [DateTime]::UtcNow -lt $UninstallDeadline) {
+$UninstallWaitAttempts = 700
+for ($Attempt = 0; (Test-Path -LiteralPath $InstalledRoot) -and $Attempt -lt $UninstallWaitAttempts; $Attempt++) {
     Start-Sleep -Milliseconds 100
 }
-if (Test-Path -LiteralPath $InstalledRoot) { throw "native installer root remained after uninstall" }
+if (Test-Path -LiteralPath $InstalledRoot) {
+    $Residue = @(
+        Get-ChildItem -LiteralPath $InstalledRoot -Force -Recurse -ErrorAction SilentlyContinue |
+            ForEach-Object { $_.FullName.Substring($InstalledRoot.Length).TrimStart('\') }
+    ) -join ", "
+    throw "native installer root remained after uninstall; residue=$Residue"
+}
 if (-not (Test-Path -LiteralPath $DataRoot)) { throw "native uninstaller removed ADH_DATA_ROOT" }
 
 $Prefix = Join-Path $GateRoot "npm-prefix"

@@ -193,7 +193,10 @@ def test_unsigned_alpha_is_default_and_future_signing_stays_strict() -> None:
     assert 'staging.join("skills")' in installer
     native_installer = ROOT / "native/windows/crates/adh-cli/src/installer.rs"
     assert native_installer.is_file()
-    assert 'const CHANNEL: &str = "windows_installer"' in native_installer.read_text(encoding="utf-8")
+    native_installer_text = native_installer.read_text(encoding="utf-8")
+    assert 'const CHANNEL: &str = "windows_installer"' in native_installer_text
+    assert "retry_io(|| fs::remove_dir_all(path), true, 1_200)" in native_installer_text
+    assert "let helper_cleanup = schedule_delete_on_reboot(&current);" in native_installer_text
     assert package.count("& $Npm.Source pack") == 1
     toolchain = json.loads((ROOT / "packaging/node-toolchain.json").read_text(encoding="utf-8"))
     assert toolchain == {"node_major": 24, "npm_major": 11}
@@ -223,9 +226,13 @@ def test_private_release_gate_reuses_remote_lifecycle_without_printing_token() -
     assert '*\\Microsoft\\WindowsApps\\python*.exe' in remote_gate
     assert '$S1SmokeOutput = (& $Adh dev smoke run --tier S1 --platform windows | Out-String)' in remote_gate
     assert 'Write-Host $S1SmokeOutput' in remote_gate
+    assert "$UninstallWaitAttempts = 700" in remote_gate
+    assert "related_processes=$RelatedProcesses" in remote_gate
     assert 'Get-Command python.exe -All' in package_gate
     assert '*\\Microsoft\\WindowsApps\\python*.exe' in package_gate
     assert "[DateTime]::" not in remote_gate
+    assert "[DateTime]::" not in package_gate
+    assert "$UninstallWaitAttempts = 700" in package_gate
     assert "Contents permission" in runbook
     assert "ADH GitHub: xuyw1997/agent-desktop-harness" in runbook
     assert "adh-vmware-bridge private-release-gate" in runbook

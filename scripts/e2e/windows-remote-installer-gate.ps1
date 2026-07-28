@@ -89,11 +89,22 @@ if ($AgentClient) {
 & $Adh stop | Out-Null
 & $Uninstaller uninstall --silent | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "remote installer uninstall failed" }
-$UninstallWaitAttempts = 150
+$UninstallWaitAttempts = 700
 for ($Attempt = 0; (Test-Path -LiteralPath $InstallRoot) -and $Attempt -lt $UninstallWaitAttempts; $Attempt++) {
     Start-Sleep -Milliseconds 100
 }
-if (Test-Path -LiteralPath $InstallRoot) { throw "remote installer root remained after uninstall" }
+if (Test-Path -LiteralPath $InstallRoot) {
+    $Residue = @(
+        Get-ChildItem -LiteralPath $InstallRoot -Force -Recurse -ErrorAction SilentlyContinue |
+            ForEach-Object { $_.FullName.Substring($InstallRoot.Length).TrimStart('\') }
+    ) -join ", "
+    $RelatedProcesses = @(
+        Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+            Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($InstallRoot, [StringComparison]::OrdinalIgnoreCase) } |
+            ForEach-Object { "$($_.Name):$($_.ProcessId)" }
+    ) -join ", "
+    throw "remote installer root remained after uninstall; residue=$Residue; related_processes=$RelatedProcesses"
+}
 if (-not (Test-Path -LiteralPath $DataRoot)) { throw "remote installer removed ADH_DATA_ROOT" }
 
 [ordered]@{
