@@ -9,6 +9,27 @@
 
 ## Windows native execution
 
+### Local Windows 11 clean VM
+
+- The development-only `tools/vmware-bridge` helper controls the fixed local
+  VMware Workstation VM and the `clean-user-win11-logged-in` baseline. It is not an
+  ADH release artifact.
+- Use `check` or `status` for read-only readiness, `start-clean` to discard the
+  prior test state and boot the baseline, `finish-reset` to discard test state
+  and leave the VM off, `exec <repository-local.ps1>` for a noninteractive
+  guest PowerShell probe, and `exec-interactive <repository-local.ps1>` for a
+  probe in an already logged-in desktop session.
+- The bridge may read only its three documented Windows Generic Credential
+  targets: the fixed VMware encryption credential, the fixed guest credential,
+  and `ADH GitHub: xuyw1997/agent-desktop-harness` for the private-release gate.
+  Never print, log, persist, enumerate, or expose any credential. `vmrun`
+  necessarily receives the two VMware passwords transiently as child-process
+  arguments; the GitHub token must not be passed through arguments or stored in
+  the VM snapshot.
+- Before `start-clean` or `finish-reset`, state that snapshot-era guest changes
+  will be discarded. Do not use the bridge against another VM or snapshot by
+  editing paths opportunistically.
+
 - Codex 中执行桌面操作时，如果当前任务已经加载 ADH 的四个 MCP 工具，应优先通过 host-managed MCP 调用 ADH；不要从 Codex shell 沙箱绕回 `adh.exe` 命名管道。
 - 如果 sandbox 内的 ADH CLI 返回 `sandbox_ipc_denied` 或命名管道 `os error 5`，不要启动第二个 daemon，也不要放宽 pipe ACL。改用已注册的 ADH MCP；必须验证 CLI、编译或 conformance 时，按原命令在沙箱外执行。
 - `adh doctor` 对 `sandbox_ipc_denied` 的恢复动作是 `use_registered_mcp_or_run_cli_outside_sandbox`。只有普通 PowerShell/沙箱外 CLI 也不可达时，才按独立的 `daemon_unavailable` 排查 daemon。

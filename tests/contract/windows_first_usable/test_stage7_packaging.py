@@ -199,6 +199,38 @@ def test_unsigned_alpha_is_default_and_future_signing_stays_strict() -> None:
     assert toolchain == {"node_major": 24, "npm_major": 11}
 
 
+def test_private_release_gate_reuses_remote_lifecycle_without_printing_token() -> None:
+    private_gate = (ROOT / "scripts/e2e/windows-private-release-gate.ps1").read_text(encoding="utf-8")
+    remote_gate = (ROOT / "scripts/e2e/windows-remote-installer-gate.ps1").read_text(encoding="utf-8")
+    package_gate = (ROOT / "scripts/e2e/windows-package-gate.ps1").read_text(encoding="utf-8")
+    runbook = (ROOT / "docs/reference/windows-stage7-release.md").read_text(encoding="utf-8")
+
+    assert '"ADH_GITHUB_TOKEN"' in private_gate
+    assert 'Read-Host "GitHub fine-grained token' in private_gate
+    assert "-AsSecureString" in private_gate
+    assert 'Accept = "application/octet-stream"' in private_gate
+    assert '"X-GitHub-Api-Version" = "2022-11-28"' in private_gate
+    assert 'Join-Path $PSScriptRoot "windows-remote-installer-gate.ps1"' in private_gate
+    assert "InstallerRequestHeaders = $AssetDownloadHeaders" in private_gate
+    assert "Authorization = $ApiHeaders.Authorization" not in private_gate
+    assert "\n        token = $token" not in private_gate.lower()
+    assert "[hashtable]$InstallerRequestHeaders" in remote_gate
+    assert "authenticated_download = [bool]$InstallerRequestHeaders" in remote_gate
+    assert '& $RemoteGate -ValidateOnly | Out-Null' in private_gate
+    assert 'CurrentBuildNumber' in remote_gate
+    assert 'detected build=$WindowsBuild' in remote_gate
+    assert 'Get-Command python.exe -All' in remote_gate
+    assert '*\\Microsoft\\WindowsApps\\python*.exe' in remote_gate
+    assert '$S1SmokeOutput = (& $Adh dev smoke run --tier S1 --platform windows | Out-String)' in remote_gate
+    assert 'Write-Host $S1SmokeOutput' in remote_gate
+    assert 'Get-Command python.exe -All' in package_gate
+    assert '*\\Microsoft\\WindowsApps\\python*.exe' in package_gate
+    assert "[DateTime]::" not in remote_gate
+    assert "Contents permission" in runbook
+    assert "ADH GitHub: xuyw1997/agent-desktop-harness" in runbook
+    assert "adh-vmware-bridge private-release-gate" in runbook
+
+
 def test_payload_manifest_rejects_mixed_signing_state(stage7_root: Path) -> None:
     payload = _payload(stage7_root / "payload")
     identities = json.loads((payload / "payload-manifest.json").read_text(encoding="utf-8"))["pe_identities"]

@@ -168,6 +168,66 @@ def _last_json_line(stdout: str) -> object | None:
     return json.loads(lines[-1]) if lines else None
 
 
+def _smoke_cell_source(
+    source: str,
+    environment: dict[str, str],
+    filename: str,
+) -> str:
+    """Set case-scoped values inside the already-running trusted worker."""
+    values = {str(name): str(value) for name, value in environment.items()}
+    return (
+        "import os as _adh_smoke_os\n"
+        f"_adh_smoke_os.environ.update({values!r})\n"
+        f"exec(compile({source!r}, {filename!r}, 'exec'), globals(), globals())\n"
+    )
+
+
+def _child_event_diagnostics(
+    result: dict[str, object],
+    event_log: Path,
+) -> dict[str, object]:
+    child_event_ids = [str(value) for value in result.get("child_event_ids", [])]
+    events_by_id: dict[str, dict[str, object]] = {}
+    if event_log.is_file():
+        for line in event_log.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            event = json.loads(line)
+            if isinstance(event, dict) and isinstance(event.get("event_id"), str):
+                events_by_id[str(event["event_id"])] = event
+    resolved = [events_by_id.get(event_id) for event_id in child_event_ids]
+    action_methods = [
+        str(event.get("method", "")).removeprefix("computer.")
+        for event in resolved
+        if event is not None
+        and event.get("event") == "python.child.end"
+        and event.get("is_action") is True
+        and event.get("ok") is True
+    ]
+    return {
+        "child_event_ids": child_event_ids,
+        "child_action_methods": action_methods,
+        "child_events_resolved": bool(child_event_ids)
+        and all(event is not None for event in resolved),
+    }
+
+
+class _RecordingExecutionService:
+    """Record the raw MCP CellResult before its agent-facing projection."""
+
+    def __init__(self, service: object):
+        self._service = service
+        self.last_run_result: dict[str, object] | None = None
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._service, name)
+
+    def run_python(self, **kwargs: object) -> dict[str, object]:
+        result = self._service.run_python(**kwargs)
+        self.last_run_result = result
+        return result
+
+
 def _start_app_id(pattern: str) -> str:
     command = (
         f"(Get-StartApps | Where-Object {{ $_.AppID -match '{pattern}' }} "
@@ -241,7 +301,6 @@ class CanonicalSmokeExecutor:
         fixture_window = None
         fixture_file: Path | None = None
         computer = None
-        previous_environment: dict[str, str | None] = {}
         try:
             session = service.start_session(entry_adapter="cli")
             session_id = str(session["session_id"])
@@ -289,13 +348,15 @@ class CanonicalSmokeExecutor:
                 )
                 fixture_environment["ADH_SMOKE_APP"] = fixture_app
                 fixture_environment["ADH_SMOKE_WINDOW_ID"] = str(fixture_window.id)
-            for name, value in fixture_environment.items():
-                previous_environment[name] = os.environ.get(name)
-                os.environ[name] = value
             timeout_ms = max(1, int(_timeout_seconds(case.timeout) * 1000))
             if case.executor == "python_cell":
+                script = self.registry.root / case.script
                 result = service.run_python(
-                    file=self.registry.root / case.script,
+                    code=_smoke_cell_source(
+                        script.read_text(encoding="utf-8"),
+                        fixture_environment,
+                        str(script),
+                    ),
                     session_id=session_id,
                     timeout_ms=timeout_ms,
                     entry_adapter="cli",
@@ -304,9 +365,9 @@ class CanonicalSmokeExecutor:
                 result = self._adapter_parity(
                     service,
                     session_id,
-                    fixture_app or "Notepad",
                     self.registry.root / case.script,
                     timeout_ms,
+                    fixture_environment,
                 )
             ok = result.get("status") == "ok"
             return RunnerProbeResult(
@@ -322,11 +383,6 @@ class CanonicalSmokeExecutor:
         except (ADHError, OSError, KeyError, TypeError, ValueError, subprocess.TimeoutExpired) as exc:
             return RunnerProbeExecutor._failure(case, started, f"{type(exc).__name__}: {exc}")
         finally:
-            for name, value in previous_environment.items():
-                if value is None:
-                    os.environ.pop(name, None)
-                else:
-                    os.environ[name] = value
             if computer is not None and fixture_window is not None:
                 try:
                     if fixture_file is not None:
@@ -365,20 +421,32 @@ class CanonicalSmokeExecutor:
         self,
         service: object,
         cli_session_id: str,
-        app: str,
         comparator: Path,
         timeout_ms: int,
+        fixture_environment: dict[str, str],
     ) -> dict[str, object]:
         from adh.mcp.server import MCPExecutionServer
 
-        source = f'''\nimport os\nwindow = computer.get_window(window=os.environ["ADH_SMOKE_WINDOW_ID"])\nstate = computer.observe(window, include_tree=True, include_screenshot=False)\neditable = max(\n    (element for element in state.elements if element.role.lower() in {{"document", "textbox", "text_area", "text_field"}} and "enabled" in element.states and element.bounds is not None),\n    key=lambda element: element.bounds.width * element.bounds.height,\n)\ntarget = state.element(editable.element_index)\ncomputer.click(window, element=target)\ncomputer.type_text(window, "ADH parity", element=target)\n"parity"\n'''
+        action_source = '''\nimport os\nwindow = computer.get_window(window=os.environ["ADH_SMOKE_WINDOW_ID"])\nstate = computer.observe(window, include_tree=True, include_screenshot=False)\neditable = max(\n    (element for element in state.elements if element.role.lower() in {"document", "textbox", "text_area", "text_field"} and "enabled" in element.states and element.bounds is not None),\n    key=lambda element: element.bounds.width * element.bounds.height,\n)\ntarget = state.element(editable.element_index)\ncomputer.click(window, element=target)\ncomputer.type_text(window, "ADH parity", element=target)\n"parity"\n'''
+        source = _smoke_cell_source(
+            action_source,
+            fixture_environment,
+            "<adh-smoke-adapter-parity>",
+        )
         cli = service.run_python(
             code=source,
             session_id=cli_session_id,
             timeout_ms=timeout_ms,
             entry_adapter="cli",
         )
-        mcp_server = MCPExecutionServer(service)
+        event_log = (
+            Path(fixture_environment["ADH_DATA_ROOT"])
+            / "logs"
+            / "events-stage2.jsonl"
+        )
+        cli.update(_child_event_diagnostics(cli, event_log))
+        recording_service = _RecordingExecutionService(service)
+        mcp_server = MCPExecutionServer(recording_service)
         mcp_call = mcp_server.call_tool(
             "run_python", {"code": source, "timeout_ms": timeout_ms}
         )
@@ -388,11 +456,27 @@ class CanonicalSmokeExecutor:
             if item.get("type") == "text"
         )
         mcp = json.loads(mcp_text)
-        os.environ["ADH_SMOKE_CLI_RESULT"] = json.dumps(cli, ensure_ascii=False)
-        os.environ["ADH_SMOKE_MCP_RESULT"] = json.dumps(mcp, ensure_ascii=False)
-        os.environ["ADH_SMOKE_EXPECTED_ACTION_METHODS"] = json.dumps(["click", "type_text"])
+        if recording_service.last_run_result is None:
+            raise ValueError("MCP run_python did not produce a raw CellResult")
+        mcp_event_diagnostics = _child_event_diagnostics(
+            recording_service.last_run_result,
+            event_log,
+        )
+        validation_environment = {
+            **fixture_environment,
+            "ADH_SMOKE_CLI_RESULT": json.dumps(cli, ensure_ascii=False),
+            "ADH_SMOKE_MCP_RESULT": json.dumps(mcp, ensure_ascii=False),
+            "ADH_SMOKE_MCP_EVENT_DIAGNOSTICS": json.dumps(
+                mcp_event_diagnostics, ensure_ascii=False
+            ),
+            "ADH_SMOKE_EXPECTED_ACTION_METHODS": json.dumps(["click", "type_text"]),
+        }
         validation = service.run_python(
-            file=comparator,
+            code=_smoke_cell_source(
+                comparator.read_text(encoding="utf-8"),
+                validation_environment,
+                str(comparator),
+            ),
             session_id=cli_session_id,
             timeout_ms=timeout_ms,
             entry_adapter="cli",

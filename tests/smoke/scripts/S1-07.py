@@ -4,6 +4,7 @@ import os
 
 cli = json.loads(os.environ["ADH_SMOKE_CLI_RESULT"])
 mcp = json.loads(os.environ["ADH_SMOKE_MCP_RESULT"])
+mcp_event_diagnostics = json.loads(os.environ["ADH_SMOKE_MCP_EVENT_DIAGNOSTICS"])
 expected_methods = json.loads(
     os.environ.get("ADH_SMOKE_EXPECTED_ACTION_METHODS", '["click", "type_text"]')
 )
@@ -25,6 +26,9 @@ assert cli["has_side_effects"] is True
 assert cli["partial_effects"] is False
 assert cli["child_event_ids"]
 assert cli["child_events_resolved"] is True
+assert mcp_event_diagnostics["child_event_ids"]
+assert mcp_event_diagnostics["child_action_methods"] == expected_methods
+assert mcp_event_diagnostics["child_events_resolved"] is True
 for field in ("session_id", "cell_id"):
     assert isinstance(cli[field], str) and cli[field]
 assert isinstance(cli["worker_generation"], int) and cli["worker_generation"] >= 1

@@ -9,7 +9,11 @@ param(
 $ErrorActionPreference = "Stop"
 if ([Environment]::OSVersion.Version.Build -lt 26100) { throw "Windows build 26100 or newer is required" }
 if ((Get-Culture).Name -ne "en-US") { throw "clean VM locale must be en-US" }
-if ((Get-Command rustc.exe -ErrorAction SilentlyContinue) -or (Get-Command python.exe -ErrorAction SilentlyContinue)) {
+$SystemPythonCommands = @(
+    Get-Command python.exe -All -ErrorAction SilentlyContinue |
+        Where-Object { $_.Source -notlike "*\Microsoft\WindowsApps\python*.exe" }
+)
+if ((Get-Command rustc.exe -ErrorAction SilentlyContinue) -or $SystemPythonCommands.Count -gt 0) {
     throw "clean VM must not expose Rust or system Python on PATH"
 }
 if (Test-Path -LiteralPath $GateRoot) { Remove-Item -LiteralPath $GateRoot -Recurse -Force }

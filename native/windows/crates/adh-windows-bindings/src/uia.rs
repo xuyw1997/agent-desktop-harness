@@ -8,23 +8,23 @@ use windows::Win32::UI::Accessibility::{
     CUIAutomation8, ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded,
     ExpandCollapseState_PartiallyExpanded, IUIAutomation, IUIAutomationElement,
     IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
-    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
-    TreeScope_Subtree, UIA_AppBarControlTypeId, UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_CalendarControlTypeId,
-    UIA_CheckBoxControlTypeId, UIA_ClassNamePropertyId, UIA_ComboBoxControlTypeId,
-    UIA_ControlTypePropertyId, UIA_CustomControlTypeId, UIA_DataGridControlTypeId,
-    UIA_DataItemControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
-    UIA_ExpandCollapsePatternId, UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId,
-    UIA_HeaderControlTypeId, UIA_HeaderItemControlTypeId, UIA_HyperlinkControlTypeId,
-    UIA_ImageControlTypeId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
-    UIA_IsKeyboardFocusablePropertyId, UIA_IsOffscreenPropertyId, UIA_ListControlTypeId,
-    UIA_ListItemControlTypeId, UIA_MenuBarControlTypeId, UIA_MenuControlTypeId,
-    UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId,
+    IUIAutomationSelectionItemPattern, IUIAutomationTextPattern, IUIAutomationTogglePattern,
+    IUIAutomationValuePattern, TreeScope_Subtree, UIA_AppBarControlTypeId,
+    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId,
+    UIA_CalendarControlTypeId, UIA_CheckBoxControlTypeId, UIA_ClassNamePropertyId,
+    UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId, UIA_CustomControlTypeId,
+    UIA_DataGridControlTypeId, UIA_DataItemControlTypeId, UIA_DocumentControlTypeId,
+    UIA_EditControlTypeId, UIA_ExpandCollapsePatternId, UIA_GroupControlTypeId,
+    UIA_HasKeyboardFocusPropertyId, UIA_HeaderControlTypeId, UIA_HeaderItemControlTypeId,
+    UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId, UIA_InvokePatternId,
+    UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId, UIA_IsOffscreenPropertyId,
+    UIA_ListControlTypeId, UIA_ListItemControlTypeId, UIA_MenuBarControlTypeId,
+    UIA_MenuControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId,
     UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId, UIA_ScrollBarControlTypeId,
     UIA_SelectionItemPatternId, UIA_SeparatorControlTypeId, UIA_SliderControlTypeId,
     UIA_SpinnerControlTypeId, UIA_SplitButtonControlTypeId, UIA_StatusBarControlTypeId,
     UIA_TabControlTypeId, UIA_TabItemControlTypeId, UIA_TableControlTypeId, UIA_TextControlTypeId,
-    UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId, UIA_TogglePatternId,
+    UIA_TextPatternId, UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId, UIA_TogglePatternId,
     UIA_ToolBarControlTypeId, UIA_ToolTipControlTypeId, UIA_TreeControlTypeId,
     UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID,
 };
@@ -113,6 +113,7 @@ pub fn read_control_tree(
         cache
             .AddPattern(UIA_ValuePatternId)
             .map_err(windows_error)?;
+        cache.AddPattern(UIA_TextPatternId).map_err(windows_error)?;
         if include_actions {
             for pattern in [
                 UIA_InvokePatternId,
@@ -192,7 +193,7 @@ fn walk_cached(
         .unwrap_or("unknown")
         .to_owned();
     let name = bstr_property(element, |value| unsafe { value.CachedName() });
-    let value = unsafe {
+    let value_pattern = unsafe {
         element
             .GetCachedPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
             .ok()
@@ -206,6 +207,19 @@ fn walk_cached(
             })
             .filter(|value| !value.is_empty())
     };
+    // Modern Notepad exposes its document body through TextPattern rather than
+    // ValuePattern. Keep the same bounded public `value` projection for both so
+    // fresh observations and `text_visible` verification can close the loop.
+    let text_pattern = || unsafe {
+        element
+            .GetCachedPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .ok()
+            .and_then(|pattern| pattern.DocumentRange().ok())
+            .and_then(|range| range.GetText(16 * 1024).ok())
+            .map(|value| value.to_string())
+            .filter(|value| !value.is_empty())
+    };
+    let value = value_pattern.or_else(text_pattern);
     let automation_id = bstr_property(element, |value| unsafe { value.CachedAutomationId() });
     let class_name = bstr_property(element, |value| unsafe { value.CachedClassName() });
     let bounds =

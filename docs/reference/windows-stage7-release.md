@@ -47,4 +47,19 @@ dist/release/npm/*.tgz                 exact tested/published npm package
 
 The local interactive gate is `scripts/e2e/windows-package-gate.ps1`. It checks release-mode Doctor readiness, first-usable conformance, canonical smoke cases, install-root immutability, native install/upgrade/uninstall rollback boundaries, running-process refusal, and npm lifecycle behavior. On a tag, the workflow publishes the tested assets as a prerelease candidate; a second clean VM downloads the installer and checksum from the public GitHub Release URL, exercises the remote lifecycle, validates the WinGet manifests, and installs the same candidate through `winget install --manifest`. Only after both remote paths pass does the workflow promote the candidate to a normal latest release.
 
+While the source repository is private, use `scripts/e2e/windows-private-release-gate.ps1` in the clean VM. It resolves the release and assets through the GitHub API, downloads `checksums.txt` and the installer with a repository-scoped read token, verifies the exact installer checksum, and then delegates to the same remote installer lifecycle gate. The token is read from `ADH_GITHUB_TOKEN` or, for an interactive run, from a masked prompt; it is never included in the JSON result. Keep the two gate scripts together when copying them into a clean VM.
+
+Interactive private-release validation:
+
+```powershell
+scripts/e2e/windows-private-release-gate.ps1 `
+  -Repository xuyw1997/agent-desktop-harness `
+  -Tag v0.1.0 `
+  -AgentClient codex
+```
+
+For a manual VM run, copy `run-private-release-gate.cmd`, `windows-private-release-gate.ps1`, and `windows-remote-installer-gate.ps1` into the same guest directory, then double-click the CMD launcher. With no arguments it targets `xuyw1997/agent-desktop-harness@v0.1.0` and prompts for the token without echoing it.
+
+For CI automation, provide `ADH_GITHUB_TOKEN` through the runner's secret environment and add `-NonInteractive`. For the fixed local VMware test VM, store the same repository-scoped token in the host Windows Generic Credential target `ADH GitHub: xuyw1997/agent-desktop-harness`, then run `adh-vmware-bridge private-release-gate`. The bridge uses a per-run RSA exchange and decrypts the token only in guest process memory. Use a fine-grained token restricted to this repository with read-only Contents permission, and never store it in the VM baseline snapshot. Private-release validation covers authenticated remote delivery and the full installer lifecycle; the final anonymous GitHub URL and WinGet path still require the later public-release gate.
+
 The native installer defaults to per-user `%LOCALAPPDATA%\Programs\ADH`, writes only an `install.json`, `adh-uninstall.exe`, and the immutable canonical payload, and registers an HKCU uninstall entry. User data remains in `%LOCALAPPDATA%\ADH` and is never removed by uninstall. Release maintainers submit the generated version directory under `dist/release/winget/manifests/a/ADHProject/ADH/<version>` to `microsoft/winget-pkgs` only after the remote candidate gate passes; once accepted, users install with `winget install --id ADHProject.ADH --exact`.

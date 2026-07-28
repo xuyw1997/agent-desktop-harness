@@ -12,7 +12,12 @@ from adh.ipc.windows_client import NamedPipeTransport
 from adh.ipc.windows_locator import dev_pipe_name, pipe_name
 from adh.platforms.windows import WindowsBackend
 from adh.smoke_registry import SmokeRegistry
-from adh.smoke_runner import RunnerProbeExecutor
+from adh.smoke_runner import (
+    CanonicalSmokeExecutor,
+    RunnerProbeExecutor,
+    _child_event_diagnostics,
+    _smoke_cell_source,
+)
 
 
 def test_dev_pipe_identity_contains_sid_and_terminal_session() -> None:
@@ -102,3 +107,138 @@ def test_runner_probe_rejects_non_runner_case_without_running() -> None:
     result = RunnerProbeExecutor(registry).run(registry.get("S1-01"))
     assert result.ok is False
     assert result.error == "unsupported_stage2_probe_shape"
+
+
+def test_smoke_cell_sets_case_environment_inside_existing_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ADH_SMOKE_APP", "stale-parent-value")
+    namespace: dict[str, object] = {}
+    source = _smoke_cell_source(
+        "import os\nobserved = (os.environ['ADH_SMOKE_APP'], os.environ['ADH_SMOKE_WINDOW_ID'])",
+        {"ADH_SMOKE_APP": "Notepad", "ADH_SMOKE_WINDOW_ID": "window-123"},
+        "S1-01.py",
+    )
+    exec(source, namespace)
+    assert namespace["observed"] == ("Notepad", "window-123")
+
+
+def test_adapter_parity_injects_fixture_and_result_environment(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    calls: list[dict[str, object]] = []
+    cli_result = {
+        "status": "ok",
+        "stdout": "cli",
+        "completed_action_count": 2,
+        "child_event_ids": ["evt-cli-click", "evt-cli-type"],
+    }
+    mcp_result = {
+        "status": "ok",
+        "stdout": "mcp",
+        "completed_action_count": 2,
+        "child_event_ids": ["evt-mcp-click", "evt-mcp-type"],
+    }
+    event_log = tmp_path / "logs" / "events-stage2.jsonl"
+    event_log.parent.mkdir()
+    event_log.write_text(
+        "\n".join(
+            json.dumps(
+                {
+                    "event_id": event_id,
+                    "event": "python.child.end",
+                    "method": method,
+                    "is_action": True,
+                    "ok": True,
+                }
+            )
+            for event_id, method in (
+                ("evt-cli-click", "computer.click"),
+                ("evt-cli-type", "computer.type_text"),
+                ("evt-mcp-click", "computer.click"),
+                ("evt-mcp-type", "computer.type_text"),
+            )
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    class FakeService:
+        def run_python(self, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                return cli_result
+            if len(calls) == 2:
+                return mcp_result
+            return {"status": "ok", "stdout": "validated"}
+
+    class FakeMCPExecutionServer:
+        def __init__(self, service):
+            self.service = service
+
+        def call_tool(self, name, arguments):
+            assert name == "run_python"
+            assert "window-123" in arguments["code"]
+            raw = self.service.run_python(
+                code=arguments["code"],
+                timeout_ms=arguments["timeout_ms"],
+                entry_adapter="mcp",
+            )
+            return {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {
+                                "status": raw["status"],
+                                "completed_action_count": raw["completed_action_count"],
+                            }
+                        ),
+                    }
+                ]
+            }
+
+    monkeypatch.setattr("adh.mcp.server.MCPExecutionServer", FakeMCPExecutionServer)
+    comparator = tmp_path / "S1-07.py"
+    comparator.write_text(
+        "import os\nassert os.environ['ADH_SMOKE_CLI_RESULT']",
+        encoding="utf-8",
+    )
+    result = CanonicalSmokeExecutor(SmokeRegistry.load())._adapter_parity(
+        FakeService(),
+        "session-1",
+        comparator,
+        30_000,
+        {
+            "ADH_SMOKE_WINDOW_ID": "window-123",
+            "ADH_DATA_ROOT": str(tmp_path),
+        },
+    )
+
+    assert result["parity_validated"] is True
+    assert "window-123" in str(calls[0]["code"])
+    assert "ADH_SMOKE_CLI_RESULT" in str(calls[2]["code"])
+    assert "ADH_SMOKE_MCP_RESULT" in str(calls[2]["code"])
+    assert "ADH_SMOKE_MCP_EVENT_DIAGNOSTICS" in str(calls[2]["code"])
+
+
+def test_child_event_diagnostics_resolves_only_successful_actions(tmp_path: Path) -> None:
+    event_log = tmp_path / "events-stage2.jsonl"
+    event_log.write_text(
+        "\n".join(
+            (
+                json.dumps({"event_id": "evt-observe", "event": "python.child.end", "method": "computer.observe", "is_action": False, "ok": True}),
+                json.dumps({"event_id": "evt-click", "event": "python.child.end", "method": "computer.click", "is_action": True, "ok": True}),
+                json.dumps({"event_id": "evt-type", "event": "python.child.end", "method": "computer.type_text", "is_action": True, "ok": True}),
+            )
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    diagnostics = _child_event_diagnostics(
+        {"child_event_ids": ["evt-observe", "evt-click", "evt-type"]},
+        event_log,
+    )
+    assert diagnostics["child_action_methods"] == ["click", "type_text"]
+    assert diagnostics["child_events_resolved"] is True
