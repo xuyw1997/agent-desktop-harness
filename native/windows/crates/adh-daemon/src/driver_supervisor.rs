@@ -73,6 +73,7 @@ impl DriverSupervisor {
         let stderr = log_file(self.data_root.logs().join("adh-windows-driver.stderr.log"))?;
         let mut command = Command::new(&self.driver_path);
         command
+            .current_dir(self.data_root.root())
             .arg("serve")
             .arg("--status-file")
             .arg(&self.status_path)

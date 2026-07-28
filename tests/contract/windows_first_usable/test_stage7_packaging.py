@@ -191,6 +191,11 @@ def test_unsigned_alpha_is_default_and_future_signing_stays_strict() -> None:
     assert '"skills\\adh"' in dev_build
     installer = (ROOT / "native/windows/crates/adh-cli/src/main.rs").read_text(encoding="utf-8")
     assert 'staging.join("skills")' in installer
+    assert "spawn_process_no_inherit(&layout.daemon_path(), data.root())" in installer
+    driver_supervisor = (
+        ROOT / "native/windows/crates/adh-daemon/src/driver_supervisor.rs"
+    ).read_text(encoding="utf-8")
+    assert ".current_dir(self.data_root.root())" in driver_supervisor
     native_installer = ROOT / "native/windows/crates/adh-cli/src/installer.rs"
     assert native_installer.is_file()
     native_installer_text = native_installer.read_text(encoding="utf-8")

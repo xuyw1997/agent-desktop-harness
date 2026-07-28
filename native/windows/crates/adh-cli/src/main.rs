@@ -720,9 +720,13 @@ fn start_daemon() -> Result<Value, CliFailure> {
         Err(_) => {}
     }
     let layout = installed_layout()?;
-    DataRoot::initialize(layout.data_root.clone())
+    let data = DataRoot::initialize(layout.data_root.clone())
         .map_err(|error| CliFailure::new("start_daemon", error))?;
-    spawn_process_no_inherit(&layout.daemon_path(), &layout.install_root)
+    // The daemon, driver, and desktop applications they launch must never
+    // inherit the immutable install payload as their working directory. A
+    // long-lived application such as Windows 11 Notepad would otherwise keep
+    // the empty payload directory locked after ADH is stopped.
+    spawn_process_no_inherit(&layout.daemon_path(), data.root())
         .map_err(|error| CliFailure::new("start_daemon", error))?;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
