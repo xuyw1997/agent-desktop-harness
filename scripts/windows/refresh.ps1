@@ -27,8 +27,15 @@ function Assert-ProductChild([string]$Path) {
 New-Item -ItemType Directory -Force -Path $LogRoot | Out-Null
 Set-Content -LiteralPath $LogPath -Value ("ADH refresh {0}" -f (Get-Date -Format o))
 if (-not $SkipBuild) {
-    & (Join-Path $PSScriptRoot "build.ps1") -Online:$Online *>> $LogPath
-    if ($LASTEXITCODE -ne 0) { throw "ADH build/verify failed; see $LogPath" }
+    $PreviousErrorActionPreference = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & (Join-Path $PSScriptRoot "build.ps1") -Online:$Online *>> $LogPath
+        $BuildExitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $PreviousErrorActionPreference
+    }
+    if ($BuildExitCode -ne 0) { throw "ADH build/verify failed; see $LogPath" }
 }
 foreach ($Required in @("adh.exe", "adhd.exe", "adh-windows-driver.exe", "adh-python-worker.exe", "runtime-manifest.json", "payload-manifest.json")) {
     if (-not (Test-Path -LiteralPath (Join-Path $PayloadRoot $Required) -PathType Leaf)) {
