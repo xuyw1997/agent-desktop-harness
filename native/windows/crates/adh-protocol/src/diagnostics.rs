@@ -16,7 +16,6 @@ pub enum IssueSeverity {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DoctorMode {
-    Dev,
     Release,
 }
 
@@ -29,7 +28,6 @@ pub enum InstallChannel {
     MacosApp,
     HomebrewCask,
     MacosNpm,
-    Dev,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import platform
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -17,40 +15,29 @@ def emit(data: Any, as_json: bool = True) -> None:
         print(data)
 
 
-def backend():
-    if platform.system() != "Darwin":
-        raise SystemExit("Only macOS MVP is implemented in this build.")
-    from .platforms.macos import MacOSBackend
-    from .session import SessionStore
-
-    return MacOSBackend(SessionStore())
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="adh")
     parser.add_argument("--version", action="store_true", help="Show ADH version.")
     sub = parser.add_subparsers(dest="command")
 
-    python_command = sub.add_parser("python", help="Run trusted Python through the ADH execution service.")
-    source = python_command.add_mutually_exclusive_group()
+    start_session = sub.add_parser("start_session", help="Start a persistent ADH execution session.")
+    start_session.add_argument("--json", action="store_true", dest="json_output")
+
+    run_python = sub.add_parser("run_python", help="Run trusted Python through the ADH execution service.")
+    source = run_python.add_mutually_exclusive_group(required=True)
     source.add_argument("--code")
     source.add_argument("--file", type=Path)
-    python_command.add_argument("--session")
-    python_command.add_argument("--ephemeral", action="store_true")
-    python_command.add_argument("--timeout-ms", type=int, default=30_000)
-    python_command.add_argument("--json", action="store_true", dest="json_output")
-    python_session = python_command.add_subparsers(dest="python_command")
-    python_session_root = python_session.add_parser("session")
-    python_session_sub = python_session_root.add_subparsers(dest="session_command")
-    python_session_sub.add_parser("start")
-    python_session_sub.add_parser("current")
-    python_session_sub.add_parser("list")
-    use = python_session_sub.add_parser("use")
-    use.add_argument("session_id")
-    reset = python_session_sub.add_parser("reset")
-    reset.add_argument("session_id", nargs="?")
-    close = python_session_sub.add_parser("close")
-    close.add_argument("session_id", nargs="?")
+    run_python.add_argument("--session-id")
+    run_python.add_argument("--timeout-ms", type=int, default=30_000)
+    run_python.add_argument("--json", action="store_true", dest="json_output")
+
+    reset_python = sub.add_parser("reset_python", help="Reset trusted Python globals for an ADH session.")
+    reset_python.add_argument("--session-id")
+    reset_python.add_argument("--json", action="store_true", dest="json_output")
+
+    close_session = sub.add_parser("close_session", help="Close an idle ADH execution session.")
+    close_session.add_argument("--session-id")
+    close_session.add_argument("--json", action="store_true", dest="json_output")
 
     mcp = sub.add_parser("mcp", help="Serve or inspect the four ADH Python execution tools.")
     mcp.add_argument("mcp_command", nargs="?", choices=("status",))
@@ -83,83 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     artifact_export.add_argument("--output", required=True, type=Path)
     artifact_export.add_argument("--force", action="store_true")
 
-    dev = sub.add_parser("dev")
-    dev_sub = dev.add_subparsers(dest="dev_command")
-
-    p = dev_sub.add_parser("doctor")
-    p.add_argument("--json", action="store_true", dest="json_output")
-
-    p = dev_sub.add_parser("build-macos")
-    p.add_argument("--json", action="store_true", dest="json_output")
-
-    p = dev_sub.add_parser("install-macos")
-    p.add_argument("--user", action="store_true")
-    p.add_argument("--codesign-identity", default="auto", help="Code-signing identity, 'auto', or 'adhoc'.")
-    p.add_argument("--no-codesign", action="store_true")
-    p.add_argument("--json", action="store_true", dest="json_output")
-
-    p = dev_sub.add_parser("start-app")
-    p.add_argument("--json", action="store_true", dest="json_output")
-
-    p = dev_sub.add_parser("stop-app")
-    p.add_argument("--json", action="store_true", dest="json_output")
-
-    p = dev_sub.add_parser("grant")
-    p.add_argument("--status", action="store_true")
-    p.add_argument("--repair", action="store_true")
-    p.add_argument("--dry-run", action="store_true")
-    p.add_argument("--open", choices=["accessibility", "screen-recording"], dest="open_target")
-    p.add_argument("--no-open", action="store_true")
-    p.add_argument("--json", action="store_true", dest="json_output")
-
-    p = dev_sub.add_parser("launch")
-    p.add_argument("--app", required=True, dest="app_name")
-    p.add_argument("--json", action="store_true", dest="json_output")
-
-    p = dev_sub.add_parser("list-windows")
-    p.add_argument("--app", dest="app_name")
-    p.add_argument("--json", action="store_true", dest="json_output")
-
-    p = dev_sub.add_parser("focus")
-    p.add_argument("--app", dest="app_name")
-    p.add_argument("--window-id")
-    p.add_argument("--json", action="store_true", dest="json_output")
-
-    p = dev_sub.add_parser("observe")
-    p.add_argument("--app", required=True, dest="app_name")
-    p.add_argument("--json", action="store_true", dest="json_output")
-
-    p = dev_sub.add_parser("click")
-    p.add_argument("--snapshot-id")
-    p.add_argument("--element-index", required=True, type=int)
-    p.add_argument("--app", dest="app_name")
-    p.add_argument("--json", action="store_true", dest="json_output")
-
-    p = dev_sub.add_parser("type-text")
-    p.add_argument("text")
-    p.add_argument("--app", dest="app_name")
-    p.add_argument("--json", action="store_true", dest="json_output")
-
-    p = dev_sub.add_parser("press-key")
-    p.add_argument("--key")
-    p.add_argument("--keys")
-    p.add_argument("--app", dest="app_name")
-    p.add_argument("--json", action="store_true", dest="json_output")
-
-    p = dev_sub.add_parser("run_python")
-    source = p.add_mutually_exclusive_group(required=True)
-    source.add_argument("--code")
-    source.add_argument("--file", type=Path)
-    p.add_argument("--session")
-    p.add_argument("--timeout-ms", type=int, default=30_000)
-    p.add_argument("--json", action="store_true", dest="json_output")
-
-    p = dev_sub.add_parser("mcp")
-    p.add_argument("--self-test", action="store_true")
-    p.add_argument("--app", default="TextEdit", dest="app_name")
-    p.add_argument("--json", action=argparse.BooleanOptionalAction, default=True, dest="json_output")
-
-    rpa = dev_sub.add_parser("rpa")
+    rpa = sub.add_parser("rpa", help="Author, validate, run, or package an agent-written RPA project.")
     rpa_sub = rpa.add_subparsers(dest="rpa_command")
     p = rpa_sub.add_parser("init")
     p.add_argument("--out", required=True, type=Path)
@@ -168,127 +79,21 @@ def build_parser() -> argparse.ArgumentParser:
     p = rpa_sub.add_parser("validate")
     p.add_argument("path", type=Path)
     p.add_argument("--json", action="store_true", dest="json_output")
-
-    smoke = dev_sub.add_parser("smoke")
-    smoke_sub = smoke.add_subparsers(dest="smoke_command")
-    p = smoke_sub.add_parser("s0")
+    p = rpa_sub.add_parser("run")
+    p.add_argument("path", type=Path)
+    p.add_argument("--vars", type=Path, dest="variables")
+    p.add_argument("--output-dir", type=Path, default=Path("out"))
     p.add_argument("--json", action="store_true", dest="json_output")
-    p = smoke_sub.add_parser("s1")
-    p.add_argument("--platform", default="macos", dest="platform_name")
+    p = rpa_sub.add_parser("package")
+    p.add_argument("path", type=Path)
+    p.add_argument("--out", required=True, type=Path)
     p.add_argument("--json", action="store_true", dest="json_output")
-    smoke_sub.add_parser("all")
-    p = smoke_sub.add_parser("list")
-    p.add_argument("--platform", choices=["windows", "macos"])
-    p.add_argument("--tier", choices=["S0", "S1", "s0", "s1"])
-    p.add_argument("--registry", type=Path)
-    p = smoke_sub.add_parser("validate")
-    p.add_argument("--registry", type=Path)
-    p = smoke_sub.add_parser("docs")
-    p.add_argument("--check", action="store_true", required=True)
-    p.add_argument("--registry", type=Path)
-    p = smoke_sub.add_parser("run")
-    p.add_argument("case_id", nargs="?")
-    p.add_argument("--platform", choices=["windows", "macos"])
-    p.add_argument("--tier", choices=["S0", "S1", "s0", "s1"])
-    p.add_argument("--registry", type=Path)
 
     return parser
 
 
-def handle_dev(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    if args.dev_command == "run_python":
-        return handle_python(args, parser, force_noninteractive=True)
-    if args.dev_command == "doctor":
-        emit(backend().doctor(), as_json=args.json_output)
-        return 0
-
-    if args.dev_command in {"build-macos", "install-macos", "start-app", "stop-app"}:
-        from .macos_app import MacOSAppRuntime
-
-        rt = MacOSAppRuntime()
-        if args.dev_command == "build-macos":
-            result = rt.build()
-        elif args.dev_command == "install-macos":
-            result = rt.install(
-                user=args.user,
-                codesign_identity=args.codesign_identity,
-                codesign=not args.no_codesign,
-            )
-        elif args.dev_command == "start-app":
-            result = rt.start()
-        else:
-            result = rt.stop()
-        emit(result, as_json=args.json_output)
-        return 0 if result.get("ok") or args.dev_command == "stop-app" else 1
-
-    if args.dev_command == "grant":
-        from .macos_app import MacOSAppRuntime
-
-        rt = MacOSAppRuntime()
-        if args.open_target:
-            target = "screen_recording" if args.open_target == "screen-recording" else args.open_target
-            result = rt.open_settings(target)
-        elif args.status:
-            result = rt.grant_status(start=True)
-        elif args.repair:
-            result = rt.repair_permissions(dry_run=args.dry_run, open_settings=not args.no_open)
-        else:
-            result = rt.permission_request(open_settings=not args.no_open)
-        emit(result, as_json=args.json_output)
-        return 0 if result.get("ok") else 1
-
-    if args.dev_command == "launch":
-        emit(backend().launch(args.app_name), as_json=args.json_output)
-        return 0
-
-    if args.dev_command == "list-windows":
-        windows = [window.model_dump(mode="json") for window in backend().list_windows(args.app_name)]
-        emit({"windows": windows}, as_json=args.json_output)
-        return 0
-
-    if args.dev_command == "focus":
-        emit(backend().focus(app=args.app_name, window_id=args.window_id), as_json=args.json_output)
-        return 0
-
-    if args.dev_command == "observe":
-        obs = backend().observe(args.app_name)
-        emit(obs.compact_json() if args.json_output else "\n".join(obs.tree_lines), as_json=args.json_output)
-        return 0 if obs.diagnostics.get("error") in {None, "policy_denied"} else 1
-
-    if args.dev_command == "click":
-        result = backend().click(element_index=args.element_index, snapshot_id=args.snapshot_id, app=args.app_name)
-        emit(result.model_dump(mode="json"), as_json=args.json_output)
-        return 0 if result.ok else 1
-
-    if args.dev_command == "type-text":
-        result = backend().type_text(args.text, app=args.app_name)
-        emit(result.model_dump(mode="json"), as_json=args.json_output)
-        return 0 if result.ok else 1
-
-    if args.dev_command == "press-key":
-        result = backend().press_key(args.keys or args.key, app=args.app_name)
-        emit(result.model_dump(mode="json"), as_json=args.json_output)
-        return 0 if result.ok else 1
-
-    if args.dev_command == "mcp":
-        if not args.self_test:
-            emit({"ok": False, "error": "Only --self-test is implemented in the MVP."}, as_json=args.json_output)
-            return 1
-        emit(backend().mcp_self_test(args.app_name), as_json=args.json_output)
-        return 0
-
-    if args.dev_command == "rpa":
-        return handle_rpa(args, parser)
-
-    if args.dev_command == "smoke":
-        return handle_dev_smoke(args, parser)
-
-    parser.error("missing dev command")
-    return 2
-
-
 def handle_rpa(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    from .rpa import init_rpa_workspace, validate_robot
+    from .rpa import init_rpa_workspace, package_rpa, run_robot, validate_robot
 
     if args.rpa_command == "init":
         result = init_rpa_workspace(args.out, args.name)
@@ -298,72 +103,15 @@ def handle_rpa(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int
         result = validate_robot(args.path)
         emit(result, as_json=args.json_output)
         return 0 if result.get("ok") else 1
+    if args.rpa_command == "run":
+        result = run_robot(args.path, variables=args.variables, output_dir=args.output_dir)
+        emit(result, as_json=args.json_output)
+        return 0 if result.get("ok") else 1
+    if args.rpa_command == "package":
+        result = package_rpa(args.path, args.out)
+        emit(result, as_json=args.json_output)
+        return 0 if result.get("ok") else 1
     parser.error("missing rpa command")
-    return 2
-
-
-def handle_dev_smoke(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    from .smoke_registry import SmokeRegistry, SmokeRegistryError
-
-    if args.smoke_command in {"list", "validate", "docs", "run"}:
-        try:
-            registry = SmokeRegistry.load(getattr(args, "registry", None))
-            if args.smoke_command == "list":
-                cases = registry.list(platform=args.platform, tier=args.tier)
-                emit({"ok": True, "count": len(cases), "cases": [case.model_dump() for case in cases]}, as_json=True)
-                return 0
-            if args.smoke_command == "validate":
-                emit({"ok": True, "registry": str(registry.path), "count": len(registry.cases)}, as_json=True)
-                return 0
-            if args.smoke_command == "docs":
-                issues = registry.check_design_inventory()
-                emit({"ok": not issues, "issues": issues}, as_json=True)
-                return 0 if not issues else 1
-            if args.case_id:
-                cases = [registry.get(args.case_id)]
-            elif args.platform or args.tier:
-                cases = registry.list(platform=args.platform, tier=args.tier)
-            else:
-                raise SmokeRegistryError("run requires a case_id or --platform/--tier filter")
-            platform_name = "windows" if sys.platform == "win32" else "macos" if sys.platform == "darwin" else None
-            runnable = [case for case in cases if platform_name in case.platform]
-            if not runnable:
-                emit(
-                    {"ok": True, "status": "skipped", "cases": [case.model_dump() for case in cases], "platform": platform_name},
-                    as_json=True,
-                )
-                return 0
-            from .smoke_runner import CanonicalSmokeExecutor
-
-            executor = CanonicalSmokeExecutor(registry)
-            results = [executor.run(case).model_dump() for case in runnable]
-            ok = all(bool(result["ok"]) for result in results)
-            emit({"ok": ok, "status": "passed" if ok else "failed", "cases": results}, as_json=True)
-            return 0 if ok else 1
-        except SmokeRegistryError as exc:
-            emit({"ok": False, "error": "invalid_smoke_registry", "message": str(exc)}, as_json=True)
-            return 2
-
-    from .smoke import SmokeRunner, summarize
-
-    runner = SmokeRunner()
-    if args.smoke_command == "s0":
-        result = summarize(runner.run_s0())
-        emit(result, as_json=True)
-        return 0 if result["ok"] else 1
-    if args.smoke_command == "s1":
-        if args.platform_name != "macos":
-            emit({"ok": False, "error": "Only macOS MVP is implemented."}, as_json=True)
-            return 1
-        emit(summarize(runner.run_s1()), as_json=True)
-        return 0
-    if args.smoke_command == "all":
-        s0 = summarize(runner.run_s0())
-        s1 = summarize(runner.run_s1())
-        result = {"ok": s0["ok"], "s0": s0, "s1": s1}
-        emit(result, as_json=True)
-        return 0 if s0["ok"] else 1
-    parser.error("missing smoke command")
     return 2
 
 
@@ -373,10 +121,10 @@ def main(argv: list[str] | None = None) -> None:
     if args.version:
         print(__version__)
         raise SystemExit(0)
-    if args.command == "dev":
-        raise SystemExit(handle_dev(args, parser))
-    if args.command == "python":
-        raise SystemExit(handle_python(args, parser))
+    if args.command in {"start_session", "run_python", "reset_python", "close_session"}:
+        raise SystemExit(handle_execution(args))
+    if args.command == "rpa":
+        raise SystemExit(handle_rpa(args, parser))
     if args.command == "mcp":
         if args.mcp_command == "status":
             from .mcp.install import mcp_status
@@ -428,76 +176,37 @@ def main(argv: list[str] | None = None) -> None:
     parser.print_help()
 
 
-def handle_python(
-    args: argparse.Namespace,
-    parser: argparse.ArgumentParser,
-    *,
-    force_noninteractive: bool = False,
-) -> int:
+def handle_execution(args: argparse.Namespace) -> int:
     from .python_runtime import PythonExecutionService
     from .sdk.errors import ADHError
 
     service = PythonExecutionService()
     try:
-        if getattr(args, "python_command", None) == "session":
-            if args.session_command == "start":
-                emit(service.start_session(entry_adapter="cli", set_current=True), as_json=True)
-                return 0
-            if args.session_command == "current":
-                emit(service.current_session(), as_json=True)
-                return 0
-            if args.session_command == "list":
-                emit(service.list_sessions(), as_json=True)
-                return 0
-            if args.session_command == "use":
-                emit(service.use_session(args.session_id), as_json=True)
-                return 0
-            if args.session_command == "reset":
-                session_id = args.session_id or _current_session_id(service)
-                if session_id is None:
-                    emit({"ok": True, "status": "no_current", "session_id": None}, as_json=True)
-                    return 0
-                emit(service.reset_python(session_id), as_json=True)
-                return 0
-            if args.session_command == "close":
-                session_id = args.session_id or _current_session_id(service)
-                if session_id is None:
-                    emit({"ok": True, "status": "no_current", "session_id": None}, as_json=True)
-                    return 0
-                emit(service.close_session(session_id), as_json=True)
-                return 0
-            parser.error("missing python session command")
-        code = getattr(args, "code", None)
-        file = getattr(args, "file", None)
-        if code is None and file is None and not force_noninteractive:
-            return _python_repl(service)
-        if code is None and file is None:
-            parser.error("run_python requires --code or --file")
-        session_id = getattr(args, "session", None)
-        ephemeral = bool(getattr(args, "ephemeral", False))
-        if ephemeral and session_id is not None:
-            parser.error("--ephemeral and --session are mutually exclusive")
-        if ephemeral:
-            session_id = str(service.start_session(entry_adapter="cli")["session_id"])
-        elif session_id is not None:
+        if args.command == "start_session":
+            emit(service.start_session(entry_adapter="cli", set_current=True), as_json=True)
+            return 0
+
+        session_id = getattr(args, "session_id", None) or _current_session_id(service)
+        if session_id is None:
+            session_id = str(service.start_session(entry_adapter="cli", set_current=True)["session_id"])
+        elif getattr(args, "session_id", None) is not None:
             service.attach_session(session_id)
-        else:
-            session_id = _current_session_id(service)
-            if session_id is None:
-                session_id = str(service.start_session(entry_adapter="cli", set_current=True)["session_id"])
-        try:
+
+        if args.command == "run_python":
             result = service.run_python(
-                code=code,
-                file=file,
+                code=args.code,
+                file=args.file,
                 session_id=session_id,
                 timeout_ms=args.timeout_ms,
                 entry_adapter="cli",
             )
-        finally:
-            if ephemeral:
-                service.close_session(session_id)
-        emit(result, as_json=True)
-        return 0 if result["status"] == "ok" else 124 if result["status"] == "timeout" else 1
+            emit(result, as_json=True)
+            return 0 if result["status"] == "ok" else 124 if result["status"] == "timeout" else 1
+        if args.command == "reset_python":
+            emit(service.reset_python(session_id), as_json=True)
+            return 0
+        emit(service.close_session(session_id), as_json=True)
+        return 0
     except (ADHError, OSError, ValueError) as exc:
         error = exc.info.model_dump() if isinstance(exc, ADHError) else {
             "code": "execution_failed",
@@ -508,38 +217,6 @@ def handle_python(
         }
         emit({"ok": False, "error": error}, as_json=True)
         return 1
-
-
-def _python_repl(service: Any) -> int:
-    session_id = _current_session_id(service)
-    if session_id is None:
-        session = service.start_session(entry_adapter="cli", set_current=True)
-        session_id = str(session["session_id"])
-    print(f"ADH trusted Python session {session_id}; :reset, :close and :quit are available.")
-    while True:
-        try:
-            source = input(">>> ")
-        except EOFError:
-            break
-        if source.strip() in {":quit", ":exit"}:
-            break
-        if source.strip() == ":reset":
-            emit(service.reset_python(session_id), as_json=True)
-            continue
-        if source.strip() == ":close":
-            emit(service.close_session(session_id), as_json=True)
-            break
-        result = service.run_python(code=source, session_id=session_id, entry_adapter="cli")
-        if result["stdout"]:
-            print(result["stdout"], end="")
-        if result["stderr"]:
-            print(result["stderr"], end="", file=sys.stderr)
-        if result["status"] == "ok":
-            for item in result["emitted"]:
-                emit(item["value"], as_json=item["type"] == "json")
-    return 0
-
-
 def _current_session_id(service: Any) -> str | None:
     current = service.current_session()
     value = current.get("session_id")

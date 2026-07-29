@@ -103,7 +103,7 @@ fn run() -> io::Result<()> {
         .parse::<u32>()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     let session = current_session_identity()?;
-    if pipe_name != session.driver_pipe_name(true) && pipe_name != session.driver_pipe_name(false) {
+    if pipe_name != session.driver_pipe_name() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "driver pipe name does not match the current user and terminal session",

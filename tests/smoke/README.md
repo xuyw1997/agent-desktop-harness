@@ -11,11 +11,11 @@ The current short-term inventory contains nine S0/S1 cases. Each case points to 
 Commands available now:
 
 ```text
-adh dev smoke list --platform windows
-adh dev smoke validate
-adh dev smoke docs --check
-adh dev smoke run S1-03 --platform windows
-adh dev smoke run --tier S1 --platform windows
+scripts/windows/smoke.cmd list --platform windows
+scripts/windows/smoke.cmd validate
+scripts/windows/smoke.cmd docs --check
+scripts/windows/smoke.cmd run S1-03 --platform windows
+scripts/windows/smoke.cmd run --tier S1 --platform windows
 ```
 
-`adh dev smoke run` executes every registry case through the shared Execution Service. The Windows runner owns real-app fixture startup, exact-window selection, timeout, cleanup, canonical result collection, and CLI/MCP parity validation; it never falls back to the legacy hard-coded macOS cases.
+`scripts/windows/smoke.cmd run` executes every registry case through the shared Execution Service using the bundled product runtime. The Windows runner owns real-app fixture startup, exact-window selection, timeout, cleanup, canonical result collection, and CLI/MCP parity validation; it never falls back to the legacy hard-coded macOS cases.

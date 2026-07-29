@@ -115,15 +115,21 @@ projection/filter; do not retry the same broad emit.
 ## CLI-only execution
 
 Use the CLI only when the four host-managed MCP tools are unavailable and
-`platform-diagnostics.md` confirms the installed CLI path is appropriate. Run
-`adh python` for the REPL, or use `adh python --code <code> --json` and
-`adh python --file <path> --json` for noninteractive cells.
+`platform-diagnostics.md` confirms the installed CLI path is appropriate. Its
+execution command names are identical to MCP:
 
-The CLI reuses one daemon-owned current session across invocations. Inspect and
-manage it with `adh python session current|start|list|use|reset|close`. Use
-`--session <id>` for isolated parallel work and `--ephemeral` only for a
-one-shot cell that must close immediately. `:quit` leaves the current session
-alive; use `:close` to destroy it.
+```powershell
+adh start_session
+adh run_python --code <code> --json
+adh run_python --file <path> --json
+adh reset_python --session-id <id>
+adh close_session --session-id <id>
+```
+
+Without `--session-id`, the CLI reuses its daemon-owned current session and
+creates one when none is live. Use an explicit session id only for isolation or
+parallel work. A one-shot cell is expressed as start, run, then close; there is
+no separate ephemeral execution surface.
 
 CLI-only hosts can consume a daemon artifact without guessing its internal
 path:

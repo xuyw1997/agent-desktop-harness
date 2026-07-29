@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 RUNTIME_LOCK = ROOT / "packaging/python-runtime.lock.json"
 BASE_LOCK = ROOT / "packaging/python-base-requirements.lock"
 PROJECT = ROOT / "pyproject.toml"
-DEFAULT_OUTPUT = ROOT / "packaging/runtime-manifest.dev.json"
+DEFAULT_OUTPUT = ROOT / "packaging/runtime-manifest.json"
 
 
 def canonical_json(value: Any) -> bytes:

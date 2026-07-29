@@ -61,6 +61,7 @@ def _payload(root: Path) -> Path:
     (root / "python-runtime/python312.dll").write_bytes(b"runtime")
     (root / "THIRD_PARTY_NOTICES.txt").write_text("notices\n", encoding="utf-8")
     shutil.copytree(ROOT / "skills/adh", root / "skills/adh")
+    shutil.copytree(ROOT / "tests/smoke", root / "tests/smoke")
     write_json(root / "release-metadata.json", release_metadata("a" * 40, 1_700_000_000))
     identities = {
         name: {
@@ -215,10 +216,9 @@ def test_unsigned_alpha_is_default_and_future_signing_stays_strict() -> None:
     assert "promote-tested-release" in workflow
     assert "$NativeWorkspace" in build
     assert '"skills\\adh"' in build
-    dev_build = (ROOT / "scripts/dev/windows/build.ps1").read_text(encoding="utf-8")
-    assert '"skills\\adh"' in dev_build
+    repository_build = (ROOT / "scripts/windows/build.ps1").read_text(encoding="utf-8")
+    assert "scripts\\release\\build-windows.ps1" in repository_build
     installer = (ROOT / "native/windows/crates/adh-cli/src/main.rs").read_text(encoding="utf-8")
-    assert 'staging.join("skills")' in installer
     assert "spawn_process_no_inherit(&layout.daemon_path(), data.root())" in installer
     driver_supervisor = (
         ROOT / "native/windows/crates/adh-daemon/src/driver_supervisor.rs"
@@ -259,7 +259,7 @@ def test_private_release_gate_reuses_remote_lifecycle_without_printing_token() -
     assert 'detected build=$WindowsBuild' in remote_gate
     assert 'Get-Command python.exe -All' in remote_gate
     assert '*\\Microsoft\\WindowsApps\\python*.exe' in remote_gate
-    assert '$S1SmokeOutput = (& $Adh dev smoke run --tier S1 --platform windows | Out-String)' in remote_gate
+    assert '$S1SmokeOutput = (& $SmokeScript -AdhPath $Adh run --tier S1 --platform windows | Out-String)' in remote_gate
     assert 'Write-Host $S1SmokeOutput' in remote_gate
     assert "$UninstallWaitAttempts = 700" in remote_gate
     assert "related_processes=$RelatedProcesses" in remote_gate

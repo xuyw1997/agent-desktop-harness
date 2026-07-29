@@ -63,13 +63,19 @@ foreach ($name in @("adh.pdb", "adhd.pdb", "adh_windows_driver.pdb", "adh_python
 
 $RuntimeSource = Join-Path $RepoRoot "dist\runtime-staging\windows\x64\python-runtime"
 Copy-Item -LiteralPath $RuntimeSource -Destination (Join-Path $PayloadRoot "python-runtime") -Recurse
-Copy-Item -LiteralPath (Join-Path $RepoRoot "packaging\runtime-manifest.dev.json") -Destination (Join-Path $PayloadRoot "runtime-manifest.json")
+Copy-Item -LiteralPath (Join-Path $RepoRoot "packaging\runtime-manifest.json") -Destination (Join-Path $PayloadRoot "runtime-manifest.json")
 Copy-Item -LiteralPath (Join-Path $RepoRoot "packaging\python-runtime.lock.json") -Destination $PayloadRoot
 Copy-Item -LiteralPath (Join-Path $RepoRoot "packaging\python-base-requirements.lock") -Destination $PayloadRoot
 Copy-Item -LiteralPath (Join-Path $RepoRoot "packaging\THIRD_PARTY_NOTICES.txt") -Destination $PayloadRoot
 $SkillDestination = Join-Path $PayloadRoot "skills\adh"
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $SkillDestination) | Out-Null
 Copy-Item -LiteralPath (Join-Path $RepoRoot "skills\adh") -Destination $SkillDestination -Recurse
+$SmokeDestination = Join-Path $PayloadRoot "tests\smoke"
+New-Item -ItemType Directory -Force -Path $SmokeDestination | Out-Null
+foreach ($SmokeRegistryFile in @("cases.yaml", "fixtures.json", "cleanups.json")) {
+    Copy-Item -LiteralPath (Join-Path $RepoRoot "tests\smoke\$SmokeRegistryFile") -Destination $SmokeDestination
+}
+Copy-Item -LiteralPath (Join-Path $RepoRoot "tests\smoke\scripts") -Destination (Join-Path $SmokeDestination "scripts") -Recurse
 
 $Revision = (& git -C $RepoRoot rev-parse HEAD).Trim()
 $Epoch = [int64]((& git -C $RepoRoot show -s --format=%ct HEAD).Trim())

@@ -32,7 +32,11 @@ SKILL_REQUIRED_FILES = (
     "skills/adh/references/action-path-diagnostics.md",
     "skills/adh/references/platform-diagnostics.md",
     "skills/adh/references/rpa-authoring.md",
-    "skills/adh/references/development-practice.md",
+)
+SMOKE_REQUIRED_FILES = (
+    "tests/smoke/cases.yaml",
+    "tests/smoke/fixtures.json",
+    "tests/smoke/cleanups.json",
 )
 INSTALLER_BUNDLE_MAGIC = b"ADHBNDL2"
 INSTALLER_FOOTER_MAGIC = b"ADHINST1"
@@ -236,6 +240,9 @@ def verify_payload(payload_root: Path) -> dict[str, Any]:
     missing_skill_files = [path for path in SKILL_REQUIRED_FILES if not (payload_root / path).is_file()]
     if missing_skill_files:
         raise ValueError(f"required ADH agent skill files are missing: {missing_skill_files}")
+    missing_smoke_files = [path for path in SMOKE_REQUIRED_FILES if not (payload_root / path).is_file()]
+    if missing_smoke_files:
+        raise ValueError(f"required ADH smoke files are missing: {missing_smoke_files}")
     expected_runtime = build_manifest()
     root_runtime = read_json(payload_root / "runtime-manifest.json")
     embedded_runtime = read_json(payload_root / "python-runtime/runtime-manifest.json")

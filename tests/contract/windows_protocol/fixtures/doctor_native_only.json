@@ -1,7 +1,7 @@
 {
   "adh_version": "0.1.0",
   "platform": "windows",
-  "mode": "dev",
+  "mode": "release",
   "ready": false,
   "issues": [
     {
@@ -13,22 +13,21 @@
   ],
   "next_action": "repair_python_runtime",
   "install": {
-    "install_channel": "dev",
-    "install_root": "C:\\Users\\developer\\AppData\\Local\\ADH Dev",
+    "install_channel": "windows_installer",
+    "install_root": "C:\\Users\\developer\\AppData\\Local\\Programs\\ADH\\payload",
     "runtime_id": "adh-runtime-sha256-32e4a326b12c32a262e7f153c631d370797569395dfa7ef323e305d04d943505"
   },
   "platform_details": {
     "binary_identity": {
-      "install_path": "C:\\Users\\developer\\AppData\\Local\\ADH Dev",
-      "cli_path": "C:\\Users\\developer\\AppData\\Local\\ADH Dev\\adh.exe",
-      "daemon_path": "C:\\Users\\developer\\AppData\\Local\\ADH Dev\\adhd.exe",
-      "driver_path": "C:\\Users\\developer\\AppData\\Local\\ADH Dev\\adh-windows-driver.exe",
+      "install_path": "C:\\Users\\developer\\AppData\\Local\\Programs\\ADH\\payload",
+      "cli_path": "C:\\Users\\developer\\AppData\\Local\\Programs\\ADH\\payload\\adh.exe",
+      "daemon_path": "C:\\Users\\developer\\AppData\\Local\\Programs\\ADH\\payload\\adhd.exe",
+      "driver_path": "C:\\Users\\developer\\AppData\\Local\\Programs\\ADH\\payload\\adh-windows-driver.exe",
       "stable_install_location": true,
       "authenticode": {
         "cli_signed": false,
         "daemon_signed": false,
-        "driver_signed": false,
-        "dev_unsigned_allowed": true
+        "driver_signed": false
       }
     },
     "session": {
@@ -39,7 +38,7 @@
       "rdp": false
     },
     "ipc": {
-      "pipe_name": "\\\\.\\pipe\\adh-dev-session-S-1-5-21-100-1",
+      "pipe_name": "\\\\.\\pipe\\adh-session-S-1-5-21-100-1",
       "reachable": true,
       "acl_user_only": true
     },

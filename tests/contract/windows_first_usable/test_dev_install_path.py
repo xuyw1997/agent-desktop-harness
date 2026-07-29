@@ -4,35 +4,30 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def test_dev_installer_registers_stable_install_root_on_user_path() -> None:
-    installer = (ROOT / "scripts/dev/windows/install.ps1").read_text(encoding="utf-8")
+def test_refresh_targets_only_the_formal_product_payload() -> None:
+    refresh = (ROOT / "scripts/windows/refresh.ps1").read_text(encoding="utf-8")
 
-    assert '$UserPathEntry = "%LOCALAPPDATA%\\ADH Dev"' in installer
-    assert '"Registry::HKEY_CURRENT_USER\\Environment"' in installer
-    assert "Get-ItemPropertyValue" in installer
-    assert "Set-ItemProperty" in installer
-    assert "-PropertyType ExpandString" in installer
-    assert "$HasEntry" in installer
-    assert "if ($InstallExitCode -ne 0)" in installer
-
-
-def test_dev_installer_uses_atomic_agent_integration_command() -> None:
-    installer = (ROOT / "scripts/dev/windows/install.ps1").read_text(encoding="utf-8")
-
-    assert "Install-AdhAgentIntegration" in installer
-    assert "install agent --client codex --scope user" in installer
-    assert "Install-AdhAgentSkill" not in installer
-    assert "install mcp --client codex --scope user" not in installer
+    assert '"Programs\\ADH"' in refresh
+    assert '$InstallRoot = Join-Path $ProductRoot "payload"' in refresh
+    assert "ADH Dev" not in refresh
+    assert "runtime-manifest.dev.json" not in refresh
+    assert "Assert-ProductChild" in refresh
+    assert "payload.staging-" in refresh
+    assert "payload.backup-" in refresh
 
 
-def test_refresh_defaults_to_concise_progress_with_failure_log() -> None:
-    script = (ROOT / "scripts/dev/windows/dev.ps1").read_text(encoding="utf-8")
+def test_refresh_does_not_mutate_agent_registration_unless_requested() -> None:
+    refresh = (ROOT / "scripts/windows/refresh.ps1").read_text(encoding="utf-8")
 
-    assert "function Invoke-RefreshStep" in script
-    assert '"logs\\refresh.log"' in script
-    assert "& $Operation *>> $script:RefreshLog" in script
-    assert '$ErrorActionPreference = "Continue"' in script
-    assert "$ErrorActionPreference = $PreviousErrorActionPreference" in script
-    assert "Get-Content -LiteralPath $script:RefreshLog -Tail 40" in script
-    assert '$VerbosePreference -eq "Continue"' in script
-    assert '$TotalSteps = 5' in script
+    assert "[switch]$RegisterAgent" in refresh
+    assert "if ($RegisterAgent)" in refresh
+    assert "install agent --client codex --scope user" in refresh
+    assert "install mcp --client codex --scope user" not in refresh
+
+
+def test_repository_windows_wrappers_replace_the_dev_cli_namespace() -> None:
+    scripts = ROOT / "scripts/windows"
+
+    for name in ("build.cmd", "refresh.cmd", "check.cmd", "smoke.cmd", "benchmark.cmd"):
+        assert (scripts / name).is_file(), name
+    assert not (ROOT / "scripts/dev/windows").exists()

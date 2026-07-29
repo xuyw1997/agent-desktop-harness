@@ -28,36 +28,25 @@ pub struct SessionIdentity {
 
 impl SessionIdentity {
     #[must_use]
-    pub fn pipe_name(&self, dev: bool) -> String {
-        let prefix = if dev {
-            "adh-dev-session"
-        } else {
-            "adh-session"
-        };
+    pub fn pipe_name(&self) -> String {
         format!(
-            r"\\.\pipe\{prefix}-{}-{}",
+            r"\\.\pipe\adh-session-{}-{}",
             self.user_sid, self.terminal_session_id
         )
     }
 
     #[must_use]
-    pub fn driver_pipe_name(&self, dev: bool) -> String {
-        let prefix = if dev {
-            "adh-driver-dev-session"
-        } else {
-            "adh-driver-session"
-        };
+    pub fn driver_pipe_name(&self) -> String {
         format!(
-            r"\\.\pipe\{prefix}-{}-{}",
+            r"\\.\pipe\adh-driver-session-{}-{}",
             self.user_sid, self.terminal_session_id
         )
     }
 
     #[must_use]
-    pub fn mutex_name(&self, dev: bool) -> String {
-        let prefix = if dev { "adh-dev-daemon" } else { "adh-daemon" };
+    pub fn mutex_name(&self) -> String {
         format!(
-            r"Local\{prefix}-{}-{}",
+            r"Local\adh-daemon-{}-{}",
             self.user_sid, self.terminal_session_id
         )
     }
@@ -113,17 +102,12 @@ mod tests {
 
     #[test]
     fn pipe_identity_separates_terminal_sessions_for_same_sid() {
-        assert_ne!(session(1).pipe_name(true), session(2).pipe_name(true));
-        assert!(session(1).pipe_name(true).contains("S-1-5-21-100-1"));
+        assert_ne!(session(1).pipe_name(), session(2).pipe_name());
+        assert!(session(1).pipe_name().contains("S-1-5-21-100-1"));
     }
 
     #[test]
-    fn release_and_dev_names_do_not_collide() {
-        assert_ne!(session(1).pipe_name(true), session(1).pipe_name(false));
-        assert_ne!(session(1).mutex_name(true), session(1).mutex_name(false));
-        assert_ne!(
-            session(1).pipe_name(true),
-            session(1).driver_pipe_name(true)
-        );
+    fn daemon_and_driver_names_do_not_collide() {
+        assert_ne!(session(1).pipe_name(), session(1).driver_pipe_name());
     }
 }

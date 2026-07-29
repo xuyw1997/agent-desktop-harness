@@ -9,16 +9,16 @@ cell starts, or a CLI-only host needs readiness evidence. Require matching
 ADH/runtime identities and `ready=true`; follow `next_action` exactly on failure.
 
 ```powershell
-adh dev doctor --json
+adh doctor --json
 ```
 
 Useful lifecycle commands are:
 
 ```powershell
-adh dev start-daemon
-adh dev stop-daemon
-adh dev windows restart-driver
-adh dev windows repair-pipe
+adh start
+adh stop
+adh windows restart-driver
+adh windows repair-pipe
 ```
 
 Do not use macOS permission commands such as `adh grant` on Windows.

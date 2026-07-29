@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from adh.ipc import NamedPipeTransport, WindowsPipeClient, resolve_dev_endpoint
+from adh.ipc import NamedPipeTransport, WindowsPipeClient, resolve_endpoint
 from adh.sdk.models import DoctorReport, JSONValue
 from adh.sdk.protocol import doctor_report
 
@@ -8,7 +8,7 @@ from adh.sdk.protocol import doctor_report
 class WindowsBackend:
     def __init__(self, client: WindowsPipeClient | None = None):
         if client is None:
-            endpoint = resolve_dev_endpoint()
+            endpoint = resolve_endpoint()
             client = WindowsPipeClient(NamedPipeTransport(endpoint.pipe_name), endpoint.identity)
         self.client = client
 

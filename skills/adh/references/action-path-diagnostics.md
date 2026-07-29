@@ -21,9 +21,9 @@ Use these responses:
 For runtime evidence, run:
 
 ```powershell
-adh dev doctor --json
-adh dev status --json
-adh dev windows driver-status --json
+adh doctor --json
+adh status --json
+adh windows driver-status --json
 ```
 
 The driver automatically chooses and records its dispatch path. Treat path,

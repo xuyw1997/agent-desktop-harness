@@ -199,7 +199,7 @@ agent-computer-use-windows-python-execution-design.md
                                │
 ┌──────────────────────────────▼───────────────────────────────┐
 │                    Equal Entry Adapters                       │
-│ CLI: adh python               │ MCP: session/run/reset/close    │
+│ CLI: four execution commands │ MCP: same four tool names       │
 │ Robot: ADHLibrary             │ no adapter calls another       │
 └───────────────┬───────────────┴───────────────┬───────────────┘
                 │ code cells                    │ semantic calls
@@ -255,7 +255,7 @@ agent-computer-use-macos-platform-design.md
 
 ### 3.2 Windows 总体架构
 
-Windows 版本采用对等入口 adapter + 共享 Python Execution Service + 用户会话 daemon + native driver 模型。CLI 的 `adh python` 和 MCP 的 `run_python` 都调用同一个 execution service，并使用同一个 trusted、可终止的 `adh-python-worker.exe`；两者不互相启动、调用或解析对方。worker 是生命周期/故障隔离边界，不是 Python 安全沙箱。Robot library 直接复用 `adh.sdk.Computer`，不进入 cell worker。所有 `computer.*` 路径最终通过 named pipe 进入 `adhd.exe`，由 daemon 统一执行 policy、session 和日志，再调度 `adh-windows-driver.exe` 执行 UIA、HWND、WGC、PostMessage、SendInput 等平台动作。CLI 不公开 `click`、`observe` 等单动作子命令。
+Windows 版本采用对等入口 adapter + 共享 Python Execution Service + 用户会话 daemon + native driver 模型。CLI `run_python` 和 MCP `run_python` 都调用同一个 execution service，并使用同一个 trusted、可终止的 `adh-python-worker.exe`；两者不互相启动、调用或解析对方。worker 是生命周期/故障隔离边界，不是 Python 安全沙箱。Robot library 直接复用 `adh.sdk.Computer`，不进入 cell worker。所有 `computer.*` 路径最终通过 named pipe 进入 `adhd.exe`，由 daemon 统一执行 policy、session 和日志，再调度 `adh-windows-driver.exe` 执行 UIA、HWND、WGC、PostMessage、SendInput 等平台动作。CLI 不公开 `click`、`observe` 等单动作子命令。
 
 Windows 平台能力总览、runtime 分层、dispatch contract、dev/release 落地分别见：
 
@@ -471,13 +471,15 @@ adh install mcp --client codex|claude
 adh mcp status --client codex
 adh artifact get <artifact-id>
 adh artifact export <artifact-id> --output <path> [--force]
-adh python                              # persistent trusted REPL
-adh python --file workflow.py
-adh python --code "computer.list_windows()"
-adh python --session s_001 --file workflow.py
+adh start_session
+adh run_python --file workflow.py
+adh run_python --code "computer.list_windows()"
+adh run_python --session-id s_001 --file workflow.py
+adh reset_python --session-id s_001
+adh close_session --session-id s_001
 ```
 
-`adh python` 是 CLI 的核心 code-first trusted Python 入口，不只是开发/debug 命令：
+`adh run_python` 是 CLI 的核心 code-first trusted Python 入口，不是开发/debug 命令：
 
 - 无参数时启动持久 REPL，globals 在 REPL 生命周期内保留。
 - `--code` 执行一个 trusted cell，执行完退出。
@@ -486,16 +488,16 @@ adh python --session s_001 --file workflow.py
 - `--session` 连接已有统一 ADH session；该 session 最多一个 worker，Python globals、desktop state、event 和 artifact 共用同一个 `session_id`。
 - CLI adapter 调用 `PythonExecutionService.execute_cell()`；不得启动 MCP server 或走 `tools/call`。
 
-所有 `adh python`、MCP 和发布版 Robot/RPA execution 都只使用 ADH 自带的固定 Python/runtime environment。开发者可以在 host Python 中 import `adh.sdk` 做 SDK 单元测试，但该环境不能作为 agent execution worker，也不能广告 `run_python` capability。
+所有 CLI/MCP execution 和发布版 Robot/RPA 都只使用 ADH 自带的固定 Python/runtime environment。开发者可以在 host Python 中 import `adh.sdk` 做 SDK 单元测试，但该环境不能作为 agent execution worker，也不能广告 `run_python` capability。
 
 ### 5.2 桌面能力只通过 Python API 暴露
 
-CLI 不提供 `adh observe`、`adh click`、`adh type-text`、`adh scroll`、`adh screenshot`、`adh apps list` 等单动作命令，也不为开发模式维护第二套 `adh dev <action>` 命令。观察、目标选择、截图和动作统一通过 `adh python` 中的 `computer.*` API 组合：
+CLI 不提供 `adh observe`、`adh click`、`adh type-text`、`adh scroll`、`adh screenshot`、`adh apps list` 等单动作命令，也不维护第二套开发命令。观察、目标选择、截图和动作统一通过 `adh run_python` 中的 `computer.*` API 组合：
 
 ```bash
-adh python --code 'windows = computer.list_windows(); emit(windows)'
-adh python --file workflows/invoice.py
-adh dev run_python --file tests/smoke/scripts/S1-03.py
+adh run_python --code 'windows = computer.list_windows(); emit(windows)'
+adh run_python --file workflows/invoice.py
+scripts/windows/smoke.cmd run S1-03 --platform windows
 ```
 
 ```python
@@ -507,7 +509,7 @@ computer.type_text(window, "hello", element=editor)
 emit(computer.observe(window))
 ```
 
-正式与开发 CLI 都进入同一个 `PythonExecutionService`。`adh dev run_python` 只改变开发 runtime/daemon identity 和诊断级别，不改变 Computer SDK contract。开发者若要查看 dispatch 细节，应读取 canonical event log 或运行 Python 诊断脚本，不新增动作子命令。
+CLI 与 MCP 都进入同一个 `PythonExecutionService`，系统中只有一套正式 runtime/daemon identity。开发者若要查看 dispatch 细节，应读取 canonical event log 或运行仓库诊断脚本，不新增动作子命令。
 
 public 坐标统一为当前窗口截图的实际图像像素、窗口左上角为原点；DPI logical/physical screen coordinates 只作为 metadata 和 driver 内部转换信息。`Observation`、`ElementRef`、`ActionResult` 的唯一 DTO 定义见 `docs/reference/computer-sdk-api.md`。
 
@@ -543,7 +545,7 @@ reset_python
 close_session
 ```
 
-MCP adapter 把 `run_python` 映射到和 `adh python` 完全相同的 `PythonExecutionService.execute_cell()`。`start_session` 创建统一 `session_id`，`close_session` 显式释放；每个 session 最多一个 worker，同一 session 同时只接受一个 cell，busy 时返回 `session_busy`，不排队。worker 预置 `computer`、`session` 和 `emit`，不要求 import。MCP 不启动 CLI subprocess，CLI 也不连接 MCP server。
+MCP adapter 把 `run_python` 映射到和 CLI `run_python` 完全相同的 `PythonExecutionService.execute_cell()`。`start_session` 创建统一 `session_id`，`close_session` 显式释放；每个 session 最多一个 worker，同一 session 同时只接受一个 cell，busy 时返回 `session_busy`，不排队。worker 预置 `computer`、`session` 和 `emit`，不要求 import。MCP 不启动 CLI subprocess，CLI 也不连接 MCP server。
 
 ```python
 window = computer.get_window(app="Notepad")
@@ -558,10 +560,10 @@ computer.observe(window)
 CLI 与 MCP 的等价关系：
 
 ```text
-adh python --code <code>     ≈ MCP run_python(code=<code>)
-adh python REPL reset        ≈ MCP reset_python()
-adh python session start     ≈ MCP start_session()
-adh python session close     ≈ MCP close_session()
+adh run_python --code <code> ≈ MCP run_python(code=<code>)
+adh reset_python             ≈ MCP reset_python()
+adh start_session            ≈ MCP start_session()
+adh close_session            ≈ MCP close_session()
 ```
 
 等价只表示它们共享 execution contract，不表示输出 transport 相同：CLI 使用 stdout/stderr/exit code，MCP 只使用 compact content blocks。两种 adapter 在 transport 层完成各自序列化。
@@ -849,7 +851,7 @@ agent-computer-use-windows-dev-release-design.md
 
 ### 10.4 平台能力如何暴露给 agent
 
-CLI 与 MCP 是对等 agent 入口：CLI 通过 `adh python`，MCP 通过 `start_session` / `run_python` / `reset_python` / `close_session`，共同复用 Python Execution Service；稳定桌面语义作为预置 `computer` 对象的方法披露。CLI 不保留单动作 convenience/debug 命令。skill 先教 code-first 基本循环，再渐进披露高级平台能力。具体方法语义、observe 截断和 artifact 搜索机制见：
+CLI 与 MCP 是对等 agent 入口：两边都通过 `start_session` / `run_python` / `reset_python` / `close_session`，共同复用 Python Execution Service；稳定桌面语义作为预置 `computer` 对象的方法披露。CLI 不保留单动作 convenience/debug 命令。skill 先教 code-first 基本循环，再渐进披露高级平台能力。具体方法语义、observe 截断和 artifact 搜索机制见：
 
 ```text
 agent-computer-use-progressive-disclosure-design.md
@@ -1113,7 +1115,7 @@ agent-desktop-harness/
 - trusted persistent Python worker
 - pinned python-build-standalone CPython 3.12 runtime
 - shared Python Execution Service
-- CLI `adh python` + MCP `start_session` / `run_python` / `reset_python` / `close_session`
+- CLI/MCP 统一的 `start_session` / `run_python` / `reset_python` / `close_session`
 - `adhd.exe` authoritative unified session/worker registry；Execution Service 仅作为 CLI/MCP 共用 facade，同一 session 不排队 cell
 - 当前 Windows Computer API：`connect`、`list_apps`、`list_windows`、`get_window`、`launch_app`、`focus_window`、`observe`、`click`、`double_click`、`perform_secondary`、`type_text`、`set_value`、`press_key`、`scroll`、`drag`、`verify`
 - UIA tree + requested screenshot/tree artifacts
@@ -1196,7 +1198,7 @@ P2 再考虑，不进入 MVP/M4：
 
 ### 风险 8：Trusted Python 的副作用超出 ADH 审计范围
 
-决策：`adh python` 与 MCP `run_python` 默认提供完整 trusted Python；文件、网络、subprocess、ctypes 等能力由 agent host/OS sandbox 决定。ADH 只审计通过 `computer.*` 发出的桌面动作，不能把普通 Python 副作用伪装成已审计。worker 保持独立，并可在 timeout/crash/host-exit 时终止，但不宣称是安全沙箱。
+决策：CLI/MCP `run_python` 默认提供完整 trusted Python；文件、网络、subprocess、ctypes 等能力由 agent host/OS sandbox 决定。ADH 只审计通过 `computer.*` 发出的桌面动作，不能把普通 Python 副作用伪装成已审计。worker 保持独立，并可在 timeout/crash/host-exit 时终止，但不宣称是安全沙箱。
 
 ### 风险 9：Python cell 中途失败后盲目重试
 
@@ -1211,7 +1213,7 @@ brew install --cask adh-dev/tap/adh
 adh grant
 adh doctor
 adh serve
-adh python --code "window = computer.get_window(app='TextEdit'); computer.observe(window)"
+adh run_python --code "window = computer.get_window(app='TextEdit'); computer.observe(window)"
 adh sessions current
 adh report open
 ```

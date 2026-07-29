@@ -16,7 +16,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_installed_mcp_returns_png_and_cli_exports_the_same_artifact(tmp_path: Path) -> None:
-    executable = Path(os.environ.get("LOCALAPPDATA", "")) / "ADH Dev" / "adh.exe"
+    executable = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "ADH" / "payload" / "adh.exe"
     assert executable.is_file()
     code = (
         "windows = computer.list_windows(app='notepad.exe')\n"

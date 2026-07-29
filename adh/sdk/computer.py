@@ -6,7 +6,7 @@ from typing import Any, TypeAlias
 import sys
 
 from adh.ipc.windows_client import NamedPipeTransport, WindowsPipeClient
-from adh.ipc.windows_locator import resolve_dev_endpoint
+from adh.ipc.windows_locator import resolve_endpoint
 
 from ._generated_capabilities import READY_METHODS, UNAVAILABLE_METHODS
 from .errors import ADHActionError, ADHError, ErrorInfo
@@ -54,7 +54,7 @@ class Computer:
                 details={},
             ))
         try:
-            endpoint = resolve_dev_endpoint()
+            endpoint = resolve_endpoint()
             client = WindowsPipeClient(NamedPipeTransport(endpoint.pipe_name), endpoint.identity)
             if session_id is None:
                 result = _object(client.request("session.create"), "session.create")

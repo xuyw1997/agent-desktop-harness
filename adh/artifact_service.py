@@ -7,13 +7,13 @@ from pathlib import Path
 from typing import Any
 
 from adh.ipc.windows_client import NamedPipeTransport, WindowsPipeClient
-from adh.ipc.windows_locator import resolve_dev_endpoint
+from adh.ipc.windows_locator import resolve_endpoint
 
 
 class ArtifactService:
     def __init__(self, client: WindowsPipeClient | None = None):
         if client is None:
-            endpoint = resolve_dev_endpoint()
+            endpoint = resolve_endpoint()
             client = WindowsPipeClient(NamedPipeTransport(endpoint.pipe_name), endpoint.identity)
         self._client = client
 

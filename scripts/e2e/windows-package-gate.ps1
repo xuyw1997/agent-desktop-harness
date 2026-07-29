@@ -40,11 +40,12 @@ $Before = Get-TreeDigest $Payload
 & $Adh start | Out-Null
 $Doctor = (& $Adh doctor --json | Out-String) | ConvertFrom-Json
 if (-not $Doctor.ready -or $Doctor.mode -ne "release" -or $Doctor.install.install_channel -ne "windows_zip") { throw "ZIP Doctor gate failed" }
-& $Adh python --file (Join-Path $PSScriptRoot "..\..\tests\contract\windows_first_usable\packaged_conformance.py") | Out-Null
+& $Adh run_python --file (Join-Path $PSScriptRoot "..\..\tests\contract\windows_first_usable\packaged_conformance.py") | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "packaged first-usable conformance failed" }
-& $Adh dev smoke run --tier S0 --platform windows | Out-Null
+$SmokeScript = Join-Path $PSScriptRoot "..\windows\smoke.ps1"
+& $SmokeScript -AdhPath $Adh run --tier S0 --platform windows | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "packaged S0 smoke failed" }
-& $Adh dev smoke run --tier S1 --platform windows | Out-Null
+& $SmokeScript -AdhPath $Adh run --tier S1 --platform windows | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "packaged S1 smoke failed" }
 & $Adh stop | Out-Null
 if ((Get-TreeDigest $Payload) -ne $Before) { throw "ZIP install root changed while running" }

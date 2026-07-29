@@ -20,7 +20,7 @@ Computer API、Python execution、daemon protocol、DoctorReport、event log 和
 
 ## 2. 快速开始
 
-在 `adh python` 和 MCP `run_python` 的 worker 中，`computer`、`session` 和 `emit` 已预置：
+在 CLI/MCP `run_python` 的 worker 中，`computer`、`session` 和 `emit` 已预置：
 
 ```python
 window = computer.get_window(app="Notepad")
@@ -954,21 +954,21 @@ dispatch path、fallback 和 foreground 细节只进入 event log/expert diagnos
 
 | Python API | CLI | Robot keyword | MCP |
 |---|---|---|---|
-| `list_apps` | `adh python` cell | `List Apps` | `run_python` |
-| `list_windows` | `adh python` cell | `List Windows` | `run_python` |
-| `get_window` | `adh python` cell | `Get Window` | `run_python` |
-| `launch_app` | `adh python` cell | `Open Target App` | `run_python` |
-| `focus_window` | `adh python` cell | `Focus Window` | `run_python` |
-| `observe` | `adh python` cell | `Observe Window` | `run_python` |
-| `click` | `adh python` cell | `Click Element` / `Click Point` | `run_python` |
-| `double_click` | `adh python` cell | `Double Click Element` / `Double Click Point` | `run_python` |
-| `perform_secondary` | `adh python` cell | `Perform Secondary Action` | `run_python` |
-| `type_text` | `adh python` cell | `Type Text` | `run_python` |
-| `set_value` | `adh python` cell | `Set Field Value` | `run_python` |
-| `press_key` | `adh python` cell | `Press Key` / `Hotkey` | `run_python` |
-| `scroll` | `adh python` cell | `Scroll` | `run_python` |
-| `drag` | `adh python` cell | `Drag` | `run_python` |
-| `verify` | `adh python` cell | `Verify Text Visible` 等 | `run_python` |
+| `list_apps` | CLI `run_python` cell | `List Apps` | `run_python` |
+| `list_windows` | CLI `run_python` cell | `List Windows` | `run_python` |
+| `get_window` | CLI `run_python` cell | `Get Window` | `run_python` |
+| `launch_app` | CLI `run_python` cell | `Open Target App` | `run_python` |
+| `focus_window` | CLI `run_python` cell | `Focus Window` | `run_python` |
+| `observe` | CLI `run_python` cell | `Observe Window` | `run_python` |
+| `click` | CLI `run_python` cell | `Click Element` / `Click Point` | `run_python` |
+| `double_click` | CLI `run_python` cell | `Double Click Element` / `Double Click Point` | `run_python` |
+| `perform_secondary` | CLI `run_python` cell | `Perform Secondary Action` | `run_python` |
+| `type_text` | CLI `run_python` cell | `Type Text` | `run_python` |
+| `set_value` | CLI `run_python` cell | `Set Field Value` | `run_python` |
+| `press_key` | CLI `run_python` cell | `Press Key` / `Hotkey` | `run_python` |
+| `scroll` | CLI `run_python` cell | `Scroll` | `run_python` |
+| `drag` | CLI `run_python` cell | `Drag` | `run_python` |
+| `verify` | CLI `run_python` cell | `Verify Text Visible` 等 | `run_python` |
 
 ## 12. 平台差异
 
@@ -982,11 +982,11 @@ dispatch path、fallback 和 foreground 细节只进入 event log/expert diagnos
 | Background delivery | UIA/HWND/synthetic | AX/directed event |
 | Foreground delivery | SetForegroundWindow + SendInput | foreground assist + HID/CGEvent |
 
-某个平台只有在通过 code-first worker、permission、capture、action 和 adapter-parity gates 后，才能广告 `adh python` / MCP `run_python`。API contract 一致不代表底层 action path 一致。
+某个平台只有在通过 code-first worker、permission、capture、action 和 adapter-parity gates 后，才能广告 CLI/MCP `run_python`。API contract 一致不代表底层 action path 一致。
 
 ## 13. 安全与审计边界
 
-`adh python` 与 `run_python` 默认提供 trusted/full Python。ADH 不限制普通 Python 的文件、网络、subprocess、ctypes、import 或工作区外访问；这些行为由 agent host、OS 和企业 policy 管理，并且不进入 ADH desktop action log。
+CLI/MCP `run_python` 默认提供 trusted/full Python。ADH 不限制普通 Python 的文件、网络、subprocess、ctypes、import 或工作区外访问；这些行为由 agent host、OS 和企业 policy 管理，并且不进入 ADH desktop action log。
 
 只有 `computer.*`：
 

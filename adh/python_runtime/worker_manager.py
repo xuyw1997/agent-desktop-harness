@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from adh.ipc.windows_client import NamedPipeTransport, WindowsPipeClient
-from adh.ipc.windows_locator import resolve_dev_endpoint
+from adh.ipc.windows_locator import resolve_endpoint
 from adh.sdk.models import CellRequest
 
 
@@ -61,7 +61,7 @@ class WorkerManager:
 
     @staticmethod
     def _default_client() -> WindowsPipeClient:
-        endpoint = resolve_dev_endpoint()
+        endpoint = resolve_endpoint()
         return WindowsPipeClient(NamedPipeTransport(endpoint.pipe_name), endpoint.identity)
 
     def start(self, entry_adapter: str = "cli", *, set_current: bool = False) -> dict[str, Any]:

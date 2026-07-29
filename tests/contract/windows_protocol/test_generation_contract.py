@@ -94,7 +94,7 @@ def test_runtime_identity_uses_exactly_five_canonical_inputs() -> None:
 
 def test_manifest_is_deterministic_ready_and_non_recursive() -> None:
     manifest = build_manifest()
-    assert (ROOT / "packaging/runtime-manifest.dev.json").read_text(encoding="utf-8") == rendered_manifest()
+    assert (ROOT / "packaging/runtime-manifest.json").read_text(encoding="utf-8") == rendered_manifest()
     assert manifest["readiness"] == {"state": "ready", "reason": None}
     assert manifest["runtime_id"] == runtime_id(manifest["identity_inputs"])
     assert not {"manifest_sha256", "payload_manifest_sha256", "archive_sha256"}.intersection(manifest)

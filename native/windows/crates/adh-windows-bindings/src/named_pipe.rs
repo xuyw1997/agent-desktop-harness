@@ -76,7 +76,7 @@ mod tests {
     use crate::{sys, SessionIdentity};
 
     #[test]
-    fn dev_acl_is_current_user_only_and_protected() {
+    fn pipe_acl_is_current_user_only_and_protected() {
         let sddl = sys::user_only_pipe_sddl("S-1-5-21-100");
         assert_eq!(sddl, "D:P(A;;GA;;;S-1-5-21-100)");
         assert!(!sddl.contains("BA"));

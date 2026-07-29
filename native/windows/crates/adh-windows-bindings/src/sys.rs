@@ -1137,11 +1137,13 @@ mod tests {
 
     #[test]
     fn process_command_line_quotes_paths_with_spaces() {
-        let command = quoted_command_line(Path::new(r"C:\Users\dev\ADH Dev\adhd.exe"));
+        let command = quoted_command_line(Path::new(
+            r"C:\Users\operator\Programs\ADH\payload\adhd.exe",
+        ));
         let end = command.iter().position(|value| *value == 0).unwrap();
         assert_eq!(
             String::from_utf16(&command[..end]).unwrap(),
-            r#""C:\Users\dev\ADH Dev\adhd.exe""#
+            r#""C:\Users\operator\Programs\ADH\payload\adhd.exe""#
         );
     }
 }

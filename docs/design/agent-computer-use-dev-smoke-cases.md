@@ -8,7 +8,7 @@
 - `tests/smoke/cases.yaml` 是 smoke inventory 的唯一事实源。
 - CLI runner 与 CI 读取同一 registry；本文 case 表由 generator 自动生成，不人工维护第二套清单。
 - 所有桌面操作均通过 Python code-first API。正式与开发模式都不提供 click/observe/type/scroll 等单动作命令。
-- 开发诊断使用 `adh dev run_python --file <script>`；case runner 可调用同一 execution service，不通过 shell 拼接动作。
+- 桌面诊断使用 `adh run_python --file <script>`；registry orchestration 由仓库 smoke 脚本负责，不通过 shell 拼接动作。
 - dev/release 共用 `<ADH_DATA_ROOT>`；case 用独立 session id、fixture identity 和 cleanup 隔离。
 
 ## 2. Registry contract
@@ -55,32 +55,30 @@ cases:
 | `description` | 用例目标和通过意图，不作为机器断言来源 |
 | `resources` | 可选的 Robot task、fixture data 等额外输入；registry validator 必须验证路径 |
 
-CI 校验 YAML schema、id 唯一性、capability 存在性、script/fixture/cleanup 可解析性。Markdown 表格由 `adh dev smoke docs --check` 生成并在 drift 时失败。
+CI 校验 YAML schema、id 唯一性、capability 存在性、script/fixture/cleanup 可解析性。Markdown 表格由 `scripts/windows/smoke.cmd docs --check` 校验并在 drift 时失败。
 
 ## 3. Runner CLI
 
 ```bash
-adh dev smoke list --platform windows
-adh dev smoke validate
-adh dev smoke docs --check
-adh dev smoke run S1-03
-adh dev smoke run --tier S1 --platform windows
-adh dev smoke run --registry tests/smoke/cases.yaml
-adh dev run_python --file tests/smoke/scripts/S1-03.py
+scripts/windows/smoke.cmd list --platform windows
+scripts/windows/smoke.cmd validate
+scripts/windows/smoke.cmd docs --check
+scripts/windows/smoke.cmd run S1-03
+scripts/windows/smoke.cmd run --tier S1 --platform windows
+scripts/windows/smoke.cmd run --registry tests/smoke/cases.yaml
+adh run_python --file tests/smoke/scripts/S1-03.py
 ```
 
-`adh dev smoke run` 是 registry orchestration 命令，不是桌面动作命令。runner 负责 doctor preflight、fixture、session、timeout、cleanup、result collection；实际桌面动作仍在 script 的 `computer.*` 调用中。
+`scripts/windows/smoke.cmd run` 是 repository registry orchestration，不是产品桌面动作命令。runner 负责 doctor preflight、fixture、session、timeout、cleanup、result collection；实际桌面动作仍在 script 的 `computer.*` 调用中。
 
 Stage 6 已实现 registry 的 `list/validate/docs --check`、case resolution 与真实 `run`。Windows runner 统一通过共享 Python Execution Service 执行 `runner_probe`、`python_cell` 和 `adapter_parity`，并负责 real-app fixture、精确 window id、timeout、cleanup 与 machine-readable result；不得回退到同 ID 的旧 macOS hard-coded case。
 
 不允许：
 
 ```text
-adh dev observe
-adh dev click
-adh dev type-text
-adh dev scroll
-adh dev screenshot
+产品 CLI 单动作命令
+第二套开发 runtime 命令
+独立 smoke 产品子命令
 ```
 
 ## 4. 标准 script 结构

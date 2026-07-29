@@ -7,9 +7,7 @@ use std::path::{Path, PathBuf};
 use adh_protocol::VersionIdentity;
 use serde::{Deserialize, Serialize};
 
-pub const DEV_RUNTIME_MANIFEST_NAME: &str = "runtime-manifest.dev.json";
-pub const RELEASE_RUNTIME_MANIFEST_NAME: &str = "runtime-manifest.json";
-pub const RUNTIME_MANIFEST_NAME: &str = DEV_RUNTIME_MANIFEST_NAME;
+pub const RUNTIME_MANIFEST_NAME: &str = "runtime-manifest.json";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RuntimeManifest {
@@ -85,11 +83,6 @@ impl InstallLayout {
     }
 
     #[must_use]
-    pub fn is_development(&self) -> bool {
-        self.manifest_path.file_name() == Some(OsStr::new(DEV_RUNTIME_MANIFEST_NAME))
-    }
-
-    #[must_use]
     pub fn release_install_channel(&self) -> String {
         if let Ok(channel) = env::var("ADH_INSTALL_CHANNEL") {
             if matches!(
@@ -131,15 +124,18 @@ pub fn normalize_windows_path(path: PathBuf) -> PathBuf {
     path
 }
 
-pub fn dev_install_root() -> io::Result<PathBuf> {
+pub fn product_install_root() -> io::Result<PathBuf> {
     let local_app_data = env::var_os("LOCALAPPDATA")
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA is not set"))?;
-    Ok(PathBuf::from(local_app_data).join("ADH Dev"))
+    Ok(PathBuf::from(local_app_data)
+        .join("Programs")
+        .join("ADH")
+        .join("payload"))
 }
 
-pub fn validate_dev_install_root(path: &Path) -> io::Result<()> {
-    let expected = dev_install_root()?;
-    if path != expected || path.file_name() != Some(OsStr::new("ADH Dev")) {
+pub fn validate_product_install_root(path: &Path) -> io::Result<()> {
+    let expected = product_install_root()?;
+    if path != expected || path.file_name() != Some(OsStr::new("payload")) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
@@ -161,24 +157,20 @@ pub fn data_root() -> io::Result<PathBuf> {
 }
 
 pub fn find_manifest(start: &Path) -> io::Result<PathBuf> {
-    for name in [RELEASE_RUNTIME_MANIFEST_NAME, DEV_RUNTIME_MANIFEST_NAME] {
-        let direct = start.join(name);
-        if direct.is_file() {
-            return Ok(direct);
-        }
+    let direct = start.join(RUNTIME_MANIFEST_NAME);
+    if direct.is_file() {
+        return Ok(direct);
     }
     for ancestor in start.ancestors() {
-        for name in [RELEASE_RUNTIME_MANIFEST_NAME, DEV_RUNTIME_MANIFEST_NAME] {
-            let candidate = ancestor.join("packaging").join(name);
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
+        let candidate = ancestor.join("packaging").join(RUNTIME_MANIFEST_NAME);
+        if candidate.is_file() {
+            return Ok(candidate);
         }
     }
     Err(io::Error::new(
         io::ErrorKind::NotFound,
         format!(
-            "cannot locate {RELEASE_RUNTIME_MANIFEST_NAME} or {DEV_RUNTIME_MANIFEST_NAME} from {}",
+            "cannot locate {RUNTIME_MANIFEST_NAME} from {}",
             start.display()
         ),
     ))
@@ -188,7 +180,7 @@ pub fn find_manifest(start: &Path) -> io::Result<PathBuf> {
 mod tests {
     use std::{env, path::PathBuf};
 
-    use super::{normalize_windows_path, validate_dev_install_root, InstallLayout};
+    use super::{normalize_windows_path, validate_product_install_root, InstallLayout};
 
     #[test]
     fn current_executable_resolution_does_not_depend_on_cwd() {
@@ -202,8 +194,8 @@ mod tests {
     #[test]
     fn report_paths_do_not_expose_verbatim_prefixes() {
         assert_eq!(
-            normalize_windows_path(PathBuf::from(r"\\?\C:\Users\dev\ADH Dev")),
-            PathBuf::from(r"C:\Users\dev\ADH Dev")
+            normalize_windows_path(PathBuf::from(r"\\?\C:\Users\operator\Programs\ADH\payload")),
+            PathBuf::from(r"C:\Users\operator\Programs\ADH\payload")
         );
         assert_eq!(
             normalize_windows_path(PathBuf::from(r"\\?\UNC\server\share\adh.exe")),
@@ -213,6 +205,6 @@ mod tests {
 
     #[test]
     fn installer_refuses_any_noncanonical_target() {
-        assert!(validate_dev_install_root(&PathBuf::from(r"C:\Temp\ADH Dev")).is_err());
+        assert!(validate_product_install_root(&PathBuf::from(r"C:\Temp\ADH")).is_err());
     }
 }

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from adh.ipc.windows_client import NamedPipeTransport
-from adh.ipc.windows_locator import dev_pipe_name, pipe_name
+from adh.ipc.windows_locator import pipe_name
 from adh.platforms.windows import WindowsBackend
 from adh.smoke_registry import SmokeRegistry
 from adh.smoke_runner import (
@@ -21,23 +21,17 @@ from adh.smoke_runner import (
 )
 
 
-def test_dev_pipe_identity_contains_sid_and_terminal_session() -> None:
-    first = dev_pipe_name("S-1-5-21-100", 1)
-    second = dev_pipe_name("S-1-5-21-100", 2)
-    assert first == r"\\.\pipe\adh-dev-session-S-1-5-21-100-1"
+def test_pipe_identity_contains_sid_and_terminal_session() -> None:
+    first = pipe_name("S-1-5-21-100", 1)
+    second = pipe_name("S-1-5-21-100", 2)
+    assert first == r"\\.\pipe\adh-session-S-1-5-21-100-1"
     assert first != second
     with pytest.raises(ValueError):
-        dev_pipe_name("not-a-sid", 1)
-
-
-def test_release_pipe_identity_is_distinct_from_dev() -> None:
-    release = pipe_name("S-1-5-21-100", 1, development=False)
-    assert release == r"\\.\pipe\adh-session-S-1-5-21-100-1"
-    assert release != dev_pipe_name("S-1-5-21-100", 1)
+        pipe_name("not-a-sid", 1)
 
 
 def test_named_pipe_transport_uses_length_prefixed_framing(monkeypatch: pytest.MonkeyPatch) -> None:
-    transport = NamedPipeTransport(r"\\.\pipe\adh-dev-session-S-1-5-21-100-1")
+    transport = NamedPipeTransport(r"\\.\pipe\adh-session-S-1-5-21-100-1")
     written: list[bytes] = []
     reads = iter([struct.pack(">I", 2), b"{}"])
     monkeypatch.setattr(transport, "_open", lambda timeout_ms: 123)

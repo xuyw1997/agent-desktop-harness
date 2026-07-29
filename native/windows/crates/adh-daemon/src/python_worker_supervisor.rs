@@ -304,9 +304,9 @@ mod tests {
 
     fn layout() -> InstallLayout {
         InstallLayout {
-            install_root: PathBuf::from(r"C:\ADH Dev"),
+            install_root: PathBuf::from(r"C:\Programs\ADH\payload"),
             data_root: PathBuf::from(r"C:\ADH Data"),
-            manifest_path: PathBuf::from(r"C:\ADH Dev\runtime-manifest.dev.json"),
+            manifest_path: PathBuf::from(r"C:\Programs\ADH\payload\runtime-manifest.json"),
         }
     }
 

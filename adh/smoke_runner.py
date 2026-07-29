@@ -98,10 +98,10 @@ class RunnerProbeExecutor:
         if not isinstance(install, dict):
             raise ValueError("DoctorReport install must be an object")
         root = Path(str(install["install_root"]))
-        manifest_path = root / ("runtime-manifest.json" if (root / "runtime-manifest.json").is_file() else "runtime-manifest.dev.json")
+        manifest_path = root / "runtime-manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        daemon = _run_json([str(adh), "dev", "status", "--json"], timeout)
-        driver = _run_json([str(adh), "dev", "windows", "driver-status", "--json"], timeout)
+        daemon = _run_json([str(adh), "status", "--json"], timeout)
+        driver = _run_json([str(adh), "windows", "driver-status", "--json"], timeout)
         worker = _run_json([str(root / "adh-python-worker.exe"), "--identity"], timeout)
         fallback_runtime = str(install["runtime_id"])
         return {
@@ -120,9 +120,9 @@ class RunnerProbeExecutor:
         local_app_data = os.environ.get("LOCALAPPDATA")
         if not local_app_data:
             raise OSError("LOCALAPPDATA is not set")
-        executable = Path(local_app_data) / "ADH Dev" / "adh.exe"
+        executable = Path(local_app_data) / "Programs" / "ADH" / "payload" / "adh.exe"
         if not executable.is_file():
-            raise OSError(f"Stage 2 native CLI is not installed at {executable}")
+            raise OSError(f"ADH CLI is not installed at {executable}")
         return executable
 
     @staticmethod
@@ -298,7 +298,7 @@ class CanonicalSmokeExecutor:
         if case.executor not in {"python_cell", "adapter_parity"}:
             return RunnerProbeExecutor._failure(case, started, "unsupported_executor")
         from adh.ipc.windows_client import NamedPipeTransport, WindowsPipeClient
-        from adh.ipc.windows_locator import resolve_dev_endpoint
+        from adh.ipc.windows_locator import resolve_endpoint
         from adh.python_runtime import PythonExecutionService
         from adh.sdk.computer import Computer
         from adh.sdk.errors import ADHError
@@ -311,7 +311,7 @@ class CanonicalSmokeExecutor:
         try:
             session = service.start_session(entry_adapter="cli")
             session_id = str(session["session_id"])
-            endpoint = resolve_dev_endpoint()
+            endpoint = resolve_endpoint()
             computer = Computer(
                 WindowsPipeClient(NamedPipeTransport(endpoint.pipe_name), endpoint.identity),
                 session_id,

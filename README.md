@@ -6,7 +6,7 @@ The project focuses on a cross-platform CLI/MCP architecture for controlling rea
 
 ## Current Status
 
-The Windows Stage 8 runtime and Stage 7 Windows x64 packaging implementation are present: Rust daemon/driver, daemon-owned persistent Python workers, a native noninteractive CLI fast path, shared CLI/MCP execution, canonical event chains, a progressively disclosed `skills/adh` agent reference, PE version resources, explicit unsigned-alpha identity, layered manifests, SBOM/notices, deterministic ZIP packaging, a self-contained per-user installer, WinGet manifests, npm staging, and local/remote clean-VM gates. Separate `adh.exe` invocations reuse the current CLI session by default; explicit and ephemeral session modes remain available. Authenticode is on hold; the Windows alpha requires checksummed artifacts and the fixed Windows 11 build 26100 interactive VM gate.
+The Windows Stage 8 runtime and Stage 7 Windows x64 packaging implementation are present: Rust daemon/driver, daemon-owned persistent Python workers, a native noninteractive CLI fast path, shared CLI/MCP execution, canonical event chains, a progressively disclosed `skills/adh` agent reference, PE version resources, explicit unsigned-alpha identity, layered manifests, SBOM/notices, deterministic ZIP packaging, a self-contained per-user installer, WinGet manifests, npm staging, and local/remote clean-VM gates. Separate `adh.exe` invocations reuse the current CLI session by default; explicit sessions use the same four command names as MCP. Authenticode is on hold; the Windows alpha requires checksummed artifacts and the fixed Windows 11 build 26100 interactive VM gate.
 
 After a release has been accepted into the WinGet community repository, the preferred Windows install is:
 
@@ -25,18 +25,18 @@ irm https://github.com/xuyw1997/agent-desktop-harness/releases/latest/download/i
 
 The bootstrap downloads the fixed `adh-windows-x64-installer.exe` asset and its SHA-256 sidecar, verifies the exact bytes, and then runs the self-contained per-user installer. ADH installs under `%LOCALAPPDATA%\Programs\ADH`, adds the payload directory to the user PATH, and preserves `%LOCALAPPDATA%\ADH` when uninstalled. npm remains a secondary channel for users who already have the pinned Node/npm toolchain.
 
-Key Windows development checks:
+Key Windows repository workflows:
 
 ```text
-adh python --code "6 * 7"
-adh python session current
-scripts/dev/windows/benchmark.cmd
-adh dev run_python --file tests/smoke/scripts/S1-06.py
-adh dev smoke run --tier S0 --platform windows
-adh dev smoke run --tier S1 --platform windows
-scripts/release/build-windows.ps1 -Offline
-scripts/release/verify-windows.ps1
-scripts/release/package-windows.ps1
+adh start_session
+adh run_python --code "6 * 7"
+adh reset_python
+adh close_session
+scripts/windows/build.cmd
+scripts/windows/refresh.cmd
+scripts/windows/benchmark.cmd
+scripts/windows/smoke.cmd run --tier S0 --platform windows
+scripts/windows/smoke.cmd run --tier S1 --platform windows
 ```
 
 `scripts/release/sign-windows.ps1` remains available as an optional future step when an Authenticode certificate is available.

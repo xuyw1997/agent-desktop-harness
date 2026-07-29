@@ -4,14 +4,11 @@ mod installer_bundle;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::path::Path;
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use adh_daemon::runtime::{
-    data_root, dev_install_root, validate_dev_install_root, DEV_RUNTIME_MANIFEST_NAME,
-};
+use adh_daemon::runtime::data_root;
 use adh_daemon::{
     named_pipe_access_was_denied, ClientError, DaemonClient, DataRoot, InstallLayout,
     RuntimeManifest,
@@ -38,8 +35,8 @@ fn main() -> ExitCode {
         .map(|root| root.join("crash"))
         .unwrap_or_else(|_| std::env::temp_dir().join("ADH-crash"));
     install_crash_handler("adh", &crash_root);
-    if should_run_native_python(&arguments) {
-        return match run_native_python(&arguments[1..]) {
+    if should_run_native_execution(&arguments) {
+        return match run_native_execution(&arguments) {
             Ok(outcome) => {
                 print_json(&outcome.value);
                 ExitCode::from(outcome.exit_code)
@@ -105,26 +102,25 @@ fn is_installer_host() -> bool {
     installer_name || installer_bundle::EmbeddedBundle::open_current().is_ok()
 }
 
-fn should_run_native_python(arguments: &[std::ffi::OsString]) -> bool {
-    if arguments.first().and_then(|value| value.to_str()) != Some("python") {
-        return false;
-    }
-    arguments.get(1).and_then(|value| value.to_str()) == Some("session")
-        || arguments.iter().any(|value| {
+fn should_run_native_execution(arguments: &[std::ffi::OsString]) -> bool {
+    arguments
+        .first()
+        .and_then(|value| value.to_str())
+        .is_some_and(|command| {
             matches!(
-                value.to_str(),
-                Some("--code" | "--file" | "--session" | "--ephemeral")
+                command,
+                "start_session" | "run_python" | "reset_python" | "close_session"
             )
         })
 }
 
 fn should_run_embedded_adapter(arguments: &[std::ffi::OsString]) -> bool {
     match arguments.first().and_then(|value| value.to_str()) {
-        Some("--version" | "doctor" | "start" | "stop" | "status") | None => false,
-        Some("dev") => arguments
-            .get(1)
-            .and_then(|value| value.to_str())
-            .is_some_and(|command| matches!(command, "run_python" | "smoke")),
+        Some(
+            "--version" | "doctor" | "start" | "stop" | "status" | "windows" | "start_session"
+            | "run_python" | "reset_python" | "close_session",
+        )
+        | None => false,
         Some(_) => true,
     }
 }
@@ -142,7 +138,7 @@ fn run_embedded_adapter(arguments: &[std::ffi::OsString]) -> io::Result<u8> {
     let mut command = std::process::Command::new(python);
     command.arg("-I").arg("-c").arg(bootstrap).args(arguments);
     command.env("ADH_INSTALL_ROOT", &layout.install_root);
-    if !layout.is_development() && std::env::var_os("ADH_INSTALL_CHANNEL").is_none() {
+    if std::env::var_os("ADH_INSTALL_CHANNEL").is_none() {
         command.env("ADH_INSTALL_CHANNEL", layout.release_install_channel());
     }
     for name in [
@@ -200,34 +196,71 @@ impl CliFailure {
     }
 }
 
-fn run_native_python(arguments: &[std::ffi::OsString]) -> Result<NativePythonOutcome, CliFailure> {
+fn run_native_execution(
+    arguments: &[std::ffi::OsString],
+) -> Result<NativePythonOutcome, CliFailure> {
     let arguments = arguments
         .iter()
         .filter(|argument| argument.as_os_str() != OsStr::new("--json"))
         .collect::<Vec<_>>();
-    if arguments.first().and_then(|value| value.to_str()) == Some("session") {
-        return run_native_python_session(&arguments[1..]);
+    let command = arguments
+        .first()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| CliFailure::usage("missing execution command"))?;
+    if command == "start_session" {
+        if arguments.len() != 1 {
+            return Err(CliFailure::usage("start_session does not accept arguments"));
+        }
+        let value = daemon_request(
+            "python.session.start",
+            json!({"entry_adapter": "cli", "set_current": true}),
+        )?;
+        return Ok(NativePythonOutcome {
+            value,
+            exit_code: 0,
+        });
+    }
+    if matches!(command, "reset_python" | "close_session") {
+        let session_id = parse_optional_session_id(&arguments[1..])?;
+        let session_id = resolve_or_start_session(session_id.as_deref())?;
+        if session_id.is_empty() {
+            return Err(CliFailure::new(
+                "protocol_error",
+                "session start returned an empty session_id",
+            ));
+        }
+        let value = daemon_request(
+            if command == "reset_python" {
+                "python.session.reset"
+            } else {
+                "python.session.close"
+            },
+            json!({"session_id": session_id}),
+        )?;
+        return Ok(NativePythonOutcome {
+            value,
+            exit_code: 0,
+        });
     }
 
     let mut code = None;
     let mut file = None;
     let mut session_id = None;
-    let mut ephemeral = false;
     let mut timeout_ms = 30_000_u64;
-    let mut index = 0;
+    let mut index = 1;
     while index < arguments.len() {
         let name = arguments[index]
             .to_str()
             .ok_or_else(|| CliFailure::usage("Python command arguments must be valid Unicode."))?;
         match name {
-            "--code" | "--file" | "--session" | "--timeout-ms" => {
+            "--code" | "--file" | "--session-id" | "--timeout-ms" => {
                 let value = arguments
                     .get(index + 1)
                     .ok_or_else(|| CliFailure::usage(format!("{name} requires a value")))?;
                 match name {
                     "--code" => code = Some(value.to_string_lossy().into_owned()),
                     "--file" => file = Some(value.as_os_str()),
-                    "--session" => session_id = Some(value.to_string_lossy().into_owned()),
+                    "--session-id" => session_id = Some(value.to_string_lossy().into_owned()),
                     "--timeout-ms" => {
                         timeout_ms = value
                             .to_str()
@@ -244,10 +277,6 @@ fn run_native_python(arguments: &[std::ffi::OsString]) -> Result<NativePythonOut
                 }
                 index += 2;
             }
-            "--ephemeral" => {
-                ephemeral = true;
-                index += 1;
-            }
             _ => {
                 return Err(CliFailure::usage(format!(
                     "unknown Python argument: {name}"
@@ -260,11 +289,6 @@ fn run_native_python(arguments: &[std::ffi::OsString]) -> Result<NativePythonOut
             "exactly one of --code or --file is required for non-interactive execution",
         ));
     }
-    if ephemeral && session_id.is_some() {
-        return Err(CliFailure::usage(
-            "--ephemeral and --session cannot be used together",
-        ));
-    }
     let code = match (code, file) {
         (Some(code), None) => code,
         (None, Some(path)) => fs::read_to_string(path)
@@ -272,32 +296,9 @@ fn run_native_python(arguments: &[std::ffi::OsString]) -> Result<NativePythonOut
         _ => unreachable!(),
     };
 
-    let temporary_session = if ephemeral {
-        let value = daemon_request(
-            "python.session.start",
-            json!({
-                "entry_adapter": "cli",
-                "set_current": false,
-            }),
-        )?;
-        Some(
-            value
-                .get("session_id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    CliFailure::new("protocol_error", "session start returned no session_id")
-                })?
-                .to_owned(),
-        )
-    } else {
-        None
-    };
-    let requested_session = temporary_session.as_ref().or(session_id.as_ref());
-    if let Some(session_id) = session_id.as_ref() {
-        daemon_request("session.attach", json!({"session_id": session_id}))?;
-    }
+    let requested_session = resolve_or_start_session(session_id.as_deref())?;
 
-    let result = daemon_request_with_timeout(
+    let value = daemon_request_with_timeout(
         "python.run",
         json!({
             "code": code,
@@ -306,15 +307,7 @@ fn run_native_python(arguments: &[std::ffi::OsString]) -> Result<NativePythonOut
             "entry_adapter": "cli",
         }),
         timeout_ms.saturating_add(5_000) as u32,
-    );
-    if let Some(session_id) = temporary_session {
-        let close_result =
-            daemon_request("python.session.close", json!({"session_id": session_id}));
-        if result.is_ok() {
-            close_result?;
-        }
-    }
-    let value = result?;
+    )?;
     let exit_code = match value.get("status").and_then(Value::as_str) {
         Some("ok") => 0,
         Some("timeout") => 124,
@@ -323,68 +316,39 @@ fn run_native_python(arguments: &[std::ffi::OsString]) -> Result<NativePythonOut
     Ok(NativePythonOutcome { value, exit_code })
 }
 
-fn run_native_python_session(
+fn parse_optional_session_id(
     arguments: &[&std::ffi::OsString],
-) -> Result<NativePythonOutcome, CliFailure> {
-    let command = arguments
-        .first()
-        .and_then(|value| value.to_str())
-        .ok_or_else(|| CliFailure::usage("missing python session command"))?;
-    let value = match command {
-        "start" if arguments.len() == 1 => daemon_request(
-            "python.session.start",
-            json!({"entry_adapter": "cli", "set_current": true}),
-        )?,
-        "current" if arguments.len() == 1 => daemon_request("python.session.current", json!({}))?,
-        "list" if arguments.len() == 1 => daemon_request("python.session.list", json!({}))?,
-        "use" if arguments.len() == 2 => {
-            let session_id = arguments[1]
-                .to_str()
-                .ok_or_else(|| CliFailure::usage("session id must be valid Unicode"))?;
-            daemon_request("python.session.use", json!({"session_id": session_id}))?
-        }
-        "reset" | "close" if arguments.len() <= 2 => {
-            let Some(session_id) = resolve_session_argument(arguments.get(1).copied())? else {
-                return Ok(NativePythonOutcome {
-                    value: json!({"ok": true, "status": "no_current", "session_id": null}),
-                    exit_code: 0,
-                });
-            };
-            daemon_request(
-                if command == "reset" {
-                    "python.session.reset"
-                } else {
-                    "python.session.close"
-                },
-                json!({"session_id": session_id}),
-            )?
-        }
-        _ => {
-            return Err(CliFailure::usage(
-                "usage: adh python session <start|current|list|use|reset|close> [session_id]",
-            ))
-        }
-    };
-    Ok(NativePythonOutcome {
-        value,
-        exit_code: 0,
-    })
+) -> Result<Option<String>, CliFailure> {
+    if arguments.is_empty() {
+        return Ok(None);
+    }
+    if arguments.len() != 2 || arguments[0].as_os_str() != OsStr::new("--session-id") {
+        return Err(CliFailure::usage("expected optional --session-id <id>"));
+    }
+    arguments[1]
+        .to_str()
+        .map(|value| Some(value.to_owned()))
+        .ok_or_else(|| CliFailure::usage("session id must be valid Unicode"))
 }
 
-fn resolve_session_argument(
-    argument: Option<&std::ffi::OsString>,
-) -> Result<Option<String>, CliFailure> {
-    if let Some(value) = argument {
-        return value
-            .to_str()
-            .map(|value| Some(value.to_owned()))
-            .ok_or_else(|| CliFailure::usage("session id must be valid Unicode"));
+fn resolve_or_start_session(session_id: Option<&str>) -> Result<String, CliFailure> {
+    if let Some(session_id) = session_id {
+        daemon_request("session.attach", json!({"session_id": session_id}))?;
+        return Ok(session_id.to_owned());
     }
     let current = daemon_request("python.session.current", json!({}))?;
-    Ok(current
+    if let Some(session_id) = current.get("session_id").and_then(Value::as_str) {
+        return Ok(session_id.to_owned());
+    }
+    let started = daemon_request(
+        "python.session.start",
+        json!({"entry_adapter": "cli", "set_current": true}),
+    )?;
+    started
         .get("session_id")
         .and_then(Value::as_str)
-        .map(str::to_owned))
+        .map(str::to_owned)
+        .ok_or_else(|| CliFailure::new("protocol_error", "session start returned no session_id"))
 }
 
 fn run(arguments: Vec<std::ffi::OsString>) -> Result<Value, CliFailure> {
@@ -408,40 +372,11 @@ fn run(arguments: Vec<std::ffi::OsString>) -> Result<Value, CliFailure> {
             "start" => return start_daemon(),
             "stop" => return stop_daemon(),
             "status" => return daemon_request("daemon.status", json!({})),
+            "windows" => return handle_windows(&arguments[1..]),
             _ => {}
         }
     }
-    if arguments.first() != Some(&OsStr::new("dev").to_os_string()) {
-        return Err(CliFailure::new(
-            "invalid_argument",
-            "Stage 2 supports native `adh dev` bootstrap commands.",
-        ));
-    }
-    let command = arguments
-        .get(1)
-        .and_then(|value| value.to_str())
-        .unwrap_or_default();
-    match command {
-        "build-windows" => build_status(),
-        "install-windows" => {
-            if !arguments.iter().any(|value| value == OsStr::new("--user")) {
-                return Err(CliFailure::new(
-                    "invalid_argument",
-                    "install-windows requires --user",
-                ));
-            }
-            install_windows()
-        }
-        "start-daemon" => start_daemon(),
-        "stop-daemon" => stop_daemon(),
-        "doctor" => doctor(),
-        "status" => daemon_request("daemon.status", json!({})),
-        "windows" => handle_windows(&arguments[2..]),
-        _ => Err(CliFailure::new(
-            "invalid_argument",
-            "unknown Stage 2 dev command",
-        )),
-    }
+    Err(CliFailure::usage("unknown ADH command"))
 }
 
 fn handle_windows(arguments: &[std::ffi::OsString]) -> Result<Value, CliFailure> {
@@ -461,254 +396,17 @@ fn handle_windows(arguments: &[std::ffi::OsString]) -> Result<Value, CliFailure>
             Ok(json!({
                 "ok": true,
                 "dry_run": true,
-                "pipe_name": session.pipe_name(true),
+                "pipe_name": session.pipe_name(),
                 "acl": format!("D:P(A;;GA;;;{})", session.user_sid),
-                "steps": ["adh dev stop-daemon", "adh dev start-daemon"],
+                "steps": ["adh stop", "adh start"],
                 "requires_admin": false
             }))
         }
         _ => Err(CliFailure::new(
             "invalid_argument",
-            "unknown Stage 2 Windows command",
+            "unknown Windows command",
         )),
     }
-}
-
-fn build_status() -> Result<Value, CliFailure> {
-    let layout = InstallLayout::from_current_executable()
-        .map_err(|error| CliFailure::new("install_stable_binaries", error))?;
-    let binaries = [
-        layout.cli_path(),
-        layout.daemon_path(),
-        layout.driver_path(),
-        layout.python_worker_path(),
-    ];
-    Ok(json!({
-        "ok": binaries.iter().all(|path| path.is_file()),
-        "build_root": layout.install_root,
-        "binaries": binaries.iter().map(|path| json!({
-            "path": path,
-            "present": path.is_file()
-        })).collect::<Vec<_>>()
-    }))
-}
-
-fn install_windows() -> Result<Value, CliFailure> {
-    let source = InstallLayout::from_current_executable()
-        .map_err(|error| CliFailure::new("install_stable_binaries", error))?;
-    let session =
-        current_session_identity().map_err(|error| CliFailure::new("permission_denied", error))?;
-    let destination =
-        dev_install_root().map_err(|error| CliFailure::new("install_stable_binaries", error))?;
-    validate_dev_install_root(&destination)
-        .map_err(|error| CliFailure::new("install_stable_binaries", error))?;
-    let data = DataRoot::initialize(
-        data_root().map_err(|error| CliFailure::new("install_stable_binaries", error))?,
-    )
-    .map_err(|error| CliFailure::new("install_stable_binaries", error))?;
-    refuse_running_processes(&data, &session)?;
-
-    let staging = destination.with_file_name(format!("ADH Dev.staging-{}", std::process::id()));
-    if staging.exists() {
-        retry_sharing_violation(|| fs::remove_dir_all(&staging)).map_err(|error| {
-            CliFailure::new(
-                "install_stable_binaries",
-                format!("remove stale staging directory: {error}"),
-            )
-        })?;
-    }
-    fs::create_dir_all(staging.join("symbols"))
-        .map_err(|error| CliFailure::new("install_stable_binaries", error))?;
-    for name in [
-        "adh.exe",
-        "adhd.exe",
-        "adh-windows-driver.exe",
-        "adh-python-worker.exe",
-    ] {
-        copy_required(&source.install_root.join(name), &staging.join(name))?;
-    }
-    copy_directory_required(
-        &source.python_runtime_path(),
-        &staging.join("python-runtime"),
-    )?;
-    copy_directory_required(&source.install_root.join("skills"), &staging.join("skills"))?;
-    copy_required(
-        &source.manifest_path,
-        &staging.join(DEV_RUNTIME_MANIFEST_NAME),
-    )?;
-    for pdb in [
-        "adh.pdb",
-        "adhd.pdb",
-        "adh_windows_driver.pdb",
-        "adh_python_worker.pdb",
-    ] {
-        let source_pdb = source.install_root.join(pdb);
-        if source_pdb.is_file() {
-            fs::copy(&source_pdb, staging.join("symbols").join(pdb))
-                .map_err(|error| CliFailure::new("install_stable_binaries", error))?;
-        }
-    }
-    let mut activate_into_existing = false;
-    if destination.exists() {
-        match retry_sharing_violation(|| fs::remove_dir_all(&destination)) {
-            Ok(()) => {}
-            Err(error)
-                if matches!(error.raw_os_error(), Some(5) | Some(32))
-                    && directory_is_empty(&destination)? =>
-            {
-                activate_into_existing = true;
-            }
-            Err(error) => {
-                return Err(CliFailure::new(
-                    "install_stable_binaries",
-                    format!("remove previous install directory: {error}"),
-                ));
-            }
-        }
-    }
-    if !activate_into_existing {
-        fs::create_dir_all(&destination)
-            .map_err(|error| CliFailure::new("install_stable_binaries", error))?;
-    }
-    activate_staging_contents(&staging, &destination)?;
-    start_daemon()?;
-    doctor()
-}
-
-fn retry_sharing_violation(mut operation: impl FnMut() -> io::Result<()>) -> io::Result<()> {
-    const ATTEMPTS: usize = 40;
-    for attempt in 0..ATTEMPTS {
-        match operation() {
-            Ok(()) => return Ok(()),
-            Err(error) if error.raw_os_error() == Some(32) && attempt + 1 < ATTEMPTS => {
-                thread::sleep(Duration::from_millis(50));
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    unreachable!("the retry loop always returns on its final attempt")
-}
-
-fn directory_is_empty(path: &Path) -> Result<bool, CliFailure> {
-    fs::read_dir(path)
-        .map_err(|error| CliFailure::new("install_stable_binaries", error))?
-        .next()
-        .transpose()
-        .map(|entry| entry.is_none())
-        .map_err(|error| CliFailure::new("install_stable_binaries", error))
-}
-
-fn activate_staging_contents(staging: &Path, destination: &Path) -> Result<(), CliFailure> {
-    let entries = fs::read_dir(staging)
-        .map_err(|error| CliFailure::new("install_stable_binaries", error))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| CliFailure::new("install_stable_binaries", error))?;
-    for entry in entries {
-        let source = entry.path();
-        let target = destination.join(entry.file_name());
-        retry_sharing_violation(|| fs::rename(&source, &target)).map_err(|error| {
-            CliFailure::new(
-                "install_stable_binaries",
-                format!("activate staged payload {}: {error}", source.display()),
-            )
-        })?;
-    }
-    retry_sharing_violation(|| fs::remove_dir(staging)).map_err(|error| {
-        CliFailure::new(
-            "install_stable_binaries",
-            format!("remove activated staging directory: {error}"),
-        )
-    })
-}
-
-fn refuse_running_processes(
-    data: &DataRoot,
-    session: &adh_windows_bindings::SessionIdentity,
-) -> Result<(), CliFailure> {
-    let daemon_pid = data
-        .sessions()
-        .join(format!("daemon-{}.pid", session.terminal_session_id));
-    if pid_file_is_running(&daemon_pid)? {
-        return Err(CliFailure::new(
-            "processes_running",
-            "adhd.exe is still running; run `adh dev stop-daemon` first",
-        ));
-    }
-    let driver_status = data
-        .sessions()
-        .join(format!("driver-{}.json", session.terminal_session_id));
-    if driver_status.is_file() {
-        let value: Value = serde_json::from_slice(
-            &fs::read(&driver_status)
-                .map_err(|error| CliFailure::new("processes_running", error))?,
-        )
-        .map_err(|error| CliFailure::new("processes_running", error))?;
-        if let Some(pid) = value.get("pid").and_then(Value::as_u64) {
-            if process_is_running(pid as u32)
-                .map_err(|error| CliFailure::new("processes_running", error))?
-            {
-                return Err(CliFailure::new(
-                    "processes_running",
-                    "adh-windows-driver.exe is still running; stop the daemon first",
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn pid_file_is_running(path: &Path) -> Result<bool, CliFailure> {
-    if !path.is_file() {
-        return Ok(false);
-    }
-    let pid = fs::read_to_string(path)
-        .map_err(|error| CliFailure::new("processes_running", error))?
-        .trim()
-        .parse::<u32>()
-        .map_err(|error| CliFailure::new("processes_running", error))?;
-    process_is_running(pid).map_err(|error| CliFailure::new("processes_running", error))
-}
-
-fn copy_required(source: &Path, destination: &Path) -> Result<(), CliFailure> {
-    if !source.is_file() {
-        return Err(CliFailure::new(
-            "install_stable_binaries",
-            format!("required build artifact is missing: {}", source.display()),
-        ));
-    }
-    fs::copy(source, destination)
-        .map(|_| ())
-        .map_err(|error| CliFailure::new("install_stable_binaries", error))
-}
-
-fn copy_directory_required(source: &Path, destination: &Path) -> Result<(), CliFailure> {
-    if !source.is_dir() {
-        return Err(CliFailure::new(
-            "install_stable_binaries",
-            format!(
-                "required runtime directory is missing: {}",
-                source.display()
-            ),
-        ));
-    }
-    fs::create_dir_all(destination)
-        .map_err(|error| CliFailure::new("install_stable_binaries", error))?;
-    for entry in
-        fs::read_dir(source).map_err(|error| CliFailure::new("install_stable_binaries", error))?
-    {
-        let entry = entry.map_err(|error| CliFailure::new("install_stable_binaries", error))?;
-        let target = destination.join(entry.file_name());
-        if entry
-            .file_type()
-            .map_err(|error| CliFailure::new("install_stable_binaries", error))?
-            .is_dir()
-        {
-            copy_directory_required(&entry.path(), &target)?;
-        } else {
-            copy_required(&entry.path(), &target)?;
-        }
-    }
-    Ok(())
 }
 
 fn start_daemon() -> Result<Value, CliFailure> {
@@ -803,7 +501,6 @@ fn fallback_doctor(error: CliFailure) -> Result<Value, CliFailure> {
     })?;
     let manifest = RuntimeManifest::load(&layout.manifest_path)
         .map_err(|source| CliFailure::new("install_stable_binaries", source))?;
-    let development = layout.is_development();
     let session = current_session_identity().ok();
     let process_security = current_process_security().ok();
     let sandbox_denied = error.code == SANDBOX_IPC_DENIED;
@@ -827,11 +524,7 @@ fn fallback_doctor(error: CliFailure) -> Result<Value, CliFailure> {
     serde_json::to_value(DoctorReport {
         adh_version: manifest.adh_version,
         platform: Platform::Windows,
-        mode: if development {
-            DoctorMode::Dev
-        } else {
-            DoctorMode::Release
-        },
+        mode: DoctorMode::Release,
         ready: false,
         issues: vec![DoctorIssue {
             code: issue_code,
@@ -851,7 +544,7 @@ fn fallback_doctor(error: CliFailure) -> Result<Value, CliFailure> {
                 json!({
                     "reachable": false,
                     "transport": "windows_named_pipe",
-                    "pipe_name": session.as_ref().map(|value| value.pipe_name(development)),
+                    "pipe_name": session.as_ref().map(|value| value.pipe_name()),
                     "access_denied": sandbox_denied,
                     "connection_error": connection_error,
                 }),
@@ -892,39 +585,18 @@ fn daemon_request_with_timeout(
         .map_err(|error| CliFailure::new("install_stable_binaries", error))?;
     let session =
         current_session_identity().map_err(|error| CliFailure::new("permission_denied", error))?;
-    DaemonClient::new(&session, manifest.identity(), layout.is_development())
+    DaemonClient::new(&session, manifest.identity())
         .with_timeout(timeout_ms)
         .request(method, params)
         .map_err(map_client_error)
 }
 
 fn installed_layout() -> Result<InstallLayout, CliFailure> {
-    if let Ok(current) = InstallLayout::from_current_executable() {
-        if !current.is_development() {
-            return Ok(current);
-        }
-    }
-    let install_root =
-        dev_install_root().map_err(|error| CliFailure::new("install_stable_binaries", error))?;
-    let manifest_path = install_root.join(DEV_RUNTIME_MANIFEST_NAME);
-    if !manifest_path.is_file() {
-        return Err(CliFailure::new(
-            "install_stable_binaries",
-            "the Stage 2 dev payload is not installed",
-        ));
-    }
-    Ok(InstallLayout {
-        install_root,
-        data_root: data_root()
-            .map_err(|error| CliFailure::new("install_stable_binaries", error))?,
-        manifest_path,
-    })
+    InstallLayout::from_current_executable()
+        .map_err(|error| CliFailure::new("install_stable_binaries", error))
 }
 
 fn install_channel(layout: &InstallLayout) -> InstallChannel {
-    if layout.is_development() {
-        return InstallChannel::Dev;
-    }
     match std::env::var("ADH_INSTALL_CHANNEL").as_deref() {
         Ok("windows_npm") => InstallChannel::WindowsNpm,
         Ok("windows_installer") => InstallChannel::WindowsInstaller,

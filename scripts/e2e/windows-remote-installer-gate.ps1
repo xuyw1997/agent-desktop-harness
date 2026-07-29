@@ -91,11 +91,12 @@ $Doctor = (& $Adh doctor --json | Out-String) | ConvertFrom-Json
 if (-not $Doctor.ready -or $Doctor.install.install_channel -ne "windows_installer") {
     throw "remote installer Doctor gate failed"
 }
-& $Adh python --code "print('remote installer ok')" | Out-Null
+& $Adh run_python --code "print('remote installer ok')" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "remote installer embedded Python gate failed" }
-& $Adh dev smoke run --tier S0 --platform windows | Out-Null
+$SmokeScript = Join-Path $PSScriptRoot "..\windows\smoke.ps1"
+& $SmokeScript -AdhPath $Adh run --tier S0 --platform windows | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "remote installer S0 smoke failed" }
-$S1SmokeOutput = (& $Adh dev smoke run --tier S1 --platform windows | Out-String)
+$S1SmokeOutput = (& $SmokeScript -AdhPath $Adh run --tier S1 --platform windows | Out-String)
 $S1SmokeExitCode = $LASTEXITCODE
 if ($S1SmokeExitCode -ne 0) {
     Write-Host $S1SmokeOutput

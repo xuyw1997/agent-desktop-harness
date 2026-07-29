@@ -38,17 +38,12 @@ pub fn build_doctor_report(
     let worker_ready = runtime_ready && probe_worker(layout, &identity);
     let mut issues = Vec::new();
     let mut next_action = None;
-    let development = layout.is_development();
-    let install_channel = if development {
-        InstallChannel::Dev
-    } else {
-        match layout.release_install_channel().as_str() {
-            "windows_npm" => InstallChannel::WindowsNpm,
-            "windows_installer" => InstallChannel::WindowsInstaller,
-            _ => InstallChannel::WindowsZip,
-        }
+    let install_channel = match layout.release_install_channel().as_str() {
+        "windows_npm" => InstallChannel::WindowsNpm,
+        "windows_installer" => InstallChannel::WindowsInstaller,
+        _ => InstallChannel::WindowsZip,
     };
-    let release_integrity = release_integrity(layout, development);
+    let release_integrity = release_integrity(layout);
 
     if !session.interactive {
         issues.push(DoctorIssue {
@@ -92,7 +87,7 @@ pub fn build_doctor_report(
         if next_action.is_none() {
             next_action = Some("reinstall".into());
         }
-    } else if !development && release_integrity.unsigned_release_allowed {
+    } else if release_integrity.unsigned_release_allowed {
         issues.push(DoctorIssue {
             code: "release_unsigned".into(),
             severity: IssueSeverity::Warning,
@@ -121,7 +116,6 @@ pub fn build_doctor_report(
                 "daemon_signed": release_integrity.signatures[1],
                 "driver_signed": release_integrity.signatures[2],
                 "python_worker_signed": release_integrity.signatures[3],
-                "dev_unsigned_allowed": development,
                 "release_unsigned_allowed": release_integrity.unsigned_release_allowed,
                 "signing_status": release_integrity.signing_status,
                 "publisher": release_integrity.publisher,
@@ -186,7 +180,6 @@ pub fn build_doctor_report(
             "session_core_ready": true,
             "capability_pipe_ready": true
         },
-        "development_intermediate": false,
         "capture": {"last_probe": "not_run"},
         "accessibility": {"last_probe": "not_run"},
         "input": {"last_probe": "not_run"},
@@ -202,11 +195,7 @@ pub fn build_doctor_report(
     let report = DoctorReport {
         adh_version: identity.adh_version,
         platform: Platform::Windows,
-        mode: if development {
-            DoctorMode::Dev
-        } else {
-            DoctorMode::Release
-        },
+        mode: DoctorMode::Release,
         ready,
         issues,
         next_action,
@@ -231,18 +220,7 @@ struct ReleaseIntegrity {
     payload_manifest_valid: bool,
 }
 
-fn release_integrity(layout: &InstallLayout, development: bool) -> ReleaseIntegrity {
-    if development {
-        return ReleaseIntegrity {
-            ready: true,
-            signatures: [false; 4],
-            signing_status: "development".into(),
-            unsigned_release_allowed: false,
-            publisher: None,
-            timestamped: false,
-            payload_manifest_valid: false,
-        };
-    }
+fn release_integrity(layout: &InstallLayout) -> ReleaseIntegrity {
     let paths = [
         layout.cli_path(),
         layout.daemon_path(),
@@ -488,7 +466,7 @@ mod tests {
             manifest_path,
         };
 
-        let integrity = release_integrity(&layout, false);
+        let integrity = release_integrity(&layout);
         assert!(integrity.ready);
         assert!(integrity.unsigned_release_allowed);
         assert_eq!(integrity.signing_status, "unsigned");
@@ -501,7 +479,7 @@ mod tests {
             serde_json::to_vec(&payload).unwrap(),
         )
         .unwrap();
-        assert!(!release_integrity(&layout, false).ready);
+        assert!(!release_integrity(&layout).ready);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -512,13 +490,13 @@ mod tests {
             .unwrap()
             .as_nanos();
         let root = std::env::temp_dir().join(format!("adh-doctor-{unique}"));
-        let install_root = root.join("ADH Dev");
+        let install_root = root.join("Programs").join("ADH").join("payload");
         fs::create_dir_all(&install_root).unwrap();
         let data = DataRoot::initialize(root.join("data")).unwrap();
         let layout = InstallLayout {
             install_root: install_root.clone(),
             data_root: data.root().to_path_buf(),
-            manifest_path: install_root.join("runtime-manifest.dev.json"),
+            manifest_path: install_root.join("runtime-manifest.json"),
         };
         let manifest = RuntimeManifest {
             adh_version: "0.1.0".into(),
@@ -549,7 +527,7 @@ mod tests {
             &data,
             &manifest,
             &session,
-            &session.pipe_name(true),
+            &session.pipe_name(),
             Ok(driver),
         );
         assert!(!report.ready);
