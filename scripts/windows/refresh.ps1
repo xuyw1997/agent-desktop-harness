@@ -16,6 +16,7 @@ $LogRoot = Join-Path $RepoRoot ".adh-work\logs"
 $LogPath = Join-Path $LogRoot "refresh.log"
 $BuildStdoutPath = Join-Path $LogRoot "refresh-build.stdout.log"
 $BuildStderrPath = Join-Path $LogRoot "refresh-build.stderr.log"
+$BackupCleanupDeferred = $false
 
 function Assert-ProductChild([string]$Path) {
     $ResolvedProductRoot = (Resolve-Path -LiteralPath $ProductRoot).Path
@@ -82,7 +83,20 @@ try {
         & $Adh install agent --client codex --scope user
         if ($LASTEXITCODE -ne 0) { throw "ADH agent integration registration failed" }
     }
-    if (Test-Path -LiteralPath $Backup) { Remove-Item -LiteralPath $Backup -Recurse -Force }
+    if (Test-Path -LiteralPath $Backup) {
+        try {
+            Remove-Item -LiteralPath $Backup -Recurse -Force
+        } catch {
+            # Existing host-managed MCP processes may still be executing from
+            # the renamed payload. The new payload is already installed and
+            # verified, so cleanup must not turn a successful refresh into a
+            # rollback or terminate other active agent tasks.
+            $BackupCleanupDeferred = $true
+            Add-Content -LiteralPath $LogPath -Value (
+                "backup cleanup deferred for {0}: {1}" -f $Backup, $_.Exception.Message
+            )
+        }
+    }
 } catch {
     if (Test-Path -LiteralPath (Join-Path $InstallRoot "adh.exe") -PathType Leaf) {
         & (Join-Path $InstallRoot "adh.exe") stop | Out-Null
@@ -101,5 +115,7 @@ try {
     install_root = $InstallRoot
     payload_root = $PayloadRoot
     agent_registration_updated = [bool]$RegisterAgent
+    backup_cleanup_deferred = $BackupCleanupDeferred
+    backup_path = if ($BackupCleanupDeferred) { $Backup } else { $null }
     log = $LogPath
 } | ConvertTo-Json

@@ -31,6 +31,9 @@ def test_refresh_targets_only_the_formal_product_payload() -> None:
     assert "RedirectStandardError" in refresh
     assert "*>> $LogPath" not in refresh
     assert "$BuildExitCode = $BuildProcess.ExitCode" in refresh
+    assert "$BackupCleanupDeferred = $true" in refresh
+    assert "backup cleanup deferred" in refresh
+    assert "terminate other active agent tasks" in refresh
 
 
 def test_refresh_does_not_mutate_agent_registration_unless_requested() -> None:
