@@ -18,6 +18,7 @@ license = "Apache-2.0"
 [workspace.dependencies]
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.150"
+miniz_oxide = { version = "=0.8.9", default-features = false, features = ["with-alloc"] }
 adh-protocol = { path = "crates/adh-protocol" }
 adh-windows-bindings = { path = "crates/adh-windows-bindings" }
 windows = { version = "=0.58.0", features = [

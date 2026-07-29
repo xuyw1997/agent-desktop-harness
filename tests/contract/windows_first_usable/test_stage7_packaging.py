@@ -125,7 +125,12 @@ def test_self_contained_installer_embeds_exact_payload_and_detects_tampering(
     assert result["adh_version"] == "0.1.0"
     assert result["file_count"] == len(list(path for path in payload.rglob("*") if path.is_file()))
     assert result["stub_size"] == stub.stat().st_size
+    assert result["compression"] == "deflate"
+    assert result["compressed_payload_size"] < result["uncompressed_payload_size"]
     assert inspect_embedded_installer(installer) == result
+    second = stage7_root / "adh-0.1.0-windows-x64-installer-second.exe"
+    assert write_embedded_installer(payload, stub, second)["sha256"] == result["sha256"]
+    assert second.read_bytes() == installer.read_bytes()
     tampered = bytearray(installer.read_bytes())
     tampered[len(stub.read_bytes()) + 16] ^= 1
     installer.write_bytes(tampered)

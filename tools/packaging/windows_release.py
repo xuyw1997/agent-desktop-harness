@@ -5,9 +5,11 @@ import hashlib
 import json
 import os
 import struct
+import tempfile
 import time
 import tomllib
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -32,9 +34,11 @@ SKILL_REQUIRED_FILES = (
     "skills/adh/references/rpa-generation.md",
     "skills/adh/references/development-practice.md",
 )
-INSTALLER_BUNDLE_MAGIC = b"ADHBNDL1"
+INSTALLER_BUNDLE_MAGIC = b"ADHBNDL2"
 INSTALLER_FOOTER_MAGIC = b"ADHINST1"
 INSTALLER_FOOTER_SIZE = 56
+INSTALLER_BUNDLE_SCHEMA_VERSION = 2
+INSTALLER_BUNDLE_COMPRESSION = "deflate"
 WINGET_PACKAGE_IDENTIFIER = "ADHProject.ADH"
 
 
@@ -323,37 +327,48 @@ def write_embedded_installer(payload_root: Path, stub: Path, output: Path) -> di
     verify_payload(payload_root)
     if pe_machine(stub) != 0x8664:
         raise ValueError("installer stub is not an x64 PE image")
-    files = file_records(payload_root)
-    metadata = canonical_json(
-        {
-            "schema_version": 1,
-            "adh_version": project_version(),
-            "files": files,
-        }
-    )
     output.parent.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256()
-    with output.open("wb") as stream:
-        stub_bytes = stub.read_bytes()
-        stream.write(stub_bytes)
-        bundle_offset = stream.tell()
-
-        def write_bundle(value: bytes) -> None:
-            stream.write(value)
-            digest.update(value)
-
-        write_bundle(INSTALLER_BUNDLE_MAGIC)
-        write_bundle(struct.pack("<Q", len(metadata)))
-        write_bundle(metadata)
-        for path in relative_files(payload_root):
+    files = file_records(payload_root)
+    paths = relative_files(payload_root)
+    with tempfile.TemporaryFile() as compressed_payload:
+        for record, path in zip(files, paths, strict=True):
+            start = compressed_payload.tell()
+            compressor = zlib.compressobj(level=9, wbits=-zlib.MAX_WBITS)
             with path.open("rb") as source:
                 for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                    write_bundle(chunk)
-        bundle_length = stream.tell() - bundle_offset
-        stream.write(INSTALLER_FOOTER_MAGIC)
-        stream.write(struct.pack("<Q", bundle_offset))
-        stream.write(struct.pack("<Q", bundle_length))
-        stream.write(digest.digest())
+                    compressed_payload.write(compressor.compress(chunk))
+            compressed_payload.write(compressor.flush())
+            record["compressed_size"] = compressed_payload.tell() - start
+
+        metadata = canonical_json(
+            {
+                "schema_version": INSTALLER_BUNDLE_SCHEMA_VERSION,
+                "adh_version": project_version(),
+                "compression": INSTALLER_BUNDLE_COMPRESSION,
+                "files": files,
+            }
+        )
+        digest = hashlib.sha256()
+        with output.open("wb") as stream:
+            stub_bytes = stub.read_bytes()
+            stream.write(stub_bytes)
+            bundle_offset = stream.tell()
+
+            def write_bundle(value: bytes) -> None:
+                stream.write(value)
+                digest.update(value)
+
+            write_bundle(INSTALLER_BUNDLE_MAGIC)
+            write_bundle(struct.pack("<Q", len(metadata)))
+            write_bundle(metadata)
+            compressed_payload.seek(0)
+            for chunk in iter(lambda: compressed_payload.read(1024 * 1024), b""):
+                write_bundle(chunk)
+            bundle_length = stream.tell() - bundle_offset
+            stream.write(INSTALLER_FOOTER_MAGIC)
+            stream.write(struct.pack("<Q", bundle_offset))
+            stream.write(struct.pack("<Q", bundle_length))
+            stream.write(digest.digest())
     result = inspect_embedded_installer(output)
     if result["stub_size"] != len(stub_bytes):
         raise ValueError("installer stub boundary mismatch")
@@ -385,8 +400,33 @@ def inspect_embedded_installer(path: Path) -> dict[str, Any]:
         raise ValueError("installer metadata bounds are invalid")
     metadata = json.loads(bundle[16:metadata_end])
     records = _records_by_path(metadata.get("files"))
-    declared_bytes = sum(int(record["size"]) for record in records.values())
-    if metadata_end + declared_bytes != len(bundle):
+    if metadata.get("schema_version") != INSTALLER_BUNDLE_SCHEMA_VERSION:
+        raise ValueError("unsupported installer payload schema")
+    if metadata.get("compression") != INSTALLER_BUNDLE_COMPRESSION:
+        raise ValueError("unsupported installer payload compression")
+    uncompressed_bytes = 0
+    compressed_bytes = 0
+    for record in records.values():
+        size = record.get("size")
+        compressed_size = record.get("compressed_size")
+        digest = record.get("sha256")
+        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+            raise ValueError("installer payload file size is invalid")
+        if (
+            isinstance(compressed_size, bool)
+            or not isinstance(compressed_size, int)
+            or compressed_size <= 0
+        ):
+            raise ValueError("installer payload compressed file size is invalid")
+        if (
+            not isinstance(digest, str)
+            or len(digest) != 64
+            or any(value not in "0123456789abcdef" for value in digest)
+        ):
+            raise ValueError("installer payload file checksum is invalid")
+        uncompressed_bytes += size
+        compressed_bytes += compressed_size
+    if metadata_end + compressed_bytes != len(bundle):
         raise ValueError("installer bundle data length does not match metadata")
     return {
         "ok": True,
@@ -395,6 +435,9 @@ def inspect_embedded_installer(path: Path) -> dict[str, Any]:
         "file_count": len(records),
         "stub_size": offset,
         "bundle_size": length,
+        "compression": INSTALLER_BUNDLE_COMPRESSION,
+        "uncompressed_payload_size": uncompressed_bytes,
+        "compressed_payload_size": compressed_bytes,
         "sha256": sha256_file(path),
     }
 
