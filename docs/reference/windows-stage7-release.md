@@ -4,7 +4,7 @@ Stage 7 produces one canonical Windows x64 payload distributed through a portabl
 
 The canonical payload includes the `skills/adh` agent reference skill. ZIP and
 installer, WinGet, ZIP, and npm consumers receive the same skill files covered by the payload manifest and
-SBOM; `adh dev install-windows --user` copies them to the stable install root.
+SBOM; `scripts\windows\refresh.cmd` installs the verified payload to the stable product root.
 The payload also includes the Stage 8 daemon-owned persistent worker and native
 noninteractive CLI fast path. Package verification must exercise separate CLI
 processes that preserve the same session, worker generation, and globals.

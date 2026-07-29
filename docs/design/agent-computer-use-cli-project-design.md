@@ -265,7 +265,7 @@ agent-computer-use-windows-python-execution-design.md
 agent-computer-use-python-runtime-packaging-design.md
 agent-computer-use-windows-runtime-design.md
 agent-computer-use-windows-dispatch-design.md
-agent-computer-use-windows-dev-release-design.md
+agent-computer-use-windows-single-runtime-design.md
 ```
 
 ### 3.3 仓库结构
@@ -846,7 +846,7 @@ agent-computer-use-windows-platform-design.md
 agent-computer-use-windows-python-execution-design.md
 agent-computer-use-windows-runtime-design.md
 agent-computer-use-windows-dispatch-design.md
-agent-computer-use-windows-dev-release-design.md
+agent-computer-use-windows-single-runtime-design.md
 ```
 
 ### 10.4 平台能力如何暴露给 agent

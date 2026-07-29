@@ -22,14 +22,14 @@
   - pinned CPython 3.12 来源、trusted 模型、固定 environment、跨渠道 layout、SBOM 与更新 gate。
 - `agent-computer-use-windows-dispatch-design.md`
   - background / foreground contract、action rung、silent-drop 矩阵、坐标空间、dispatch 日志。
-- `agent-computer-use-windows-dev-release-design.md`
-  - dev identity、doctor/repair、Windows smoke、release artifacts、签名与 CI gate。
+- `agent-computer-use-windows-single-runtime-design.md`
+  - 单 runtime identity、doctor/repair、Windows smoke、release artifacts、签名与 CI gate。
 
 Windows 端采用固定架构：
 
 ```text
-CLI adh python ─┐
-                ├→ Python Execution Service
+CLI run_python ─┐
+               ├→ Python Execution Service
 MCP run_python ─┘
         ↓
 adh-python-worker.exe (trusted Python orchestration)
@@ -54,7 +54,7 @@ Windows 没有 macOS TCC app bundle 权限模型。Windows 稳定身份由签名
 
 ## 1. Windows capability / SDK 方法表
 
-Windows platform capabilities 以 `native/windows/crates/adh-protocol/capabilities.yaml` registry 为唯一事实源；本节表格和显示数量由 generator 自动产生，不把手写数量作为 contract。CI 对 registry、Rust router、Python SDK inventory 与生成文档执行 API inventory diff。CLI 通过 `adh python`、MCP 通过 `start_session` / `run_python` / `reset_python` / `close_session` 对等复用同一 Execution Service，agent 在 cell 中调用 `computer.*`。capability 名和语义固定，底层 action path 由 `adh-windows-driver.exe` 自动选择并写入日志；CLI 不提供 expert 单动作层。
+Windows platform capabilities 以 `native/windows/crates/adh-protocol/capabilities.yaml` registry 为唯一事实源；本节表格和显示数量由 generator 自动产生，不把手写数量作为 contract。CI 对 registry、Rust router、Python SDK inventory 与生成文档执行 API inventory diff。CLI 与 MCP 通过同名的 `start_session` / `run_python` / `reset_python` / `close_session` 对等复用同一 Execution Service，agent 在 cell 中调用 `computer.*`。capability 名和语义固定，底层 action path 由 `adh-windows-driver.exe` 自动选择并写入日志；CLI 不提供 expert 单动作层。
 
 ### 1.1 基础状态工具
 
@@ -437,11 +437,11 @@ Data:
 
 portable ZIP、npm 和未来 MSI 使用相同 sibling layout。ZIP 的 `install_root` 是解压目录，npm 是 package platform runtime root，MSI 才默认是 `C:\Program Files\ADH`。`DoctorReport.install` 必须报告真实 `install_channel`、`install_root` 和 `runtime_id`；cwd、PATH 或 npm shim 位置不得改变 runtime identity。
 
-### 4.2 dev identity
+### 4.2 单一安装 identity
 
 ```text
 Install path:
-  %LOCALAPPDATA%\ADH Dev
+  %LOCALAPPDATA%\Programs\ADH\payload
 Executables:
   adh.exe
   adh-python-worker.exe
@@ -450,7 +450,7 @@ Executables:
 Embedded Python:
   python-runtime\
 Pipe:
-  \\.\pipe\adh-dev-session-{user-sid}-{terminal-session-id}
+  \\.\pipe\adh-session-{user-sid}-{terminal-session-id}
 Logs:
   <ADH_DATA_ROOT>\logs
 Data:
@@ -459,42 +459,32 @@ Data:
 
 ### 4.3 权限边界
 
-| 权限边界 | release 规则 | dev 规则 | 验证方式 |
-|---|---|---|---|
-| Named pipe ACL | 只允许当前 user SID 和 Administrators | 只允许当前 user SID | pipe ACL probe |
-| Integrity level | medium integrity 操作 medium/low windows | medium integrity 操作 medium/low windows | token integrity probe |
-| Elevated windows | 不跨 UIPI 操作 elevated windows | 不跨 UIPI 操作 elevated windows | UIPI diagnostic |
-| UIAccess | M0-M4 不启用 | M0-M4 不启用 | manifest/signature probe |
-| Interactive desktop | 必须在 `WinSta0\Default` | 必须在 `WinSta0\Default` | desktop probe |
-| RDP session | 支持当前交互 RDP session | 支持当前交互 RDP session | session probe |
-| Agent Python worker | current-user trusted Python；host/OS 决定文件、网络、进程能力；Job Object 仅做生命周期管理 | 同 release，允许额外诊断日志 | trusted runtime + timeout/crash cleanup probe |
+| 权限边界 | 产品规则 | 验证方式 |
+|---|---|---|
+| Named pipe ACL | 只允许当前 user SID | pipe ACL probe |
+| Integrity level | medium integrity 操作 medium/low windows | token integrity probe |
+| Elevated windows | 不跨 UIPI 操作 elevated windows | UIPI diagnostic |
+| UIAccess | M0-M4 不启用 | manifest/signature probe |
+| Interactive desktop | 必须在 `WinSta0\Default` | desktop probe |
+| RDP session | 支持当前交互 RDP session | session probe |
+| Agent Python worker | current-user trusted Python；host/OS 决定文件、网络、进程能力；Job Object 仅做生命周期管理 | trusted runtime + timeout/crash cleanup probe |
 
 ### 4.4 权限命令
-
-release：
 
 ```bash
 adh doctor
 adh doctor --json
-adh windows permission status --json
-adh windows driver status --json
-```
-
-dev：
-
-```bash
-adh dev doctor
-adh dev windows driver-status
-adh dev windows restart-driver
+adh windows driver-status --json
+adh windows restart-driver
 ```
 
 Windows 不提供 `grant` 语义。Windows 遇到权限边界时输出 `next_action`，让用户选择同完整性级别运行、以管理员启动目标 app、或以管理员启动 ADH。
 
-Windows dev / release 的 doctor、repair、smoke 和签名 gate 见 `agent-computer-use-windows-dev-release-design.md`。
+Windows 单 runtime 的 doctor、repair、smoke 和签名 gate 见 `agent-computer-use-windows-single-runtime-design.md`。
 
 ## 5. Windows 启动技术
 
-### 5.1 release 启动
+### 5.1 产品 runtime 启动
 
 ```text
 adh.exe
@@ -505,7 +495,7 @@ adh.exe
   → driver returns ready status
 ```
 
-release 启动失败时的处理：
+产品 runtime 启动失败时的处理：
 
 | 失败 | next_action |
 |---|---|
@@ -515,24 +505,6 @@ release 启动失败时的处理：
 | driver 崩溃 | `restart_driver` |
 | 非交互 session | `run_in_interactive_session` |
 | 目标窗口更高完整性 | `run_target_at_same_integrity` 或 `restart_adh_as_admin` |
-
-### 5.2 dev 启动
-
-```text
-adh dev ...
-  → find %LOCALAPPDATA%\ADH Dev\adhd.exe
-  → connect \\.\pipe\adh-dev-session-{user-sid}-{terminal-session-id}
-  → start dev driver if needed
-```
-
-dev 启动失败时的处理：
-
-| 失败 | next_action |
-|---|---|
-| dev binaries 缺失 | `adh dev build-windows` |
-| dev daemon 未运行 | `adh dev windows restart-daemon` |
-| dev driver 崩溃 | `adh dev windows restart-driver` |
-| pipe ACL 错误 | `adh dev windows repair-pipe` |
 
 ## 6. Windows observe 与 capture 技术
 

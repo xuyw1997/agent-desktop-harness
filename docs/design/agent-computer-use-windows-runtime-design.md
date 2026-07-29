@@ -16,7 +16,7 @@
 Windows 端固定为四层 runtime：
 
 ```text
-CLI code adapter: adh python ─┐
+CLI code adapter: adh run_python ─┐
                               ├─ PythonExecutionService
 MCP adapter: run_python ──────┘
         ├─ cell compiler / serializer / fixed environment / session client facade
@@ -45,7 +45,7 @@ Robot keyword adapter ──────→ adh.sdk.Computer → adhd.exe
 
 - CLI、MCP、Robot library 不直接调用 UIA、Win32、WGC、SendInput。
 - CLI 与 MCP 是对等 adapter；两者都依赖 `PythonExecutionService`，不得互相调用、启动或解析对方 transport。
-- `adh python` 与 MCP `start_session` / `run_python` / `reset_python` / `close_session` 共享 cell compiler、fixed environment resolver、serializer、daemon session protocol、timeout 和 CellResult contract。
+- CLI 与 MCP 的 `start_session` / `run_python` / `reset_python` / `close_session` 共享 cell compiler、fixed environment resolver、serializer、daemon session protocol、timeout 和 CellResult contract。
 - `adhd.exe` 是 unified session registry、session → worker mapping、top-level execution lease 与 worker generation 的唯一 owner；PythonExecutionService 只提供 transport-neutral facade。cell 持有 lease 时，只允许携带当前 cell capability/correlation 的 child `computer.*` 受控重入；外部 SDK/Robot、第二个 cell、reset/close 立即 `session_busy`，不排队。
 - Robot 不执行 cell，直接复用 `adh.sdk.Computer`；CLI 不提供单动作桌面命令。
 - agent Python 不在 MCP、daemon 或 driver 进程内执行；只在 trusted、可终止的 worker 中执行。worker 是生命周期边界，不是安全 sandbox。
@@ -259,7 +259,7 @@ adh/
 - 连接当前 user SID 对应 named pipe。
 - 发送稳定 protocol command。
 - 把 daemon 返回转成共享 `Observation` / `ActionResult` 模型。
-- 将 `adh dev smoke` 与 Windows real app case 串起来。
+- 将 `scripts/windows/smoke.cmd` 与 Windows real app case 串起来。
 
 `adh/sdk` 负责：
 
@@ -326,7 +326,7 @@ Named pipe 同时绑定 user SID 与 Windows Terminal Session ID，避免同一�
 
 ```text
 release: \\.\pipe\adh-session-{user-sid}-{terminal-session-id}
-dev:     \\.\pipe\adh-dev-session-{user-sid}-{terminal-session-id}
+all channels: \\.\pipe\adh-session-{user-sid}-{terminal-session-id}
 ```
 
 daemon singleton scope 是 `(user_sid, terminal_session_id)`。client 必须验证 server process 位于预期 interactive session；跨 session 重连不得静默发生。若无法获得唯一 interactive session，DoctorReport 返回 `run_in_interactive_session`。
@@ -412,4 +412,4 @@ Windows 的阶段依赖、backlog ID、crate/Python module 映射、测试和完
 - Python cell、worker 安全、共享 SDK 和 Robot/RPA 映射：见 `agent-computer-use-windows-python-execution-design.md`。
 - Python runtime 来源、版本、trusted 模型和跨渠道 packaging：见 `agent-computer-use-python-runtime-packaging-design.md`。
 - background / foreground dispatch、silent-drop、坐标协议：见 `agent-computer-use-windows-dispatch-design.md`。
-- Windows dev install、release packaging、smoke gate：见 `agent-computer-use-windows-dev-release-design.md`。
+- Windows 单 runtime refresh、release packaging、smoke gate：见 `agent-computer-use-windows-single-runtime-design.md`。

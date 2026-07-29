@@ -20,7 +20,7 @@ backlog 中列出的代码位置是规范性目标路径；目录尚不存在时
 Stage 1–6 完成 Windows M2 Python code-first first usable；Stage 7 完成 Windows x64 packaging alpha；Stage 8 修复并锁定以 CLI 为主入口的跨进程 persistent session、daemon-owned worker 与 native fast path；Stage 9–12 补齐公共动作合同、Codex transport、sandbox diagnostics、bounded output 和 app discovery；Stage 13 交付 agent-authored RPA coding/debugging loop。最终用户入口固定为：
 
 ```text
-CLI: adh python
+CLI: adh start_session / run_python / reset_python / close_session
 MCP: start_session / run_python / reset_python / close_session
 ```
 
@@ -138,7 +138,7 @@ adh_version + runtime_id exact-match validator
 | W2.5 | 实现 daemon-owned data root、event/artifact path allocation skeleton | `event_log_writer.rs`、`artifact_store.rs` | 所有可写路径位于 `<ADH_DATA_ROOT>`，禁止写 install root |
 | W2.6 | 接入真实 Windows client/platform adapter | `adh/ipc/windows_client.py`、`adh/platforms/windows.py` | daemon unavailable、timeout、identity mismatch |
 | W2.7 | 实现 canonical Windows DoctorReport、public API readiness 和 native dev lifecycle commands | daemon `doctor_command.rs`、native `adh.exe` | native-only 为 `ready=false` + `embedded_runtime_not_staged` + `repair_python_runtime`；restart/repair dry-run |
-| W2.8 | 实现 dev build/install/start/stop 的最小闭环 | native `adh.exe`、`scripts/dev/windows/` | 显式 stop 后清空并完整安装 `%LOCALAPPDATA%\ADH Dev` native payload、进程启动、pipe probe；运行中拒绝覆盖；无系统 Python |
+| W2.8 | 实现 product-shaped build/refresh/start/stop 的最小闭环 | native `adh.exe`、`scripts/windows/` | 显式 stop 后用 staging/backup 替换 `%LOCALAPPDATA%\Programs\ADH\payload`、进程启动、pipe probe；失败回滚；无系统 Python |
 | W2.9 | 实现 registry 的最小 `runner_probe` executor | `adh/smoke_runner.py`、现有 `adh/smoke_registry.py` | `fixture=none`、timeout、cleanup、machine-readable result、`S0-02` |
 | W2.10 | 实现 daemon unified session registry 与 top-level execution lease skeleton | daemon `session_registry.rs`、protocol | create/attach/close、SDK/Robot 顶层调用原子 acquire/release、busy 立即失败且不排队、daemon restart 后 `session_not_found`；暂不启动 Python worker |
 | W2.11 | 建立 native dev diagnostics 与 crash evidence | Rust build config、daemon diagnostics、`<ADH_DATA_ROOT>` | `adh.exe`/`adhd.exe`/`adh-windows-driver.exe` PDB mapping、Rust backtrace、minidump、debug/release identity |
@@ -146,19 +146,19 @@ adh_version + runtime_id exact-match validator
 ### 5.3 产物
 
 ```text
-%LOCALAPPDATA%\ADH Dev\adh.exe
-%LOCALAPPDATA%\ADH Dev\adhd.exe
-%LOCALAPPDATA%\ADH Dev\adh-windows-driver.exe
-\\.\pipe\adh-dev-session-{user-sid}-{terminal-session-id}
-adh dev doctor --json
+%LOCALAPPDATA%\Programs\ADH\payload\adh.exe
+%LOCALAPPDATA%\Programs\ADH\payload\adhd.exe
+%LOCALAPPDATA%\Programs\ADH\payload\adh-windows-driver.exe
+\\.\pipe\adh-session-{user-sid}-{terminal-session-id}
+adh doctor --json
 ```
 
-Stage 2 必须让 DoctorReport 报告 `ready=false`、`python_runtime.mode=unavailable`、error issue `embedded_runtime_not_staged` 和 `next_action="repair_python_runtime"`，且不得广告 `adh python` / MCP `run_python` ready。`S0-02` 只证明 native daemon/driver/pipe readiness，不代表产品 M2 ready。
+历史 Stage 2 native-only payload 必须让 DoctorReport 报告 `ready=false`、`python_runtime.mode=unavailable`、error issue `embedded_runtime_not_staged` 和 `next_action="repair_python_runtime"`，且不得广告 CLI/MCP `run_python` ready。`S0-02` 只证明 native daemon/driver/pipe readiness，不代表产品 M2 ready。
 
 ### 5.4 Exit gate
 
-- `adh dev install-windows --user` 能在旧进程已停止后完整安装并启动 daemon/driver skeleton；进程仍运行时明确拒绝覆盖。
-- `adh dev doctor --json` 符合 `DoctorReport` reference。
+- `scripts\windows\refresh.cmd` 能在旧进程已停止后原子替换并启动 daemon/driver skeleton，失败时恢复上一 payload。
+- `adh doctor --json` 符合 `DoctorReport` reference。
 - daemon/driver/CLI 的 `adh_version` 与 provisional dev `runtime_id` 一致。
 - named pipe ACL、同 SID 双 Terminal Session、driver crash/restart 和非交互 session tests 通过。
 - canonical `S0-02` 在 Windows 上通过。
@@ -169,7 +169,7 @@ Stage 2 必须让 DoctorReport 报告 `ready=false`、`python_runtime.mode=unava
 
 通过 direct SDK developer harness 打通 `Computer.list_windows()`、`get_window()`、`launch_app()` 与 `observe()`，对真实 Notepad 返回 UIA tree、截图和 daemon-owned snapshot/artifact。
 
-Stage 3–4 的 direct SDK harness 可以由开发 Python 3.12 运行，但它只用于 SDK/native integration test，不是 agent execution channel，也不得因此把 `adh python` 或 MCP `run_python` 报告为 ready。
+Stage 3–4 的 direct SDK harness 可以由仓库 Python 3.12 运行，但它只用于 SDK/native integration test，不是 agent execution channel，也不得因此把 CLI/MCP `run_python` 报告为 ready。
 
 ### 6.2 Backlog
 
@@ -260,7 +260,7 @@ Stage 5 拆成两个可独立验收的工作包：`5A` 只依赖 Stage 1，负�
 | W5.7 (5A) | 实现 runtime manifest、notices 与 runtime identity 生成器 | `tools/packaging/runtime_manifest.py` | 五个锁定输入的 canonical hash 确定性、字段顺序无关、无 manifest 自引用、可复现输出 |
 | W5.8 (5A) | 构建真实 `adh-python-worker.exe` thin launcher | `native/windows/crates/adh-python-worker-launcher/` | `CreateProcessW` 启动 sibling `python.exe -I`/固定 module；专用 control handles 与用户 stdio 分离且 control 不传给子进程；exit/Job Object；runtime identity 固定；worker PDB mapping 与 Python traceback path |
 | W5.9 (5B) | 实现 `adh.exe` 到 embedded Python adapter 的固定桥接 | CLI native launcher、embedded `adh` package | `CreateProcessW`、argv/stdin/stdout/stderr、exit code、Ctrl-C、Unicode、cwd；不加载 `python312.dll` 或调用系统 Python |
-| W5.10 (5B) | 完整 dev install 与 Stage 5 readiness probe | native `adh dev install-windows --user`、Doctor | 安装四个 EXE/runtime/manifest，worker/session probe；已有 ADH-owned process 未停止时拒绝覆盖；中间态整体 `ready=false` + `python_execution_service_not_staged` |
+| W5.10 (5B) | 完整 product-shaped payload 与 Stage 5 readiness probe | `scripts/windows/refresh.cmd`、Doctor | 安装四个 EXE/runtime/manifest，worker/session probe；已有 ADH-owned process 先停止；替换或启动失败时回滚 |
 
 ### 8.3 Runtime 布局
 
@@ -291,7 +291,7 @@ base runtime 运行时只读；pycache、temp、session artifact 和 Robot outpu
 - CLI/daemon/driver/worker/runtime manifest 报告同一 `adh_version + runtime_id`。
 - daemon 已拥有统一 session/worker core：每 session 最多一个 worker，同 session 不排队 cell，running 时返回 `session_busy`。
 - Stage 5 Doctor 可以证明 runtime/worker/session core ready，但产品整体保持 `ready=false`，直到 Stage 6 adapter/conformance 完成。
-- `%LOCALAPPDATA%\ADH Dev` 的完整 dev install 可重复执行；若旧进程仍在运行则明确拒绝，不做隐式覆盖。
+- `%LOCALAPPDATA%\Programs\ADH\payload` 的完整 refresh 可重复执行；替换前显式停止旧进程，并以 staging/backup 保证失败回滚。
 - `S1-06` 的 runtime assertions 可通过 worker integration harness；canonical runner 在 Stage 6 接入。
 
 ## 9. Stage 6：Python Execution Service、CLI/MCP 与 Canonical Smoke
@@ -333,10 +333,10 @@ base runtime 运行时只读；pycache、temp、session artifact 和 Robot outpu
 以下命令必须使用同一个 embedded runtime 和 Execution Service：
 
 ```powershell
-adh python --code "computer.observe(computer.get_window(app='Notepad'))"
-adh dev run_python --file tests/smoke/scripts/S1-03.py
-adh dev smoke run --tier S0 --platform windows
-adh dev smoke run --tier S1 --platform windows
+adh run_python --code "computer.observe(computer.get_window(app='Notepad'))"
+scripts/windows/smoke.cmd run S1-03 --platform windows
+scripts/windows/smoke.cmd run --tier S0 --platform windows
+scripts/windows/smoke.cmd run --tier S1 --platform windows
 ```
 
 MCP 默认 tool inventory 必须且只能包含：
@@ -418,20 +418,21 @@ build payload + runtime-manifest
 
 Stage 5B/W5.4 与 Stage 6/W6.3 的规范要求 `adhd.exe` 成为 session registry、session → worker mapping、top-level execution lease、worker generation 与 worker lifecycle 的唯一事实源；每个 persistent session 必须由 daemon 监督唯一 `adh-python-worker.exe`，Python globals 必须跨 adapter 进程存活。
 
-当前实现没有满足该合同：daemon 已有 session/lease、capability registry 与 worker supervisor 骨架，但 `adh/python_runtime/worker_manager.py` 仍在每个 CLI/MCP adapter 进程内创建 `TrustedWorker`、保存 globals、生成 cell id、处理 timeout 并写 cell event。`adh python --session <id>` 只能重新 attach daemon session identity，随后仍在新 adapter 进程中创建新 worker；现有测试只复用同一个 `PythonExecutionService` 对象，无法证明两个独立 CLI 进程复用 globals。Stage 8 必须修复事实源偏移，而不是只缓存或重复传递 `session_id`。
+Stage 8 已把 session/lease、worker supervisor、globals、cell id、timeout 与 cell event 的事实源收敛到 daemon。`adh run_python --session-id <id>` 只 attach daemon session identity；多个独立 CLI 进程复用同一 worker 与 globals，合同测试验证 worker pid/generation。
 
 Stage 8 的用户目标是：
 
 ```powershell
-adh python --code "value = 40"
-adh python --code "value += 2; value"
+adh run_python --code "value = 40"
+adh run_python --code "value += 2; emit(value)"
 # 两次是独立 adh.exe 进程，但返回相同 session_id/worker_generation，第二次结果为 42
 
-adh python session current
-adh python session reset
-adh python session close
+adh reset_python
+adh close_session
 
-adh python --ephemeral --file one-shot.py
+adh start_session
+adh run_python --file one-shot.py
+adh close_session
 ```
 
 无 `--session` 的 `--code` / `--file` 默认使用 daemon-scoped current CLI session，不存在时惰性创建；`--session <id>` 使用显式 persistent session；只有 `--ephemeral` 创建、执行并关闭一次性 session。current CLI session 按 `(user_sid, terminal_session_id, development/release identity)` 隔离，由 daemon 保存指针，不写入项目目录或依赖父 shell 环境。daemon restart 后 current 指针与 session registry 一起消失；下一次隐式调用创建新 session，显式旧 id 返回 `session_not_found`。
@@ -447,7 +448,7 @@ adh python --ephemeral --file one-shot.py
 | W8.5 | 把 lease、timeout、crash 与 canonical cell event 移到 daemon | `python_session.rs`、`python_worker_supervisor.rs`、`event_log_writer.rs`、`request_router.rs` | 同 session 第二 cell/reset/close 立即 `session_busy` 且不排队；timeout/crash 撤销 capability、清 lease、推进 generation；不自动重放；event ordering/redaction/durability |
 | W8.6 | 将 Python `PythonExecutionService`/`WorkerManager` 改为无权威状态的 daemon client facade | `adh/python_runtime/execution_service.py`、`worker_manager.py` | adapter 不创建 `TrustedWorker`、不保存 session map/globals、不过滤成第二套 lease/event owner；两个独立 facade attach 后看到同一 globals |
 | W8.7 | 实现 current CLI session 与完整 lifecycle UX | `adh/cli.py`、daemon session registry/protocol | `--code/--file` 默认 current；`--session` 显式隔离；`--ephemeral` 无遗留；`session start/current/use/list/reset/close` 语义和 JSON 输出稳定 |
-| W8.8 | 在 Rust `adh.exe` 中实现 `adh python` native fast path，直接调用 daemon protocol | `adh-cli/src/main.rs`、`adh-daemon/src/client.rs`、`adh-protocol` | code/file/timeout/session/ephemeral/emitted/stdout/stderr/exit code parity；运行 cell 时不启动 embedded Python adapter，用户 Python 仍只在固定 worker runtime 执行 |
+| W8.8 | 在 Rust `adh.exe` 中实现四个 execution command 的 native fast path，直接调用 daemon protocol | `adh-cli/src/main.rs`、`adh-daemon/src/client.rs`、`adh-protocol` | code/file/timeout/session/emitted/stdout/stderr/exit code parity；运行 cell 时不启动 embedded Python adapter，用户 Python 仍只在固定 worker runtime 执行 |
 | W8.9 | 建立真实跨进程 persistent-session conformance | `tests/contract/python_sessions/`、`tests/integration/windows/`、`tests/contract/python_adapters/` | 至少三个独立 `adh.exe` 进程复用同一 session id、worker PID、generation 和 globals；测试能在旧 adapter-local 实现上失败 |
 | W8.10 | 加入 CLI 性能与输出回归门槛 | Windows integration benchmark、smoke runner | warm no-op 外层 overhead 当前开发机目标 P50 < 1s，12-cell workflow 相比修复前约 84s 外层开销至少下降 5 倍；结果体不无意重复 observation/artifact 大对象 |
 | W8.11 | 同步 dev/release payload、Doctor、CLI 文档和分发 skill | dev/release scripts、Doctor、README、`skills/adh/` | 四 EXE/runtime identity 一致；stable install path；ZIP/npm/dev install 均包含新 daemon/CLI/worker；skill 明确 start/reuse/reset/close 与 `--ephemeral` |
@@ -477,15 +478,12 @@ adh python --ephemeral --file one-shot.py
 以下独立进程序列必须通过：
 
 ```powershell
-adh python session close  # 没有 current 时允许返回稳定的 no-current 结果
-adh python --code "value = 40"
-adh python --code "value += 2; value"
-adh python --code "value"
-adh python session current
-adh python session reset
-adh python --code "'value' in globals()"
-adh python session close
-adh python --ephemeral --code "6 * 7"
+adh start_session
+adh run_python --code "value = 40"
+adh run_python --code "value += 2; emit(value)"
+adh reset_python
+adh run_python --code "emit('value' in globals())"
+adh close_session
 ```
 
 必须证明：
@@ -507,7 +505,7 @@ Stage 8 gate 通过后，才可以恢复“Stage 5/6 persistent worker 已完整
 状态：`gate_passed`。
 
 - daemon 已成为 session、worker、generation、cell lease、capability 和 canonical cell event 的唯一 owner；Python adapter 仅保留无状态 client facade。
-- `adh python --code/--file/session` 已走 Rust native fast path；默认 current、显式 `--session`、`--ephemeral`、reset/close/timeout/exit-code 合同已落地。
+- `adh start_session/run_python/reset_python/close_session` 已走 Rust native fast path；默认 current、显式 `--session-id`、reset/close/timeout/exit-code 合同已落地。
 - 五项真实 Windows 集成测试使用独立 `adh.exe` 进程验证了 session id、worker PID、generation、globals、reset、ephemeral、timeout recovery 和 `session_busy` 不排队。
 - 当前开发机 12-cell warm benchmark 为 P50 `149.37ms`、workflow `2474.10ms`，相对修复前约 `84000ms` 外层开销提升 `33.95x`；机器可读证据写入 `.adh-dev/logs/stage8-cli-benchmark.json`。
 - Python 项目测试 `66 passed, 7 skipped`；Windows contract gate `60 passed`；Rust workspace 的 daemon/protocol/bindings/driver 测试全部通过。
@@ -695,8 +693,8 @@ cargo fmt --manifest-path native/windows/Cargo.toml --check
 cargo clippy --manifest-path native/windows/Cargo.toml --workspace --all-targets -- -D warnings
 cargo test --manifest-path native/windows/Cargo.toml --workspace
 python -m pytest
-adh dev smoke validate
-adh dev smoke docs --check
+scripts/windows/smoke.cmd validate
+scripts/windows/smoke.cmd docs --check
 ```
 
 6. protocol/API 变更附 Rust/Python golden fixture 和 API inventory diff。

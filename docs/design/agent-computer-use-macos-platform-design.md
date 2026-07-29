@@ -13,7 +13,7 @@
 macOS 端采用固定架构：
 
 ```text
-CLI adh python ─┐
+CLI adh run_python ─┐
                 ├→ Python Execution Service → trusted worker
 MCP run_python ─┘                         ↓
                                    local IPC

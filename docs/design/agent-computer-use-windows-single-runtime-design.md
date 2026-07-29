@@ -1,6 +1,6 @@
 # ADH Windows 单 Runtime 与仓库工作流设计
 
-状态：Windows alpha 现行设计。文件名为历史兼容保留；ADH 已没有 dev runtime。
+状态：Windows alpha 现行设计。ADH 只有一套正式 runtime。
 
 ## 1. 决策
 

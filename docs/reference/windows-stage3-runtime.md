@@ -1,4 +1,4 @@
-# Windows Stage 3 observe development runtime
+# Windows Stage 3 observe runtime history
 
 Stage 3 extends the user/session-scoped Windows native runtime with the direct
 SDK vertical slice:
@@ -28,7 +28,7 @@ The Stage 3 integration gate uses a real Notepad fixture and verifies all four
 `include_screenshot` / `include_tree` combinations. Its stable fixture remains
 under `<ADH_DATA_ROOT>\fixtures` so Notepad session restore never references a
 deleted temporary file. Run it only after building and installing the fixed
-Windows dev payload:
+Windows product-shaped payload:
 
 ```powershell
 $env:ADH_RUN_WINDOWS_INTEGRATION = "1"

@@ -177,7 +177,7 @@ class SmokeRegistry:
         raise SmokeRegistryError(f"unknown smoke case: {case_id}")
 
     def check_design_inventory(self, design_path: Path | None = None) -> list[str]:
-        path = design_path or self.root / "docs" / "design" / "agent-computer-use-dev-smoke-cases.md"
+        path = design_path or self.root / "docs" / "design" / "agent-computer-use-smoke-cases.md"
         text = path.read_text(encoding="utf-8")
         documented = set(re.findall(r"^\| (S[01]-\d{2}) \|", text, flags=re.MULTILINE))
         registered = {case.id for case in self.cases}

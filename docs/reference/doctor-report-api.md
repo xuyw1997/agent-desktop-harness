@@ -165,13 +165,13 @@ Windows `platform_details` 必须包含由 canonical capability registry 生成�
 
 这些字段是当前 `adh_version` 的能力 metadata，不是独立 profile/contract version。registry、daemon router、SDK readiness、DoctorReport 和生成文档任一 drift 都必须使 CI 失败。
 
-implementation plan Stage 2 的 native-only dev install 必须返回 `ready=false`，包含 `embedded_runtime_not_staged` error issue，`next_action="repair_python_runtime"`，并报告 `python_execution.worker_ready=false`；不得广告 `adh python` 或 MCP ready。Stage 5 完整 runtime/worker dev payload 可以报告 worker probe ready，但在 Execution Service/adapter 尚未完成时产品整体仍为 `ready=false`，包含 `python_execution_service_not_staged` issue，`next_action=null`，并明确标记 `development_intermediate=true`。Stage 6/M2 gate 必须返回 `ready=true`、不存在 error issue，并证明 CLI、daemon、driver、worker 和 runtime manifest 分别报告完全相同的 `adh_version + runtime_id`。
+历史 Stage 2 native-only payload 必须返回 `ready=false`，包含 `embedded_runtime_not_staged` error issue，`next_action="repair_python_runtime"`，并报告 `python_execution.worker_ready=false`。当前正式 payload 只有完整 runtime 状态：通过 release verifier 后 Stage 6/M2 gate 必须返回 `ready=true`、不存在 error issue，并证明 CLI、daemon、driver、worker 和 `runtime-manifest.json` 分别报告完全相同的 `adh_version + runtime_id`。CLI execution inventory 为 `start_session`、`run_python`、`reset_python`、`close_session`。
 
 ## 6. Conformance
 
 实现必须提供：
 
-1. Windows/macOS/dev/release fixtures 的 JSON Schema validation；
+1. Windows/macOS 各发布渠道 fixtures 的 JSON Schema validation；
 2. `next_action=null` 与 error recovery 的 invariant tests；
 3. ZIP/npm/MSI/app/dev install identity fixtures；
 4. CLI status、platform status、release verifier 对同一 DTO 的 round-trip tests；

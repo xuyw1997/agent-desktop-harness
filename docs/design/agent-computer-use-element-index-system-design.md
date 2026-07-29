@@ -88,7 +88,7 @@ The focused UI element is 5 text area "Document" (focused, settable) Value: "Hel
 }
 ```
 
-被返回/emit 的 observation 可作为 MCP image content 返回 screenshot。CLI 通过 `adh python` 中的 `ArtifactRef` 或普通 Python 文件操作保存已采集图片，不提供 `adh screenshot`。
+被返回/emit 的 observation 可作为 MCP image content 返回 screenshot。CLI 通过 `adh run_python` 中的 `ArtifactRef` 或普通 Python 文件操作保存已采集图片，不提供 `adh screenshot`。
 
 ## 4. 元素引用协议
 

@@ -22,8 +22,8 @@
    - Windows runtime 进程边界、`native/windows` 源码分层、daemon/driver/protocol 职责。
 8. `agent-computer-use-windows-dispatch-design.md`
    - Windows background-first / foreground fallback、action rung、silent-drop 矩阵、坐标空间和 dispatch 日志。
-9. `agent-computer-use-windows-dev-release-design.md`
-   - Windows dev identity、doctor/repair、canonical smoke 引用、release artifacts、签名和 CI gate。
+9. `agent-computer-use-windows-single-runtime-design.md`
+   - Windows 单 runtime identity、doctor/repair、canonical smoke、release artifacts、签名和 CI gate。
 10. `agent-computer-use-progressive-disclosure-design.md`
    - Python code-first CLI/MCP 对等入口、无单动作 CLI、skill 渐进式披露和平台诊断分层。
 11. `agent-computer-use-element-index-system-design.md`
@@ -32,8 +32,10 @@
    - Agent 像 coding agent 一样编写、validate、run、调试和打包 Robot/Python RPA；ADH 不从 session 自动生成业务代码。
 13. `agent-computer-use-release-permission-playbook.md`
    - 发布渠道、签名公证、Homebrew/npm/curl、macOS TCC 授权与修复、release gate。
-14. `agent-computer-use-dev-smoke-cases.md`
+14. `agent-computer-use-smoke-cases.md`
    - machine-readable smoke registry、Python case runner、当前 S0/S1 case 和 CI gate。
+15. `agent-computer-use-windows-codex-integration-resolution.md`
+   - Windows Codex 真实任务暴露的 session、MCP、artifact、sandbox 和性能问题及收口合同。
 
 ## 旁路材料
 

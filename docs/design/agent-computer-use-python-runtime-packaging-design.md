@@ -52,7 +52,7 @@ source checkout + venv
 editable install
 ```
 
-它们可以使用开发环境提供的 Python 3.12，但不能作为 `adh python`、MCP `run_python` 或发布版 Robot runner 的执行环境。source checkout 要测试 code-first execution，必须先执行 runtime staging，使用与产品相同的 ADH 自带 pinned runtime。
+它们可以使用开发环境提供的 Python 3.12，但不能作为 CLI/MCP `run_python` 或发布版 Robot runner 的执行环境。source checkout 要测试 code-first execution，必须先执行 runtime staging，使用与产品相同的 ADH 自带 pinned runtime。
 
 `adh doctor --json` 必须明确输出：
 
@@ -99,7 +99,7 @@ license/notice
 正式安装共享一份只读 base runtime：
 
 ```text
-CLI adh python ─────┐
+CLI adh run_python ─┐
                     ├─ Python Execution Service
 MCP run_python ─────┘
                     ├─ trusted worker process
@@ -200,9 +200,11 @@ worker 设置 `PYTHONPYCACHEPREFIX=<ADH_DATA_ROOT>/cache/python/<runtime_id>` �
 以下入口默认执行 trusted/full Python：
 
 ```text
-adh python
-adh python --code
-adh python --file
+adh start_session
+adh run_python --code
+adh run_python --file
+adh reset_python
+adh close_session
 MCP run_python
 ```
 
@@ -254,7 +256,7 @@ ADH 不声称能够审计或批准任意 Python 的全部副作用。
 
 ## 6. Import 与固定执行环境
 
-`adh python`、MCP `run_python`、发布版 Robot runner 和 RPA validator/package toolchain 只使用当前 ADH release 自带的一套 Python 与 package environment：
+CLI/MCP `run_python`、发布版 Robot runner 和 RPA validator/package toolchain 只使用当前 ADH release 自带的一套 Python 与 package environment：
 
 ```text
 read-only ADH base runtime
@@ -404,7 +406,7 @@ Windows manifest 分层固定为：`runtime-manifest.json` 只描述 Python prov
 }
 ```
 
-pipx/uv/source 未 stage embedded runtime 时只报告 developer tooling，不广告 `adh python` / `run_python`：
+pipx/uv/source 未 stage embedded runtime 时只报告 developer tooling，不广告 CLI/MCP `run_python`：
 
 ```json
 {
@@ -431,7 +433,7 @@ pipx/uv/source 未 stage embedded runtime 时只报告 developer tooling，不�
 - Python version 满足 `>=3.12,<3.13`；
 - 完整标准库可导入；
 - `import adh`、`import robot` 成功；
-- CLI `adh python` 与 MCP `run_python` 使用同一 runtime id；
+- CLI/MCP `run_python` 使用同一 runtime id；
 - Robot task 使用同一 base package lock；
 - trusted worker 能执行 import、workspace 文件、subprocess 和 loop；
 - timeout/crash/host-exit 能终止 worker 及其后代进程并释放输入状态；

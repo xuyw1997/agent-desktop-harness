@@ -1,0 +1,107 @@
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[3]
+LEGACY_MARKER = "de" + "v"
+FORBIDDEN_WINDOWS_RUNTIME_TERMS = (
+    f"adh {LEGACY_MARKER}",
+    "adh " + "python",
+    f"runtime-manifest.{LEGACY_MARKER}",
+    f"%LOCALAPPDATA%\\ADH {LEGACY_MARKER.title()}",
+    f"scripts/{LEGACY_MARKER}/windows",
+    f"adh-{LEGACY_MARKER}-session",
+    f"{LEGACY_MARKER}elopment_intermediate",
+    f"{LEGACY_MARKER}_unsigned_allowed",
+)
+
+
+def test_refresh_targets_only_the_formal_product_payload() -> None:
+    refresh = (ROOT / "scripts/windows/refresh.ps1").read_text(encoding="utf-8")
+
+    assert '"Programs\\ADH"' in refresh
+    assert '$InstallRoot = Join-Path $ProductRoot "payload"' in refresh
+    assert f"ADH {LEGACY_MARKER.title()}" not in refresh
+    assert f"runtime-manifest.{LEGACY_MARKER}.json" not in refresh
+    assert "Assert-ProductChild" in refresh
+    assert "payload.staging-" in refresh
+    assert "payload.backup-" in refresh
+
+
+def test_refresh_does_not_mutate_agent_registration_unless_requested() -> None:
+    refresh = (ROOT / "scripts/windows/refresh.ps1").read_text(encoding="utf-8")
+
+    assert "[switch]$RegisterAgent" in refresh
+    assert "if ($RegisterAgent)" in refresh
+    assert "install agent --client codex --scope user" in refresh
+    assert "install mcp --client codex --scope user" not in refresh
+
+
+def test_repository_windows_wrappers_replace_the_removed_cli_namespace() -> None:
+    scripts = ROOT / "scripts/windows"
+
+    for name in ("build.cmd", "refresh.cmd", "check.cmd", "smoke.cmd", "benchmark.cmd"):
+        assert (scripts / name).is_file(), name
+    assert not (ROOT / f"scripts/{LEGACY_MARKER}/windows").exists()
+
+
+def test_current_windows_documents_use_single_runtime_names() -> None:
+    current = (
+        "docs/design/agent-computer-use-windows-single-runtime-design.md",
+        "docs/design/agent-computer-use-smoke-cases.md",
+        "docs/design/agent-computer-use-windows-codex-integration-resolution.md",
+        "docs/reference/windows-stage2-runtime.md",
+        "docs/reference/windows-stage3-runtime.md",
+    )
+    removed = (
+        f"docs/design/agent-computer-use-windows-{LEGACY_MARKER}-release-design.md",
+        f"docs/design/agent-computer-use-{LEGACY_MARKER}-smoke-cases.md",
+        "docs/design/agent-computer-use-windows-codex-integration-test-issues.md",
+        f"docs/reference/windows-stage2-{LEGACY_MARKER}.md",
+        f"docs/reference/windows-stage3-{LEGACY_MARKER}.md",
+    )
+
+    assert all((ROOT / relative).is_file() for relative in current)
+    assert all(not (ROOT / relative).exists() for relative in removed)
+
+
+def test_windows_product_and_current_docs_do_not_restore_a_second_runtime() -> None:
+    files = [
+        ROOT / "adh/cli.py",
+        ROOT / "adh/ipc/windows_locator.py",
+        ROOT / "adh/platforms/windows.py",
+        ROOT / "adh/smoke_runner.py",
+        ROOT / "packaging/runtime-manifest.json",
+        ROOT / "docs/reference/computer-sdk-api.md",
+        ROOT / "docs/reference/doctor-report-api.md",
+    ]
+    for root in (
+        ROOT / "native/windows",
+        ROOT / "scripts/windows",
+        ROOT / "skills/adh",
+        ROOT / "docs/reference",
+        ROOT / "docs/design",
+    ):
+        pattern = (
+            "agent-computer-use-windows-*.md"
+            if root.name == "design"
+            else "windows-*.md"
+            if root.name == "reference"
+            else "*"
+        )
+        files.extend(
+            path
+            for path in root.rglob(pattern)
+            if path.is_file()
+            and "target" not in path.relative_to(ROOT).parts
+            and path.suffix.casefold()
+            in {".py", ".rs", ".ps1", ".cmd", ".md", ".json", ".toml", ".yaml", ".yml"}
+        )
+
+    violations: list[str] = []
+    for path in sorted(set(files)):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for term in FORBIDDEN_WINDOWS_RUNTIME_TERMS:
+            if term in text:
+                violations.append(f"{path.relative_to(ROOT)}: {term}")
+
+    assert violations == []

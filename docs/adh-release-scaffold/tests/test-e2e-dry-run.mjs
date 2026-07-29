@@ -33,7 +33,7 @@ const expected = [
   "DRY-RUN: /tmp/fake\\ adh grant --repair --dry-run --json",
   "DRY-RUN: /tmp/fake\\ adh grant",
   "DRY-RUN: /tmp/fake\\ adh doctor --json",
-  "DRY-RUN: /tmp/fake\\ adh python --code",
+  "DRY-RUN: /tmp/fake\\ adh run_python --code",
 ];
 
 for (const line of expected) {

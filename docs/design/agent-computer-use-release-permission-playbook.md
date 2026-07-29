@@ -12,7 +12,7 @@
 brew install --cask adh-dev/tap/adh
 adh grant
 adh doctor
-adh python --code 'window = computer.get_window(app="TextEdit"); emit(computer.observe(window))'
+adh run_python --code 'window = computer.get_window(app="TextEdit"); emit(computer.observe(window))'
 ```
 
 以及：
@@ -24,7 +24,7 @@ adh doctor --json
 adh install agent --client codex --scope user
 ```
 
-macOS 上由 `adh python` / MCP / Robot 发出的 `computer.observe`、capture 和 action 的真实执行进程必须是同一个稳定签名的 `ADH.app`，而不是 Terminal、iTerm、Node、Python、Homebrew Ruby 或 npm package 临时路径。
+macOS 上由 CLI/MCP `run_python` / Robot 发出的 `computer.observe`、capture 和 action 的真实执行进程必须是同一个稳定签名的 `ADH.app`，而不是 Terminal、iTerm、Node、Python、Homebrew Ruby 或 npm package 临时路径。
 
 可拷贝模板目录：
 
@@ -625,7 +625,7 @@ brew audit --cask packaging/homebrew/Casks/adh.rb
 Windows build、sign、verify、package 的具体 gate 不在本文展开，见：
 
 ```text
-agent-computer-use-windows-dev-release-design.md
+agent-computer-use-windows-single-runtime-design.md
 agent-computer-use-python-runtime-packaging-design.md
 ```
 
@@ -655,8 +655,8 @@ scripts/e2e/macos-permission-onboarding.sh
 - `adh grant --status --json` 能区分 missing/granted。
 - 用户完成授权后 UI 自动收敛。
 - `adh doctor --json` 与 `adh grant --status --json` 状态一致。
-- `adh python` 中请求 screenshot 的 `computer.observe` 返回非空 image artifact。
-- `adh python` 中请求 tree 的 `computer.observe` 返回 AX tree。
+- `adh run_python` 中请求 screenshot 的 `computer.observe` 返回非空 image artifact。
+- `adh run_python` 中请求 tree 的 `computer.observe` 返回 AX tree。
 
 ## 13. 错误恢复
 

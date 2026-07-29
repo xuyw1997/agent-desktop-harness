@@ -32,9 +32,9 @@ export ADH_E2E_TARGET_APP="$TARGET_APP"
 OBSERVE_CODE='import os; w = computer.get_window(app=os.environ["ADH_E2E_TARGET_APP"]); s = computer.observe(w, include_screenshot=True, include_tree=True); assert any(a.kind == "image" and a.path for a in s.artifacts); emit(s)'
 
 if [[ "$DRY_RUN" == "1" ]]; then
-  run "$ADH" python --code "$OBSERVE_CODE"
+  run "$ADH" run_python --code "$OBSERVE_CODE"
 else
-  "$ADH" python --code "$OBSERVE_CODE" >"$OUT_DIR/observe.json"
+  "$ADH" run_python --code "$OBSERVE_CODE" >"$OUT_DIR/observe.json"
 fi
 
 if [[ "$DRY_RUN" != "1" ]]; then

@@ -1,4 +1,4 @@
-# ADH Dev Smoke Cases 设计
+# ADH Smoke Cases 设计
 
 状态：Windows alpha 设计定稿
 适用：macOS / Windows、local dev / CI / release verify
@@ -9,7 +9,7 @@
 - CLI runner 与 CI 读取同一 registry；本文 case 表由 generator 自动生成，不人工维护第二套清单。
 - 所有桌面操作均通过 Python code-first API。正式与开发模式都不提供 click/observe/type/scroll 等单动作命令。
 - 桌面诊断使用 `adh run_python --file <script>`；registry orchestration 由仓库 smoke 脚本负责，不通过 shell 拼接动作。
-- dev/release 共用 `<ADH_DATA_ROOT>`；case 用独立 session id、fixture identity 和 cleanup 隔离。
+- 所有渠道共用 `<ADH_DATA_ROOT>`；case 用独立 session id、fixture identity 和 cleanup 隔离。
 
 ## 2. Registry contract
 
@@ -145,7 +145,7 @@ emit({"before": before.snapshot_id, "after": after.snapshot_id})
 - macOS/Linux：`~/.adh`
 - Windows：`%LOCALAPPDATA%\ADH`
 
-case 不使用 `~/.adh-dev`、`%LOCALAPPDATA%\ADH Dev\sessions` 或 workspace 随机目录作为产品数据根。
+case 不使用第二套数据根或 workspace 随机目录作为产品数据根。
 
 ## 8. CI gates
 
