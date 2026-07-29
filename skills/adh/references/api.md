@@ -114,7 +114,7 @@ projection/filter; do not retry the same broad emit.
 
 ## CLI-only execution
 
-Use the CLI only when the four host-managed MCP tools are unavailable and
+Use the CLI only when the six host-managed MCP tools are unavailable and
 `platform-diagnostics.md` confirms the installed CLI path is appropriate. Its
 execution command names are identical to MCP:
 

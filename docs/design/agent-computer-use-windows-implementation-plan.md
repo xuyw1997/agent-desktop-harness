@@ -21,7 +21,7 @@ Stage 1–6 完成 Windows M2 Python code-first first usable；Stage 7 完成 Wi
 
 ```text
 CLI: adh start_session / run_python / reset_python / close_session
-MCP: start_session / run_python / reset_python / close_session
+MCP: start_session / run_python / reset_python / close_session / validate_rpa / run_rpa
 ```
 
 CLI 与 MCP 是对等 adapter，共同调用 `PythonExecutionService`，不得互相启动、调用或解析对方 transport。桌面操作只通过 Python cell 内的 `computer.*` 进入 daemon；不实现 `adh click`、`adh observe`、`adh type-text` 等单动作 CLI。
@@ -549,7 +549,7 @@ Stage 9 exit gate：
 
 - `adh install mcp --client codex --scope user|project` 写入 Codex `config.toml` 的 `[mcp_servers.adh]`，command 必须是当前安装 identity 下的绝对 `adh.exe`，args 固定为 `["mcp"]`；重复安装幂等，不破坏其他配置。
 - `adh install agent --client <client> --scope user|project` 在上述 MCP 配置和 inventory probe 成功后原子替换 `~/.agents/skills/adh`；失败恢复原配置和原 skill，且不得触碰其他共享 skill。
-- `adh mcp` 无子命令时仍启动 STDIO server；`adh mcp status --client codex` 同时检查配置和真实 server `tools/list`，inventory 必须且只能为 `start_session/run_python/reset_python/close_session`。
+- `adh mcp` 无子命令时仍启动 STDIO server；`adh mcp status --client codex` 同时检查配置和真实 server `tools/list`。当前 inventory 必须且只能为 `start_session/run_python/reset_python/close_session/validate_rpa/run_rpa`。
 - Windows dev `refresh` 安装 CLI/runtime/skill 后同步注册 user-scoped Codex MCP，并在 verify 阶段执行 status probe；使用者需重启 Codex host 才能刷新工具清单。
 - worker 将 cell 内 daemon 创建的 artifact refs 汇总到 `CellResult.artifacts`，按 artifact id 去重；MCP adapter 选择最后一个非 redacted screenshot artifact 作为主图。
 - MCP `run_python` 只通过 `content` 返回结果：第一个 text block 是 compact agent-facing JSON，图片只出现在后续标准 image block，不返回 `structuredContent`。Windows BMP 在 adapter 内确定性转为 PNG；图片缺失、过大、损坏或不可读时保留 cell 状态并返回明确 textual fallback，不把成功 cell 伪装成失败。MCP STDIO 固定使用 UTF-8，不能继承中文 Windows 上的 GBK code page。
@@ -560,11 +560,11 @@ Stage 9 exit gate：
 Stage 10 exit gate：
 
 - Codex user/project config 安装、幂等更新、其他配置保留和错误配置诊断测试通过；
-- 真实 installed `adh.exe mcp` 初始化和 `tools/list` probe 返回且只返回四个工具；
+- 真实 installed `adh.exe mcp` 初始化和 `tools/list` probe 返回且只返回当前六个工具；
 - MCP adapter 对 BMP→PNG、image content、单图选择、去重、size limit 和 textual fallback 的合同测试通过；
 - CLI artifact get/export 覆盖不存在、拒绝覆盖、`--force`、hash/size 一致与 daemon restart 后重新发现；
 - 完整 refresh 在沙箱外通过，`adh mcp status --client codex` 报告 configured/probe/inventory 全部 ready；
-- Codex 重启后的新任务中四个 ADH 工具可见，并能通过 `run_python` 实际收到一张可解码 screenshot。
+- Codex 重启后的新任务中六个 ADH 工具可见，`run_python` 能收到可解码 screenshot，`validate_rpa/run_rpa` 能返回结构化校验/运行结果。
 
 验证证据（2026-07-21 20:54:30 +08:00）：聚焦 Python contract `9 passed`；完整 Python suite `76 passed, 9 skipped`；Rust workspace 共 67 项通过；`refresh.cmd` 五阶段通过；installed `adh.exe mcp status --client codex --scope user` 返回 configured/probe ready 且 inventory 精确为四工具；真实 installed MCP/Notepad transport 测试 `1 passed`，收到可解码 PNG，并以同一 artifact id 通过 CLI 导出 BMP、校验 size 与 SHA-256。Codex host 需在安装后重启或新建任务以重新加载 MCP 工具清单。
 
@@ -631,12 +631,12 @@ Exit gate 记录（2026-07-22 21:50:37 +08:00）：Rust workspace test 通过（
 | ID | 内容 | 代码/文档位置 | 完成标准 |
 |---|---|---|---|
 | W13.1 | 实现直接复用 `adh.sdk.Computer` 的 `ADHLibrary` | `adh/robot/`、`docs/reference/robot-library-api.md` | keyword signature/error mapping/session lifecycle 与 reference 一致；不经过 cell worker |
-| W13.2 | 实现固定 Robot runner 与 listener | embedded runtime、`adh/robot/runner.py`、listener | 只使用 release-locked runtime；写 `robot.run.*`、`robot.keyword.*` 并关联 child action events |
+| W13.2 | 实现固定 Robot runner、listener 与 MCP 入口 | embedded runtime、`adh/robot/`、`validate_rpa`、`run_rpa` | CLI/MCP 复用 release-locked validate/run；写 `robot.run.*`、`robot.keyword.*` 并关联 child action events |
 | W13.3 | 实现 neutral workspace scaffold | `adh rpa init`、`adh/rpa/` | 只创建空 task/schema/README/testdata 占位；不读取 session，不生成业务动作 |
 | W13.4 | 实现 deterministic validator | `adh rpa validate`、`adh/rpa/validation/` | syntax/schema/import/signature/secret/path/permission 检查；拒绝 ephemeral refs 和未标注绝对坐标；绝不重写 source |
 | W13.5 | 实现持久 semantic selector 与 runtime resolver | protocol DTO、SDK、Robot keywords、selector resolver | agent-authored selector 在 fresh observation 上解析；零/多候选稳定失败并返回 compact candidates |
 | W13.6 | 实现 agent-facing RPA failure evidence | Robot listener、event/artifact report | 返回 source location、keyword/action chain、partial effects、failure observe/tree/screenshot、action path、verification 和 cleanup |
-| W13.7 | 实现 `adh rpa run` 与 deterministic package | fixed runner、`adh rpa package` | vars/output contract、runtime identity、reviewed source manifest、secret/session-artifact exclusion |
+| W13.7 | 实现 CLI/MCP 共用的 RPA validate/run | fixed runner、`adh rpa validate/run`、MCP `validate_rpa/run_rpa` | vars/output contract、runtime identity、结构化结果和 screenshot transport；不暴露仅做 ZIP 的 package 命令 |
 | W13.8 | 更新 agent authoring workflow | `skills/adh/`、examples、docs | skill 明确要求 agent 创建/编辑源码、validate、run、读取证据、修改和回归；不调用 draft/refine generator |
 | W13.9 | 建立真实桌面 RPA conformance | `tests/rpa/`、Notepad/Calculator/File Explorer fixtures | agent-authored task 在 clean VM 至少经历一次故意失败、源码修复与成功 rerun；无 ephemeral refs |
 | W13.10 | 实现 visible Edge web semantic backend 的 smoke 子集 | Windows UIA/accessibility tree、stable ancestor selector、desktop dispatch | webpage navigation/observation 与 role/name/document ancestor selector；set value/click；DOM/CDP backend 延后到 Input Forms challenge |
@@ -653,7 +653,7 @@ Exit gate 记录（2026-07-22 21:50:37 +08:00）：Rust workspace test 通过（
 
 ### Exit gate
 
-- fixed Robot runner、`ADHLibrary`、validator、selector resolver、event listener 和 package contract tests 全部通过。
+- fixed Robot runner、`ADHLibrary`、validator、selector resolver、event listener 和 MCP validate/run contract tests 全部通过。
 - validator 对故意注入的 `element_index`、`snapshot_id`、secret、未标注坐标和越界 output path 明确拒绝。
 - agent 从 neutral scaffold 编写真实 app task，运行失败后只凭 canonical evidence 定位问题，修改 source 并成功 rerun。
 - Robot keyword 与所有 Computer child action events 形成可解析 parent-child chain；failure artifact 完整且 source/value redaction 通过。

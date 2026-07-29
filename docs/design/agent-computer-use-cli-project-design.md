@@ -288,7 +288,7 @@ agent-desktop-harness/
     python_runtime/             # trusted cell execution service
     mcp/                        # MCP adapter
     robot/                      # direct Computer SDK keyword adapter
-    rpa/                        # neutral scaffold, validator, runner/package tools
+    rpa/                        # neutral scaffold, validator, runner tools
     platforms/                  # thin platform IPC selection
 
   native/
@@ -336,7 +336,7 @@ MVP 允许短期存在 `adh/native/macos/adh_macos_smoke.swift` 这样的单文�
 顶层 CLI / MCP / RPA validator/runner 采用 Python + Typer：
 
 - Robot Framework library 原生 Python 最方便。
-- RPA validation、Robot runner、日志分析和 deterministic package 都适合 Python。
+- RPA validation、Robot runner 和日志分析适合 Python。
 - `pipx install agent-desktop-harness` / `uv tool install agent-desktop-harness` 只作为 non-hermetic SDK/开发工具渠道；未 stage ADH embedded runtime 时不启用 agent execution。
 - Windows ZIP/npm/MSI 与 macOS ADH.app/DMG/Cask 正式渠道打包 pinned `python-build-standalone` CPython runtime。
 - 第一条产品版本线固定 `>=3.12,<3.13`；具体 patch version 由每个 release manifest 锁定。
@@ -524,7 +524,6 @@ adh rpa init --out tasks/invoice --name submit_invoice
 # Agent edits tasks/invoice/task.robot and supporting files.
 adh rpa validate tasks/invoice
 adh rpa run tasks/invoice/task.robot --vars input.json
-adh rpa package tasks/invoice --out dist/invoice-task.zip
 ```
 
 ## 6. MCP 设计
@@ -543,6 +542,8 @@ start_session
 run_python
 reset_python
 close_session
+validate_rpa
+run_rpa
 ```
 
 MCP adapter 把 `run_python` 映射到和 CLI `run_python` 完全相同的 `PythonExecutionService.execute_cell()`。`start_session` 创建统一 `session_id`，`close_session` 显式释放；每个 session 最多一个 worker，同一 session 同时只接受一个 cell，busy 时返回 `session_busy`，不排队。worker 预置 `computer`、`session` 和 `emit`，不要求 import。MCP 不启动 CLI subprocess，CLI 也不连接 MCP server。
@@ -726,7 +727,6 @@ agent 探索真实 app/web
   → Robot report + canonical events + artifacts
   → agent 阅读失败证据、观察当前状态并修改源码
   → rerun/regression
-  → adh rpa package
 ```
 
 canonical event log、screenshots 和 UI tree 是 agent 的调试与审计证据，不是 generator 的输入语言。Agent 必须以真实 action events、selector resolution、verification 和 `partial_effects` 判断失败状态；不得从 CLI 文本或 private driver trace 推断执行事实。
@@ -776,7 +776,6 @@ ADH 只提供确定性的 coding harness：
 adh rpa init       # optional neutral scaffold
 adh rpa validate   # parse/lint/schema/security checks; never rewrites source
 adh rpa run        # fixed Robot runner
-adh rpa package    # deterministic reviewed-source package
 ```
 
 不提供 `adh rpa draft --session`、`adh rpa refine` 或自动 `explain`。Agent 通过正常文件编辑和 validate/run 调试循环完成这些工作。
@@ -1143,7 +1142,7 @@ agent-desktop-harness/
 - deterministic validation，不重写 agent source
 - canonical Robot keyword/action event chain 与 failure evidence
 - agent 根据失败证据修改代码并 rerun/regression
-- deterministic package
+- CLI/MCP validate/run parity
 - 若宣称真实网页 RPA ready，则纳入 visible Edge DOM/CDP semantic backend 和真实网页 conformance
 
 ### M5: Production hardening

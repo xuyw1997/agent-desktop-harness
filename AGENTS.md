@@ -30,7 +30,7 @@
   will be discarded. Do not use the bridge against another VM or snapshot by
   editing paths opportunistically.
 
-- Codex 中执行桌面操作时，如果当前任务已经加载 ADH 的四个 MCP 工具，应优先通过 host-managed MCP 调用 ADH；不要从 Codex shell 沙箱绕回 `adh.exe` 命名管道。
+- Codex 中执行桌面操作或可复用 RPA 时，如果当前任务已经加载 ADH 的六个 MCP 工具，应优先通过 host-managed MCP 调用 ADH；桌面操作使用四个 session/Python 工具，RPA 使用 `validate_rpa` / `run_rpa`，不要从 Codex shell 沙箱绕回 `adh.exe` 命名管道。
 - 如果 sandbox 内的 ADH CLI 返回 `sandbox_ipc_denied` 或命名管道 `os error 5`，不要启动第二个 daemon，也不要放宽 pipe ACL。改用已注册的 ADH MCP；必须验证 CLI、编译或 conformance 时，按原命令在沙箱外执行。
 - `adh doctor` 对 `sandbox_ipc_denied` 的恢复动作是 `use_registered_mcp_or_run_cli_outside_sandbox`。只有普通 PowerShell/沙箱外 CLI 也不可达时，才按独立的 `daemon_unavailable` 排查 daemon。
 

@@ -21,11 +21,19 @@ def _json_content(call: dict[str, object]) -> dict[str, object]:
     return json.loads(str(text["text"]))
 
 
-def test_mcp_inventory_is_exactly_four_tools() -> None:
+def test_mcp_inventory_includes_python_session_and_rpa_tools() -> None:
     server = MCPExecutionServer(service())
     response = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
     assert response is not None
     assert tuple(tool["name"] for tool in response["result"]["tools"]) == TOOL_NAMES
+    assert TOOL_NAMES == (
+        "start_session",
+        "run_python",
+        "reset_python",
+        "close_session",
+        "validate_rpa",
+        "run_rpa",
+    )
 
 
 class _ReconfigurableStringIO(io.StringIO):
@@ -84,6 +92,62 @@ def test_mcp_lifecycle_results_are_compact_json_content() -> None:
     assert closed == {"status": "closed", "session_id": started["session_id"]}
 
 
+def test_mcp_validate_rpa_returns_structured_validation(tmp_path: Path) -> None:
+    source = tmp_path / "task.robot"
+    source.write_text(
+        "*** Tasks ***\nAgent Authored\n    Log    validated through MCP\n",
+        encoding="utf-8",
+    )
+
+    call = MCPExecutionServer(service()).call_tool("validate_rpa", {"path": str(source)})
+
+    assert call["isError"] is False
+    payload = _json_content(call)
+    assert payload["ok"] is True
+    assert payload["source_author"] == "agent"
+    assert payload["robot_files"] == [str(source.resolve())]
+
+
+def test_mcp_run_rpa_executes_robot_and_returns_reports(tmp_path: Path) -> None:
+    source = tmp_path / "task.robot"
+    source.write_text(
+        "*** Tasks ***\nAgent Authored\n    Log    executed through MCP\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "run"
+
+    call = MCPExecutionServer(service()).call_tool(
+        "run_rpa", {"path": str(source), "output_dir": str(output)}
+    )
+
+    assert call["isError"] is False
+    payload = _json_content(call)
+    assert payload["ok"] is True
+    assert payload["status"] == "passed"
+    assert set(payload["artifacts"]) == {
+        "output.xml",
+        "log.html",
+        "report.html",
+        "adh-rpa-events.jsonl",
+        "adh-rpa-run.json",
+    }
+
+
+def test_mcp_rpa_validation_failure_is_a_tool_error(tmp_path: Path) -> None:
+    source = tmp_path / "task.robot"
+    source.write_text(
+        "*** Tasks ***\nUnsafe\n    Log    snapshot_id=snap_1\n",
+        encoding="utf-8",
+    )
+
+    call = MCPExecutionServer(service()).call_tool("run_rpa", {"path": str(source)})
+
+    assert call["isError"] is True
+    payload = _json_content(call)
+    assert payload["ok"] is False
+    assert payload["error"] == "validation_failed"
+
+
 class _ImageService:
     def __init__(self, result: dict[str, object]):
         self.result = result
@@ -138,6 +202,35 @@ def test_mcp_run_python_returns_one_png_image_for_the_latest_screenshot(tmp_path
     assert "data" not in json.dumps(payload)
     assert payload["emitted"] == structured["emitted"]
     assert payload["artifacts"] == [artifacts[0]]
+
+
+def test_mcp_run_rpa_inlines_the_final_screenshot(tmp_path: Path, monkeypatch) -> None:
+    screenshot = tmp_path / "final-screenshot.bmp"
+    _bmp(screenshot)
+
+    def fake_run_robot(*_: object, **__: object) -> dict[str, object]:
+        return {
+            "ok": True,
+            "status": "passed",
+            "exit_code": 0,
+            "run_id": "rpa-test",
+            "path": str(tmp_path / "task.robot"),
+            "output_dir": str(tmp_path),
+            "artifacts": {"final-screenshot.bmp": str(screenshot)},
+            "stdout": "",
+            "stderr": "",
+        }
+
+    monkeypatch.setattr("adh.mcp.server.run_robot", fake_run_robot)
+    call = MCPExecutionServer(service()).call_tool(
+        "run_rpa", {"path": str(tmp_path / "task.robot")}
+    )
+
+    images = [item for item in call["content"] if item["type"] == "image"]
+    assert call["isError"] is False
+    assert len(images) == 1
+    assert images[0]["mimeType"] == "image/png"
+    assert images[0]["_meta"] == {"adh/artifactId": "rpa-test:final-screenshot"}
 
 
 def test_mcp_image_failure_keeps_json_result_and_returns_tree_fallback(tmp_path: Path) -> None:

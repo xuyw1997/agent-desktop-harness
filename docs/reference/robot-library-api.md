@@ -14,6 +14,9 @@ Robot task 必须由 ADH 自带的固定 Python/Robot runner 执行：
 adh rpa run tasks/invoice.robot --vars input.json
 ```
 
+Agent host 已加载 ADH MCP 时应使用同一实现对应的 `validate_rpa` 和
+`run_rpa` 工具；CLI 仅作为 CLI-only host 的入口。
+
 runner 从 `adh.exe` sibling install root 解析 embedded runtime，并验证 `adh_version + runtime_id`。不接受 `--python`、`--venv`、workspace overlay、user site 或外部 `PYTHONPATH`。
 
 Robot library 直接复用 `adh.sdk.Computer` 并连接 daemon，不经过 Python Execution Service，也不创建 agent cell worker：

@@ -51,7 +51,7 @@ agent 探索真实应用
 - Robot/Python 语法解析、schema 校验、library import 校验和静态安全规则。
 - 禁止持久化 `element_index`、`snapshot_id` 和未标注的绝对坐标。
 - 执行 session、policy、desktop action dispatch、canonical event、artifact 和 Robot listener。
-- 结构化失败诊断、partial-effects evidence、output/report root 和 deterministic package。
+- 结构化失败诊断、partial-effects evidence、output/report root，以及 MCP/CLI 共用的 validate/run 实现。
 - 对同一 task、variables 和 runtime identity 提供可重复执行入口。
 
 ### 2.3 Event log 负责什么
@@ -166,15 +166,14 @@ adh rpa run tasks/invoice/task.robot --vars input.json --output-dir out
 
 Agent 随后读取源码和证据，观察当前真实状态，修改代码，再运行相关 case。Agent 不得假定 Robot task 是事务，也不得在存在 partial effects 时从第一步盲目重跑。
 
-### 4.5 回归和打包
+### 4.5 回归和交付
 
 ```powershell
 adh rpa run tasks/invoice/task.robot --vars testdata/happy-path.json
 adh rpa run tasks/invoice/task.robot --vars testdata/validation-error.json
-adh rpa package tasks/invoice --out dist/invoice-task.zip
 ```
 
-package 只能包含通过 validate 的显式 source、schema、resources、允许的 testdata 和 runtime requirement manifest。不得包含 session 私有 artifact、完整 source history、secret 或未审查的 agent reasoning。
+Agent 直接交付通过 validate 和回归的显式 source、schema、resources 与允许的 testdata。ADH 当前不提供源码 ZIP 包装命令；普通归档由 agent 或外部发布流程完成。
 
 ## 5. Selector 规则
 
@@ -266,8 +265,10 @@ RPA CLI 只提供工具链能力：
 adh rpa init       # optional neutral scaffold
 adh rpa validate   # static validation; never rewrites source
 adh rpa run        # fixed Robot runner
-adh rpa package    # deterministic reviewed-source package
 ```
+
+Host-managed MCP 提供同一能力：`validate_rpa` 和 `run_rpa`。不提供
+RPA `package` 工具；当前没有可直接执行的 RPA archive contract。
 
 不提供：
 
@@ -305,9 +306,8 @@ Agent 通过正常文件编辑、validate/run 和证据驱动调试完成这些�
 - 最小 web smoke：打开百度、输入参数化关键词、提交搜索并验证结果页；
 - 后续挑战目标见 `agent-computer-use-rpa-challenge-input-forms-design.md`。
 
-### A4：Packaging and hardening
+### A4：Hardening
 
-- deterministic package；
 - input/output/permission manifest；
 - secret scan；
 - multi-environment regression；

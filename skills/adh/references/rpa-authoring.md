@@ -12,17 +12,19 @@ Use this loop:
    and test data directly. Use
    `adh rpa init --out <workspace> --name <name>` for a neutral workspace;
    it must not infer workflow steps.
-3. Run `adh rpa validate <workspace>` before every execution or package.
+3. Run `validate_rpa` through host-managed MCP before every execution. Use
+   `adh rpa validate <workspace>` only in a CLI-only host.
    Fix every syntax, schema, selector,
    secret, permission, coordinate, or output-scope issue yourself; the validator
    does not rewrite source.
-4. Run the smallest relevant case with `adh rpa run`. Inspect Robot output,
+4. Run the smallest relevant case with MCP `run_rpa`. Use `adh rpa run` only
+   as the CLI fallback. Inspect Robot output,
    canonical keyword/action events, partial-effects fields, screenshots, tree
    artifacts, verification, and cleanup results.
 5. Observe the current UI when it may have changed, edit the source, and rerun
    the relevant case. Do not restart the whole task blindly after partial
    effects.
-6. Run happy-path and recovery regressions before packaging.
+6. Run happy-path and recovery regressions before delivery.
 
 For visible web tasks, wait on explicit semantic ready conditions with bounded
 polling. Keep screenshots disabled while polling; capture them only after a

@@ -34,7 +34,7 @@ Stage 13 的当前 web gate 只要求打开百度、输入参数化关键词、�
 
 ## 3. 前置能力
 
-- `ADHLibrary`、fixed Robot runner/listener、validator 和 deterministic package；
+- `ADHLibrary`、fixed Robot runner/listener、validator，以及 MCP `validate_rpa` / `run_rpa`；
 - 可见 Edge attach、导航和 DOM/accessibility observation；
 - 基于 label/name/role 的 fresh semantic selector；
 - web `set value`、`click` 和提交后的状态验证；
@@ -145,4 +145,3 @@ variables 切换 base URL、下载目录和 timeout。
 - task source 中不存在坐标、Tab 次数、nth item 或 ephemeral selector；
 - 每轮提交都有 round advancement evidence，超时不会重复提交；
 - 运行报告包含下载、解析、每轮提交和最终结果的 canonical event/artifact chain。
-

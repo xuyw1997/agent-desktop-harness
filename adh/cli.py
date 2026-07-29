@@ -39,7 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
     close_session.add_argument("--session-id")
     close_session.add_argument("--json", action="store_true", dest="json_output")
 
-    mcp = sub.add_parser("mcp", help="Serve or inspect the four ADH Python execution tools.")
+    mcp = sub.add_parser("mcp", help="Serve or inspect the ADH execution and RPA tools.")
     mcp.add_argument("mcp_command", nargs="?", choices=("status",))
     mcp.add_argument("--client", choices=("codex", "claude"), default="codex")
     mcp.add_argument("--scope", choices=("user", "project"), default="user")
@@ -70,7 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     artifact_export.add_argument("--output", required=True, type=Path)
     artifact_export.add_argument("--force", action="store_true")
 
-    rpa = sub.add_parser("rpa", help="Author, validate, run, or package an agent-written RPA project.")
+    rpa = sub.add_parser("rpa", help="Author, validate, or run an agent-written RPA project.")
     rpa_sub = rpa.add_subparsers(dest="rpa_command")
     p = rpa_sub.add_parser("init")
     p.add_argument("--out", required=True, type=Path)
@@ -84,16 +84,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--vars", type=Path, dest="variables")
     p.add_argument("--output-dir", type=Path, default=Path("out"))
     p.add_argument("--json", action="store_true", dest="json_output")
-    p = rpa_sub.add_parser("package")
-    p.add_argument("path", type=Path)
-    p.add_argument("--out", required=True, type=Path)
-    p.add_argument("--json", action="store_true", dest="json_output")
-
     return parser
 
 
 def handle_rpa(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    from .rpa import init_rpa_workspace, package_rpa, run_robot, validate_robot
+    from .rpa import init_rpa_workspace, run_robot, validate_robot
 
     if args.rpa_command == "init":
         result = init_rpa_workspace(args.out, args.name)
@@ -105,10 +100,6 @@ def handle_rpa(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int
         return 0 if result.get("ok") else 1
     if args.rpa_command == "run":
         result = run_robot(args.path, variables=args.variables, output_dir=args.output_dir)
-        emit(result, as_json=args.json_output)
-        return 0 if result.get("ok") else 1
-    if args.rpa_command == "package":
-        result = package_rpa(args.path, args.out)
         emit(result, as_json=args.json_output)
         return 0 if result.get("ok") else 1
     parser.error("missing rpa command")

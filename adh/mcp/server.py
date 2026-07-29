@@ -2,15 +2,24 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 from typing import Any, TextIO
 
 from adh.python_runtime import PythonExecutionService
+from adh.rpa import run_robot, validate_robot
 from adh.sdk.errors import ADHError, SESSION_NOT_FOUND
 
 from .image_content import image_content_for_result
 
 
-TOOL_NAMES = ("start_session", "run_python", "reset_python", "close_session")
+TOOL_NAMES = (
+    "start_session",
+    "run_python",
+    "reset_python",
+    "close_session",
+    "validate_rpa",
+    "run_rpa",
+)
 
 
 def _schema(properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
@@ -47,6 +56,29 @@ TOOLS = (
     },
     {"name": "reset_python", "description": "Reset the trusted worker globals for a session.", "inputSchema": _schema({"session_id": {"type": ["string", "null"]}})},
     {"name": "close_session", "description": "Close an idle ADH session.", "inputSchema": _schema({"session_id": {"type": ["string", "null"]}})},
+    {
+        "name": "validate_rpa",
+        "description": (
+            "Validate agent-authored Robot Framework RPA source without rewriting it. "
+            "Returns stable validation issues and the resolved Robot source files."
+        ),
+        "inputSchema": _schema({"path": {"type": "string", "minLength": 1}}, ["path"]),
+    },
+    {
+        "name": "run_rpa",
+        "description": (
+            "Run validated agent-authored Robot Framework RPA source with ADH's fixed runtime. "
+            "Returns the run status, Robot reports, ADH event log, and final screenshot when produced."
+        ),
+        "inputSchema": _schema(
+            {
+                "path": {"type": "string", "minLength": 1},
+                "variables": {"type": ["string", "null"]},
+                "output_dir": {"type": ["string", "null"]},
+            },
+            ["path"],
+        ),
+    },
 )
 
 
@@ -71,7 +103,8 @@ class MCPExecutionServer:
                         "session and creates one automatically when none is live. Use an explicit start_session "
                         "and session_id only when isolation or parallel sessions are needed. Emit only compact "
                         "task-relevant values, and close_session when finished. "
-                        "run_python returns compact JSON as text content and may append one screenshot as image content."
+                        "run_python returns compact JSON as text content and may append one screenshot as image content. "
+                        "Use validate_rpa and run_rpa for reusable agent-authored Robot Framework workflows."
                     ),
                 }
             elif method == "ping":
@@ -100,16 +133,28 @@ class MCPExecutionServer:
         elif name == "reset_python":
             session_id = arguments.get("session_id") or self._default_session()
             structured = self.service.reset_python(session_id)
-        else:
+        elif name == "close_session":
             session_id = arguments.get("session_id") or self._default_session()
             structured = self.service.close_session(session_id)
             if session_id == self.default_session_id:
                 self.default_session_id = None
+        elif name == "validate_rpa":
+            structured = validate_robot(Path(str(arguments["path"])))
+        else:
+            variables = arguments.get("variables")
+            output_dir = arguments.get("output_dir")
+            structured = run_robot(
+                Path(str(arguments["path"])),
+                variables=None if variables is None else Path(str(variables)),
+                output_dir=Path("out") if output_dir is None else Path(str(output_dir)),
+            )
         status = structured.get("status")
         image: dict[str, Any] | None = None
         fallback: str | None = None
         if name == "run_python":
             image, fallback = image_content_for_result(structured)
+        elif name == "run_rpa":
+            image, fallback = _rpa_image_content_for_result(structured)
         inlined_artifact_id = None
         if image is not None:
             metadata = image.get("_meta")
@@ -127,7 +172,10 @@ class MCPExecutionServer:
             content.append({"type": "text", "text": fallback})
         return {
             "content": content,
-            "isError": bool(name == "run_python" and status != "ok"),
+            "isError": bool(
+                (name == "run_python" and status != "ok")
+                or (name in {"validate_rpa", "run_rpa"} and structured.get("ok") is not True)
+            ),
         }
 
     def _run_python(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -196,6 +244,23 @@ def _content_payload(
         return _selected(structured, "status", "session_id", "worker_generation")
     if name == "close_session":
         return _selected(structured, "status", "session_id")
+    if name == "validate_rpa":
+        return _selected(structured, "ok", "error", "issues", "path", "robot_files", "source_author")
+    if name == "run_rpa":
+        return _selected(
+            structured,
+            "ok",
+            "status",
+            "exit_code",
+            "error",
+            "validation",
+            "run_id",
+            "path",
+            "output_dir",
+            "artifacts",
+            "stdout",
+            "stderr",
+        )
     if name != "run_python":
         return {"status": status or "ok"}
 
@@ -234,6 +299,28 @@ def _content_payload(
     if artifacts:
         payload["artifacts"] = artifacts
     return payload
+
+
+def _rpa_image_content_for_result(
+    structured: dict[str, Any],
+) -> tuple[dict[str, Any] | None, str | None]:
+    artifacts = structured.get("artifacts")
+    if not isinstance(artifacts, dict):
+        return None, None
+    screenshot = artifacts.get("final-screenshot.bmp")
+    if not isinstance(screenshot, str) or not screenshot:
+        return None, None
+    run_id = str(structured.get("run_id") or "rpa")
+    return image_content_for_result({
+        "artifacts": [{
+            "id": f"{run_id}:final-screenshot",
+            "kind": "image",
+            "media_type": "image/bmp",
+            "path": screenshot,
+            "redacted": False,
+        }],
+        "emitted": [],
+    })
 
 
 def _selected(value: dict[str, Any], *keys: str) -> dict[str, Any]:

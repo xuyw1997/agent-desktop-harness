@@ -6,7 +6,6 @@ import re
 import subprocess
 import sys
 import uuid
-import zipfile
 from pathlib import Path
 
 
@@ -102,7 +101,6 @@ def validate_robot(path: Path) -> dict:
         "source_author": "agent",
     }
 
-
 def run_robot(
     path: Path,
     *,
@@ -194,55 +192,3 @@ def run_robot(
         "stdout": completed.stdout,
         "stderr": completed.stderr,
     }
-
-
-def package_rpa(path: Path, out: Path) -> dict:
-    validation = validate_robot(path)
-    if not validation["ok"]:
-        return {"ok": False, "error": "validation_failed", "validation": validation}
-    root = path.resolve() if path.is_dir() else path.resolve().parent
-    if out.exists():
-        return {"ok": False, "error": "output_exists", "out": str(out.resolve())}
-    allowed_suffixes = {".robot", ".resource", ".py", ".json", ".yaml", ".yml", ".md", ".txt", ".csv"}
-    excluded_parts = {".git", "out", "output", "__pycache__", ".pytest_cache"}
-    files = [
-        item
-        for item in root.rglob("*")
-        if item.is_file()
-        and item.suffix.casefold() in allowed_suffixes
-        and not excluded_parts.intersection(item.relative_to(root).parts)
-    ]
-    secret_pattern = re.compile(r"(?i)(password|secret|api[_-]?key|token)\s*[:=]\s*[^\s#]+")
-    secret_files = []
-    for item in files:
-        try:
-            if secret_pattern.search(item.read_text(encoding="utf-8")):
-                secret_files.append(item.relative_to(root).as_posix())
-        except UnicodeDecodeError:
-            secret_files.append(item.relative_to(root).as_posix())
-    if secret_files:
-        return {"ok": False, "error": "possible_secret_detected", "files": secret_files}
-    out.parent.mkdir(parents=True, exist_ok=True)
-    requirements = json.dumps(
-        {"format": 1, "source_author": "agent", "runner": "adh rpa run"},
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8") + b"\n"
-    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-        for item in sorted(files, key=lambda value: value.relative_to(root).as_posix().casefold()):
-            _write_deterministic(archive, item.relative_to(root).as_posix(), item.read_bytes())
-        _write_deterministic(archive, "adh-rpa-runtime.json", requirements)
-    return {
-        "ok": True,
-        "out": str(out.resolve()),
-        "file_count": len(files) + 1,
-        "source_author": "agent",
-        "validation": validation,
-    }
-
-
-def _write_deterministic(archive: zipfile.ZipFile, name: str, data: bytes) -> None:
-    info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
-    info.compress_type = zipfile.ZIP_DEFLATED
-    info.external_attr = 0o100644 << 16
-    archive.writestr(info, data, compresslevel=9)

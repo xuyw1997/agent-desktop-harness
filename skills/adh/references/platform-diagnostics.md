@@ -2,7 +2,7 @@
 
 ## Readiness
 
-When the four host-managed MCP tools are loaded, use `run_python` as the normal
+When the six host-managed MCP tools are loaded, use `run_python` as the normal
 readiness boundary and do not probe ADH through the shell first. Use the
 following CLI diagnostics when MCP tools are absent, an MCP call fails before a
 cell starts, or a CLI-only host needs readiness evidence. Require matching
@@ -51,8 +51,9 @@ adh mcp status --client codex --scope user
 ```
 
 The status is ready only when the configured command points to the current
-installed ADH identity and a real STDIO `tools/list` probe returns exactly four
-tools. Restart Codex after installation or refresh. If MCP image transport
+installed ADH identity and a real STDIO `tools/list` probe returns exactly these
+six tools: `start_session`, `run_python`, `reset_python`, `close_session`,
+`validate_rpa`, and `run_rpa`. Restart Codex after installation or refresh. If MCP image transport
 reports a fallback, continue from the tree and do not repeatedly read the same
 internal artifact path; use `adh artifact export` only in a CLI-only host.
 
@@ -61,5 +62,5 @@ user/session named pipe even though the host-managed MCP server can. In that
 case `adh doctor --json` reports `sandbox_ipc_denied`, sets
 `next_action=use_registered_mcp_or_run_cli_outside_sandbox`, and includes the
 pipe and client identity diagnostics. This is not evidence that the daemon is
-stopped. Prefer the four loaded MCP tools; otherwise check/install MCP outside
+stopped. Prefer the six loaded MCP tools; otherwise check/install MCP outside
 the shell sandbox and restart Codex. Never add broad principals to the pipe DACL.

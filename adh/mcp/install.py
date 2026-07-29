@@ -203,7 +203,7 @@ def _write_codex_config(path: Path, command: Path) -> None:
             'args = ["mcp"]',
             "enabled = true",
             "startup_timeout_sec = 20",
-            "tool_timeout_sec = 60",
+            "tool_timeout_sec = 300",
             _END,
         ]
     )

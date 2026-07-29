@@ -26,7 +26,7 @@ def test_codex_install_is_idempotent_and_preserves_other_configuration(tmp_path:
         "args": ["mcp"],
         "enabled": True,
         "startup_timeout_sec": 20,
-        "tool_timeout_sec": 60,
+        "tool_timeout_sec": 300,
     }
 
 

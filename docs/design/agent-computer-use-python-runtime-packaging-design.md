@@ -175,7 +175,7 @@ Python Execution Service
 adh.sdk
 Robot Framework
 ADH Robot library/listener
-RPA validator/runner/package toolchain
+RPA validator/runner toolchain
 固定的 runtime dependencies
 runtime manifest / license / SBOM metadata
 ```
@@ -256,7 +256,7 @@ ADH 不声称能够审计或批准任意 Python 的全部副作用。
 
 ## 6. Import 与固定执行环境
 
-CLI/MCP `run_python`、发布版 Robot runner 和 RPA validator/package toolchain 只使用当前 ADH release 自带的一套 Python 与 package environment：
+CLI/MCP `run_python`、发布版 Robot runner 和 RPA validator/runner 只使用当前 ADH release 自带的一套 Python 与 package environment：
 
 ```text
 read-only ADH base runtime

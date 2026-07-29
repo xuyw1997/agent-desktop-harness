@@ -51,7 +51,7 @@ worker 并清空 globals；timeout/crash 终止 worker process tree、增加 gen
 ### 2.3 MCP 与 artifact transport
 
 agent 安装通过 `adh install agent --client <client> --scope <scope>` 原子安装
-skill、写入 MCP 配置并探测四工具 inventory。MCP `run_python` 返回 compact text
+skill、写入 MCP 配置并探测六工具 inventory。MCP `run_python` 返回 compact text
 content，并可附加一个 PNG screenshot image content。CLI 通过 `adh artifact
 get/export` 使用 opaque artifact id，不猜内部路径。
 
@@ -72,7 +72,7 @@ agent 在一个 cell 内完成确定性筛选、循环、等待和短动作序�
 
 - 三个独立 CLI 进程复用同一 worker pid/generation 和 globals；
 - reset、timeout recovery、busy-no-queue、close 均有集成 gate；
-- MCP inventory 精确为四个 tools；
+- MCP inventory 精确为六个 tools：四个 session/Python tools 加 `validate_rpa`、`run_rpa`；
 - screenshot image content 与 artifact export 有 Windows 集成 gate；
 - smoke S0/S1 通过 `scripts/windows/smoke.cmd` 使用产品 bundled runtime；
 - Windows 只有一套正式 install root、manifest 和 pipe identity。

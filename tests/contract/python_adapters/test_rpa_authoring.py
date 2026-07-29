@@ -5,7 +5,7 @@ from pathlib import Path
 
 from adh.cli import build_parser
 from adh.mcp.server import TOOL_NAMES
-from adh.rpa import init_rpa_workspace, package_rpa, run_robot, validate_robot
+from adh.rpa import init_rpa_workspace, run_robot, validate_robot
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -21,7 +21,7 @@ def test_rpa_cli_exposes_agent_authoring_init_not_session_draft() -> None:
     assert args.name == "example"
 
 
-def test_cli_execution_commands_exactly_match_mcp_tool_names() -> None:
+def test_cli_and_mcp_expose_the_same_rpa_validate_and_run_capabilities() -> None:
     parser = build_parser()
     execution_commands = {
         "start_session",
@@ -30,7 +30,8 @@ def test_cli_execution_commands_exactly_match_mcp_tool_names() -> None:
         "close_session",
     }
 
-    assert execution_commands == set(TOOL_NAMES)
+    assert execution_commands < set(TOOL_NAMES)
+    assert set(TOOL_NAMES) - execution_commands == {"validate_rpa", "run_rpa"}
     for command in execution_commands:
         argv = [command]
         if command == "run_python":
@@ -39,6 +40,9 @@ def test_cli_execution_commands_exactly_match_mcp_tool_names() -> None:
     choices = parser._subparsers._group_actions[0].choices
     assert "dev" not in choices
     assert "python" not in choices
+    rpa_choices = choices["rpa"]._subparsers._group_actions[0].choices
+    assert set(rpa_choices) == {"init", "validate", "run"}
+    assert "package" not in rpa_choices
 
 
 def test_init_creates_neutral_agent_authored_workspace(tmp_path: Path) -> None:
@@ -131,18 +135,6 @@ def test_failed_agent_keyword_emits_failure_evidence(tmp_path: Path) -> None:
     events = (tmp_path / "out" / "adh-rpa-events.jsonl").read_text(encoding="utf-8")
     assert "robot.keyword.error" in events
     assert '"status": "FAIL"' in events
-
-
-def test_agent_authored_rpa_package_is_deterministic(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    assert init_rpa_workspace(workspace, "invoice")["ok"] is True
-    first = tmp_path / "first.zip"
-    second = tmp_path / "second.zip"
-
-    assert package_rpa(workspace, first)["ok"] is True
-    assert package_rpa(workspace, second)["ok"] is True
-
-    assert first.read_bytes() == second.read_bytes()
 
 
 def test_web_alpha_uses_minimal_baidu_smoke_and_defers_input_forms() -> None:

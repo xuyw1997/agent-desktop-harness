@@ -25,7 +25,7 @@ Read only the reference needed for the current task:
 
 ## Initialize
 
-Prefer the four host-managed MCP tools when they are available. Call
+Prefer the six host-managed MCP tools when they are available. Call
 `run_python` with Python code; each cell already provides `computer`, `session`,
 and `emit`. Omit `session_id` for sequential work so ADH creates or reuses the
 connection-default session. Use explicit `start_session` plus `session_id` only
@@ -54,6 +54,10 @@ available. Request a screenshot only when visual evidence is needed.
 If the MCP tools are unavailable, read `references/platform-diagnostics.md`
 before using the CLI fallback. Do not route a desktop workflow through a shell
 CLI when host-managed ADH MCP tools are already loaded.
+
+For reusable Robot Framework workflows, use `validate_rpa` and `run_rpa`
+instead of invoking `adh rpa validate/run` through the shell. Read
+`references/rpa-authoring.md` before authoring or debugging the workflow.
 
 ## Core loop
 
