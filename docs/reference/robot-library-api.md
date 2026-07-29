@@ -121,7 +121,7 @@ action path 由 driver 自动选择并写入 event log；Robot keyword 不暴露
 
 ## 7. Events
 
-Robot listener 按 `event-log-api.md` 写 `robot.run.*`、`robot.keyword.*`。调用 Computer SDK 的 keyword 产生关联 action child events。RPA generator 只消费 canonical event schema。
+Robot listener 按 `event-log-api.md` 写 `robot.run.*`、`robot.keyword.*`。调用 Computer SDK 的 keyword 产生关联 action child events。Agent 使用 canonical event chain 调试自己编写的 RPA source；ADH 不从该 event chain 自动生成业务代码。
 
 ## 8. Conformance
 

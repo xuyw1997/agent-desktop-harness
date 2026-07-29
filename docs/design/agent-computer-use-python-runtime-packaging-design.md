@@ -9,7 +9,7 @@
 - Python Execution Service；
 - trusted Python worker；
 - `adh.sdk.Computer`；
-- Robot Framework library 与 RPA generator。
+- Robot Framework library、RPA validator/runner 与 agent-authored helper libraries。
 
 Windows/macOS 平台文档只描述平台安装路径、签名和 native runtime，不再各自决定 Python 版本或供应链。
 
@@ -105,7 +105,7 @@ MCP run_python ─────┘
                     ├─ trusted worker process
                     ├─ adh.sdk
                     ├─ Robot Framework
-                    └─ RPA generator
+                    └─ RPA validator/runner
                          ↓
               shared read-only Python runtime
 ```
@@ -175,7 +175,7 @@ Python Execution Service
 adh.sdk
 Robot Framework
 ADH Robot library/listener
-RPA generator
+RPA validator/runner/package toolchain
 固定的 runtime dependencies
 runtime manifest / license / SBOM metadata
 ```
@@ -248,13 +248,13 @@ computer.* / daemon policy
   → 只约束并审计经 ADH Computer SDK 发出的桌面动作
 ```
 
-trusted Python 可以直接使用 `ctypes`、subprocess 或其他库绕过 `computer.*`。这些副作用不会自动进入 ADH action log，也不能用于可靠 RPA 生成。入口 skill 必须要求：桌面自动化优先使用 `computer.*`；通用文件/网络/计算任务可以使用普通 Python。
+trusted Python 可以直接使用 `ctypes`、subprocess 或其他库绕过 `computer.*`。这些副作用不会自动进入 ADH action log，也不能作为可靠的 agent-authored RPA desktop action path。入口 skill 必须要求：桌面自动化优先使用 `computer.*`；通用文件/网络/计算任务可以使用普通 Python。
 
 ADH 不声称能够审计或批准任意 Python 的全部副作用。
 
 ## 6. Import 与固定执行环境
 
-`adh python`、MCP `run_python`、发布版 Robot runner 和 RPA generator 只使用当前 ADH release 自带的一套 Python 与 package environment：
+`adh python`、MCP `run_python`、发布版 Robot runner 和 RPA validator/package toolchain 只使用当前 ADH release 自带的一套 Python 与 package environment：
 
 ```text
 read-only ADH base runtime

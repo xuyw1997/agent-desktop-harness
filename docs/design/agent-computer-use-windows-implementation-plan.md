@@ -17,7 +17,7 @@ backlog 中列出的代码位置是规范性目标路径；目录尚不存在时
 
 ## 1. 目标与边界
 
-Stage 1–6 完成 Windows M2 Python code-first first usable；Stage 7 完成 Windows x64 packaging alpha；Stage 8 修复并锁定以 CLI 为主入口的跨进程 persistent session、daemon-owned worker 与 native fast path；Stage 9 补齐既有公共合同中的 Windows 动作。最终用户入口固定为：
+Stage 1–6 完成 Windows M2 Python code-first first usable；Stage 7 完成 Windows x64 packaging alpha；Stage 8 修复并锁定以 CLI 为主入口的跨进程 persistent session、daemon-owned worker 与 native fast path；Stage 9–12 补齐公共动作合同、Codex transport、sandbox diagnostics、bounded output 和 app discovery；Stage 13 交付 agent-authored RPA coding/debugging loop。最终用户入口固定为：
 
 ```text
 CLI: adh python
@@ -26,13 +26,12 @@ MCP: start_session / run_python / reset_python / close_session
 
 CLI 与 MCP 是对等 adapter，共同调用 `PythonExecutionService`，不得互相启动、调用或解析对方 transport。桌面操作只通过 Python cell 内的 `computer.*` 进入 daemon；不实现 `adh click`、`adh observe`、`adh type-text` 等单动作 CLI。
 
-短期计划不包含：
+Stage 13 之前的已完成计划不包含 Robot/RPA；Stage 13 明确纳入 `ADHLibrary`、fixed Robot runner、validator、agent debugging loop 和 real web RPA。整体计划仍不包含：
 
-- Robot keyword parity 和 Robot smoke；只保留直接复用 `adh.sdk.Computer` 的接口边界。
 - S2 smoke、approval、用户 cancellation。
 - ARM64、MSI、winget、MSIX。
 - LocalSystem service、kernel driver、UIAccess helper、跨用户 session、secure desktop。
-- OCR、完整 MSAA fallback 和 RPA generator。
+- OCR、完整 MSAA fallback、session-to-source RPA generator、recorder 和 visual workflow designer。
 - in-product updater、原位 upgrade orchestration 和自动 rollback；alpha 只支持停止进程后的完整 uninstall + reinstall。
 
 ## 2. 依赖图与执行规则
@@ -49,6 +48,11 @@ flowchart LR
     S5B --> S6
     S6 --> S7["Stage 7<br/>Packaging Alpha"]
     S7 --> S8["Stage 8<br/>Persistent CLI Repair"]
+    S8 --> S9["Stage 9<br/>Action Contract"]
+    S9 --> S10["Stage 10<br/>Codex Transport"]
+    S10 --> S11["Stage 11<br/>Sandbox Boundary"]
+    S11 --> S12["Stage 12<br/>Bounded Output + App Discovery"]
+    S12 --> S13["Stage 13<br/>Agent-Authored RPA"]
 ```
 
 执行规则：
@@ -61,6 +65,7 @@ flowchart LR
 6. Stage 8 是对 Stage 5B/W5.4 与 Stage 6/W6.3 未完整落地部分的纠偏；在 Stage 8 gate 通过前，不得把同进程 `PythonExecutionService` 测试当作跨 CLI 进程 persistent session 已完成的证据。
 7. “完成代码”不等于 task 完成；对应测试、诊断、文档和 stage exit gate 必须在同一变更中通过。
 8. API/schema 变化必须同步更新 Rust/Python DTO、contract fixture、reference、capability registry 和 `adh_version`。
+9. Stage 13 必须等待 Stage 12；它不允许从 session 自动生成业务 source，agent 是 Robot/Python 代码作者，工具链只负责 scaffold、validate、run、evidence 和 package。
 
 ## 3. 阶段总览
 
@@ -74,6 +79,8 @@ flowchart LR
 | 6 | 交付共享 Execution Service、CLI/MCP 和 smoke runner | session cell facade、CLI、四个 MCP tools、fixture runner | Windows 适用的 8 个 canonical smoke 全部通过 |
 | 7 | 交付可分发安装的 x64 ZIP/npm artifacts | canonical unsigned-alpha payload、分层 manifests、SBOM、checksums、private symbols | 干净 Windows VM installation gate 通过；Authenticode 暂缓 |
 | 8 | 修复 CLI 跨进程 session/worker 复用并消除 embedded adapter 冷启动 | daemon-owned persistent worker、current CLI session、native CLI fast path、跨进程 conformance | 多次独立 `adh.exe` 调用复用同一 session/worker/globals，warm overhead 达标 |
+| 9–12 | 补齐动作、Codex transport、sandbox diagnostics、bounded output 与 app discovery | 完整 Windows action contract、MCP image/artifact、compact recovery、canonical app resolver | 各 stage 记录的 contract、clean refresh 和 installed probe 通过 |
+| 13 | 交付 agent-authored RPA coding/debugging loop 与真实网页 RPA | `ADHLibrary`、fixed runner/listener、validator、stable selector、visible Edge DOM/CDP、real-app/web cases | agent 从空白 workspace 编写、失败调试、修改并回归；RPA Challenge 10 轮 100% |
 
 ## 4. Stage 1：合同与构建基础
 
@@ -612,6 +619,48 @@ Stage 12 exit gate：
 - Rust workspace、Python contract、skill validation、完整 refresh 与 installed MCP/CLI probe 通过后，P1-2、P1-4、P1-5 才能关闭。
 
 Exit gate 记录（2026-07-22 21:50:37 +08:00）：Rust workspace test 通过（daemon 30、protocol contract 8、bindings 29、driver 4），workspace clippy `-D warnings` 通过；Python 全量 78 passed、9 skipped，generation check 无 drift，完整 refresh 5/5 通过。installed CLI 发现 115 个应用与 43 个 AUMID，正确返回 `QQ音乐` 的 `exe:C:\Program Files (x86)\Tencent\QQMusic\QQMusic.exe`，按显示名启动后按 canonical id 复用；`Microsoft` 模糊查询返回 8/21 个 compact candidates 且 `retry_same_query=false`，不存在查询返回 `app_not_found`；210,142-byte emit 实测压到 76 bytes 并正确报告 duplicate/drop/truncation。refresh 的 Codex MCP status/inventory probe 通过。P1-2、P1-4、P1-5 关闭。
+
+## 11.11 Stage 13：Agent-Authored RPA Alpha
+
+状态：`not_started`。
+
+规范性设计：[`agent-computer-use-rpa-authoring-design.md`](agent-computer-use-rpa-authoring-design.md)。
+
+目标：让 agent 像 coding agent 一样从空白 workspace 编写 Robot/Python RPA，使用固定工具链 validate/run，读取 canonical failure evidence，修改源码并回归；ADH 不从 session log 自动生成业务 source。
+
+### Backlog
+
+| ID | 内容 | 代码/文档位置 | 完成标准 |
+|---|---|---|---|
+| W13.1 | 实现直接复用 `adh.sdk.Computer` 的 `ADHLibrary` | `adh/robot/`、`docs/reference/robot-library-api.md` | keyword signature/error mapping/session lifecycle 与 reference 一致；不经过 cell worker |
+| W13.2 | 实现固定 Robot runner 与 listener | embedded runtime、`adh/robot/runner.py`、listener | 只使用 release-locked runtime；写 `robot.run.*`、`robot.keyword.*` 并关联 child action events |
+| W13.3 | 实现 neutral workspace scaffold | `adh rpa init`、`adh/rpa/` | 只创建空 task/schema/README/testdata 占位；不读取 session，不生成业务动作 |
+| W13.4 | 实现 deterministic validator | `adh rpa validate`、`adh/rpa/validation/` | syntax/schema/import/signature/secret/path/permission 检查；拒绝 ephemeral refs 和未标注绝对坐标；绝不重写 source |
+| W13.5 | 实现持久 semantic selector 与 runtime resolver | protocol DTO、SDK、Robot keywords、selector resolver | agent-authored selector 在 fresh observation 上解析；零/多候选稳定失败并返回 compact candidates |
+| W13.6 | 实现 agent-facing RPA failure evidence | Robot listener、event/artifact report | 返回 source location、keyword/action chain、partial effects、failure observe/tree/screenshot、action path、verification 和 cleanup |
+| W13.7 | 实现 `adh rpa run` 与 deterministic package | fixed runner、`adh rpa package` | vars/output contract、runtime identity、reviewed source manifest、secret/session-artifact exclusion |
+| W13.8 | 更新 agent authoring workflow | `skills/adh/`、examples、docs | skill 明确要求 agent 创建/编辑源码、validate、run、读取证据、修改和回归；不调用 draft/refine generator |
+| W13.9 | 建立真实桌面 RPA conformance | `tests/rpa/`、Notepad/Calculator/File Explorer fixtures | agent-authored task 在 clean VM 至少经历一次故意失败、源码修复与成功 rerun；无 ephemeral refs |
+| W13.10 | 实现 visible Edge web semantic backend | browser attach、DOM/accessibility DTO、CDP dispatch | webpage observation 与 label/name/role selector；set value/click/select/upload/download；browser chrome/file dialog 仍走 desktop backend |
+| W13.11 | 建立本地文件到真实网页 showcase | `tests/rpa/web/`、RPA Challenge Excel fixture | agent-authored task 读取本地 Excel，在 RPA Challenge 完成 10 轮并得到 100%；无坐标、Tab 次数、nth item 或 transient id |
+
+### 关键合同
+
+- Agent 是 RPA source 的唯一业务作者；ADH 工具链不推断变量、循环、分支、selector 或恢复策略，也不静默改写源码。
+- canonical events 是 agent debug/audit evidence，不是自动 source generation input。
+- Robot 负责编排；agent Python helper 可做文件解析和纯计算；所有 desktop/web UI side effects 必须通过 ADH library/capability。
+- `adh rpa init/validate/run/package` 是唯一产品 CLI；不实现 `draft --session`、`refine` 或自动 `explain`。
+- RPA task 不是事务。失败结果必须暴露 completed actions 和 partial effects，skill 要求 agent 观察当前真实状态后再修改/重跑。
+- 真实网页 surface 使用 visible browser DOM/CDP semantic path；不以 Edge UIA 稀疏 tree、坐标或 Tab 顺序冒充 web RPA ready。
+
+### Exit gate
+
+- fixed Robot runner、`ADHLibrary`、validator、selector resolver、event listener 和 package contract tests 全部通过。
+- validator 对故意注入的 `element_index`、`snapshot_id`、secret、未标注坐标和越界 output path 明确拒绝。
+- agent 从 neutral scaffold 编写真实 app task，运行失败后只凭 canonical evidence 定位问题，修改 source 并成功 rerun。
+- Robot keyword 与所有 Computer child action events 形成可解析 parent-child chain；failure artifact 完整且 source/value redaction 通过。
+- clean VM real-app case 可重复通过，cleanup 不影响用户目录或其他窗口。
+- visible Edge web backend 通过 label/name/role selector conformance；RPA Challenge 使用本地 Excel 完成 10 轮且结果为 100%。
 
 ## 12. Canonical Smoke 映射
 

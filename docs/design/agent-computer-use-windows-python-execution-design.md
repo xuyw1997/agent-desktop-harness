@@ -8,7 +8,7 @@
 - Python cell、共享 Python SDK、Rust daemon/driver 之间如何分层；
 - 一段代码中的循环、条件和多个动作如何执行、返回和记录；
 - trusted Python 的责任边界、超时、故障清理、资源和部分执行如何表达；
-- 同一套 Python 语义层如何服务 Robot Framework library 和 RPA 生成器。
+- 同一套 Python 语义层如何服务 Robot Framework library 和 agent-authored RPA 调试。
 
 本文只改变 agent-facing 编排面，不改变 Windows 原生后端语言：UIA、HWND、WGC、PostMessage、SendInput、UIPI 和 DPI 映射仍由 Rust runtime 实现。
 
@@ -73,7 +73,7 @@ Python 负责：
 - 变量、循环、条件和辅助函数；
 - 调用稳定的 `Computer` SDK；
 - 选择要返回给模型的 observation 和摘要；
-- 为 Robot library 和 RPA generator 提供共享语义模型。
+- 为 Robot library 和 agent-authored RPA 提供共享语义模型与执行证据。
 
 ADH 的 `computer` binding 不负责：
 
@@ -525,7 +525,7 @@ cell source 可能包含业务数据或秘密。默认日志只记录：
 - source span 到 child event 的映射；
 - 完整 source 作为受 retention/redaction policy 管理的私有 artifact，可由配置关闭。
 
-action event 仍是 RPA 生成的事实来源。cell source 用于恢复控制流意图，不代替真实 dispatch 和 verification 证据。
+action event 仍是 agent 调试 RPA、判断 partial effects 和修复 source 的执行事实。cell source 用于定位探索代码，不代替真实 dispatch 和 verification 证据。
 
 ## 9. Robot Framework 集成
 
@@ -556,37 +556,24 @@ adh/robot/
 
 CLI/MCP 的 code-first adapter 共用 `execution_service.py` 和 `worker_manager.py`。worker bindings 与 Robot library 共用 DTO 和语义 method，但 Robot 不需要 cell execution。Robot library 直接通过 Computer SDK 连接 daemon，不通过 agent cell worker；精确 keyword contract 见 `../reference/robot-library-api.md`。
 
-### 9.2 从 Python cell 轨迹生成 Robot
+### 9.2 从 Python 探索到 Agent-authored Robot
 
-RPA generator 先读取 child action events，再读取 `control_context`：
+Python cell 是 agent 探索真实应用的入口，不是 source generator。Agent 阅读 UI 状态、child action events、`control_context`、verification 和 failure artifacts，然后直接编写 Robot/Python RPA source。
 
-```text
-相同 source span + 有界连续 iteration + 相同 selector strategy
-  → 候选 Robot FOR block
-
-条件分支只有实际走过一支
-  → 生成 IF 时必须有可重算 condition
-  → 否则只生成实际动作并标注需要人工泛化
-
-坐标重复滚动
-  → 优先生成 Scroll Until / Wait Until 等高阶 keyword
-  → 无稳定条件时才保留有界 FOR
-```
-
-示例 Python：
+示例探索代码：
 
 ```python
 for _ in range(8):
     computer.scroll(window, dy=720)
 ```
 
-不一定机械生成八个 Robot `Scroll`。若后续 observation 表明目标是找到 `Privacy`，生成器应优先输出：
+Agent 不应机械抄写八个 Robot `Scroll`。若后续 observation 表明真实目标是找到 `Privacy`，agent 应编写：
 
 ```robot
 Scroll Until Element Is Visible    name=Privacy    max_scrolls=8    dy=720
 ```
 
-因此 Python code-first 提供控制流线索，完整 action log 提供执行证据，Robot generator 负责语义提炼。
+因此 Python code-first 提供探索能力，完整 action log 提供执行证据，agent 负责语义提炼、控制流、变量、断言和恢复策略。ADH validator 负责拒绝不稳定引用和不安全 source，但不替 agent 改写代码。
 
 ## 10. 开发与发布要求
 
@@ -639,7 +626,7 @@ release package 增加同等 artifact，并要求：
 
 Windows Python code-first 的阶段依赖、backlog ID、module/test 映射和完成标准统一见 [`agent-computer-use-windows-implementation-plan.md`](agent-computer-use-windows-implementation-plan.md)。该文件是实施顺序的唯一事实源；本文只维护 execution contract。
 
-本文件的 DTO/codec 在 Stage 1 固定；runtime/environment/worker 与 daemon session/worker core 对应 Stage 5，Execution Service facade、CLI/MCP adapter 和 canonical smoke 对应 Stage 6。Robot keyword parity 与 RPA generator 不进入当前短期 Windows gate。
+本文件的 DTO/codec 在 Stage 1 固定；runtime/environment/worker 与 daemon session/worker core 对应 Stage 5，Execution Service facade、CLI/MCP adapter 和 canonical smoke 对应 Stage 6。Robot keyword parity 与 agent-authored RPA toolchain 进入 `agent-computer-use-windows-implementation-plan.md` 定义的后续独立 stage。
 
 ## 12. 明确不做
 
@@ -670,7 +657,7 @@ Python code-first CLI + MCP
   + Rust daemon/driver as computer.* trusted execution boundary
   + per-action policy and logs
   + shared SDK for Robot Framework
-  + control-flow-aware RPA generation
+  + agent-authored, evidence-driven RPA debugging
 ```
 
-Python 带来的核心价值是把多个动作和控制流压缩进一次 CLI cell 或 MCP tool call，并让实时探索、Robot library 与 RPA 生成共享同一语义层；CLI 与 MCP 不互相复用，而是对等复用 execution service。它不替代 Rust Windows backend，也不降低安全和审计边界。
+Python 带来的核心价值是把多个动作和控制流压缩进一次 CLI cell 或 MCP tool call，并让实时探索、Robot library 与 agent-authored RPA debugging 共享同一语义层；CLI 与 MCP 不互相复用，而是对等复用 execution service。它不替代 Rust Windows backend，也不降低安全和审计边界。

@@ -31,7 +31,7 @@ SKILL_REQUIRED_FILES = (
     "skills/adh/references/api.md",
     "skills/adh/references/action-path-diagnostics.md",
     "skills/adh/references/platform-diagnostics.md",
-    "skills/adh/references/rpa-generation.md",
+    "skills/adh/references/rpa-authoring.md",
     "skills/adh/references/development-practice.md",
 )
 INSTALLER_BUNDLE_MAGIC = b"ADHBNDL2"

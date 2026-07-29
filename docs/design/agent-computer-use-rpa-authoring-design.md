@@ -1,0 +1,291 @@
+# ADH Agent-Authored RPA 设计
+
+状态：规范性设计，实施待开始
+
+日期：2026-07-29
+
+本文定义 ADH 的 RPA 开发模型。核心决策是：**RPA 代码由 agent 像 coding agent 一样编写、运行、调试和维护；ADH 不从操作日志自动生成业务流程代码。**
+
+## 1. 产品决策
+
+ADH 的 RPA 能力不是 recorder、低代码流程设计器，也不是把 session 轨迹自动翻译成 Robot Framework 的 generator。ADH 提供的是一个面向 agent 的 RPA coding harness：
+
+```text
+agent 探索真实应用
+  → agent 编写 Robot/Python 源码
+  → ADH 静态校验
+  → ADH 固定 runner 执行
+  → canonical event/artifact/Robot report
+  → agent 阅读失败证据并修改源码
+  → 重复 validate/run，直到通过
+  → package
+```
+
+这与普通 coding agent 的职责划分一致：agent 是代码作者和调试者；工具链负责脚手架、编译/解析、执行、诊断、测试和打包。
+
+明确不做：
+
+- 不提供 `session → Robot task` 自动生成器。
+- 不从 action log 自动推断业务变量、循环、分支或恢复策略。
+- 不用模型不可见的私有启发式静默改写 agent 源码。
+- 不把坐标录制、Tab 次数或一次性的元素索引包装成“生成 RPA”。
+- 不把 agent 第一次成功操作视为天然正确、可复用的生产流程。
+
+## 2. 职责边界
+
+### 2.1 Agent 负责
+
+- 理解用户目标、输入、输出和业务约束。
+- 探索真实 app/web UI，识别稳定语义目标。
+- 创建和编辑 `.robot`、resource、Python helper、变量 schema 与测试数据。
+- 决定任务分段、变量、`FOR`、`IF`、`TRY/EXCEPT`、等待、断言、重试和幂等策略。
+- 运行 validate/test/run，阅读 Robot output、canonical events、截图和 tree artifacts。
+- 根据真实失败状态修改代码，而不是盲目重放整个流程。
+- 对 consequential steps 应用 host confirmation policy，并确保批准范围不被代码扩大。
+- 在交付前解释输入、输出、副作用、权限、恢复边界和已验证环境。
+
+### 2.2 ADH 工具链负责
+
+- 可选的空白 RPA workspace scaffold；scaffold 不包含推断出的业务步骤。
+- 固定版本 Robot runtime、`ADHLibrary` 和 Computer SDK。
+- Robot/Python 语法解析、schema 校验、library import 校验和静态安全规则。
+- 禁止持久化 `element_index`、`snapshot_id` 和未标注的绝对坐标。
+- 执行 session、policy、desktop action dispatch、canonical event、artifact 和 Robot listener。
+- 结构化失败诊断、partial-effects evidence、output/report root 和 deterministic package。
+- 对同一 task、variables 和 runtime identity 提供可重复执行入口。
+
+### 2.3 Event log 负责什么
+
+canonical event log 是 agent 的调试和审计证据，不是自动代码生成器的输入语言。Agent 可以读取成功或失败 session 来回答：
+
+- 实际执行了哪个 action path；
+- selector 最终解析到哪个窗口/元素；
+- 哪一步产生 partial effects；
+- UI 在失败前后发生了什么；
+- 哪些输入已被 redacted；
+- retry 是否重复了已经完成的副作用。
+
+Agent 不得从 CLI 文本、private driver trace 或不受版本约束的临时日志推断执行事实。
+
+## 3. RPA Workspace
+
+建议布局：
+
+```text
+tasks/invoice/
+  task.robot
+  resources.robot
+  variables.schema.json
+  defaults.yaml
+  library.py
+  README.md
+  testdata/
+    happy-path.json
+    validation-error.json
+```
+
+只有确有需要时才创建 `resources.robot` 或 `library.py`。简单 task 应保持为一个可读的 `.robot` 文件。
+
+workspace 可以由 agent 直接创建，也可以使用无业务语义的 scaffold：
+
+```powershell
+adh rpa init --out tasks/invoice --name submit_invoice
+```
+
+`init` 只创建目录、空 task、schema/README 和 testdata 占位；它不得读取 session，不得生成 click/type 步骤，也不得声称理解用户业务。
+
+## 4. Agent 开发循环
+
+### 4.1 探索
+
+Agent 先通过 CLI/MCP 的 Python code-first surface 操作目标应用。探索目的不是录制，而是获得编写可靠代码所需的证据：
+
+- app/window identity；
+- UI tree、accessible name、role、automation id、ancestor/region；
+- 页面或窗口状态转换；
+- 成功、校验失败、弹窗、超时和重复提交状态；
+- 哪些动作会造成外部或不可逆副作用。
+
+### 4.2 编写
+
+Agent 根据探索结果直接编写 Robot：
+
+```robot
+*** Settings ***
+Library    ADHLibrary
+
+*** Tasks ***
+Submit Invoices
+    Start ADH Session    name=submit_invoices
+    ${window}=    Open App    app=${APP_NAME}
+    FOR    ${invoice}    IN    @{INVOICES}
+        Submit One Invoice    ${window}    ${invoice}
+    END
+    Stop ADH Session
+```
+
+业务数据处理、文件解析和复杂纯计算可以放在 agent 编写的 Python helper 中；桌面副作用必须通过 `ADHLibrary`/Computer SDK，不能用 `ctypes`、另一套 UI automation library 或 raw input 绕过 policy/event。
+
+### 4.3 校验
+
+```powershell
+adh rpa validate tasks/invoice
+```
+
+validator 至少检查：
+
+- Robot syntax parse；
+- variables JSON Schema；
+- library/resource imports；
+- keyword signature；
+- 无持久 `element_index` / `snapshot_id`；
+- 无未标注绝对 screenshot/screen coordinate；
+- secret 不在 defaults、源码和测试输出中；
+- required permissions 与 consequential action declaration；
+- output/artifact path 不逃逸 workspace 或授权目录；
+- 固定 ADH/Robot runtime identity；
+- 可选 dry-run/static target resolution。
+
+validator 只报告和拒绝问题，不替 agent 重写业务代码。
+
+### 4.4 运行和调试
+
+```powershell
+adh rpa run tasks/invoice/task.robot --vars input.json --output-dir out
+```
+
+失败时工具链必须返回：
+
+- Robot keyword 与 source location；
+- stable ADH error code 和 recovery；
+- keyword/action parent-child event ids；
+- completed actions 和 `partial_effects`；
+- failure observation、tree 和 screenshot artifacts；
+- actual action path、fallback 和 verification；
+- cleanup result。
+
+Agent 随后读取源码和证据，观察当前真实状态，修改代码，再运行相关 case。Agent 不得假定 Robot task 是事务，也不得在存在 partial effects 时从第一步盲目重跑。
+
+### 4.5 回归和打包
+
+```powershell
+adh rpa run tasks/invoice/task.robot --vars testdata/happy-path.json
+adh rpa run tasks/invoice/task.robot --vars testdata/validation-error.json
+adh rpa package tasks/invoice --out dist/invoice-task.zip
+```
+
+package 只能包含通过 validate 的显式 source、schema、resources、允许的 testdata 和 runtime requirement manifest。不得包含 session 私有 artifact、完整 source history、secret 或未审查的 agent reasoning。
+
+## 5. Selector 规则
+
+可复用 RPA source 必须写稳定 selector，而不是探索时的 snapshot 引用：
+
+```text
+role + accessible name
+role + automation id
+label → associated field
+ancestor/region + role + name
+near text + control type
+```
+
+禁止写入：
+
+```text
+element_index
+snapshot_id
+一次性 element token
+未解释的屏幕绝对坐标
+依赖当前排列的 nth item / Tab N 次
+```
+
+运行时 selector resolver 生成当前 observation 的 `ElementRef`。匹配多个候选时必须失败并给 agent compact candidates，不能“选最像的继续”。
+
+画布、图片编辑器等本质几何目标可以使用窗口/画布相对坐标，但 agent 必须写明 coordinate contract、基准区域、DPI/resize 假设和验证策略，validator 才能允许。
+
+## 6. Robot 与 Python 的分工
+
+- Robot 负责业务流程、可读 keyword、循环、分支、恢复、断言和报告。
+- Python helper 负责 Excel/CSV/PDF 解析、纯计算、数据转换和不适合 Robot 表达的局部逻辑。
+- `ADHLibrary` 负责真实桌面动作；Python helper 不得成为第二套 desktop driver。
+- Agent 可以抽取 domain keyword，但必须保留可追踪的 Robot keyword → Computer action event 链。
+
+## 7. 真实网页 RPA
+
+“本地文件 → 真实网页表单”仍由 agent 编写 RPA 源码，不由 DOM/session 自动生成。可靠网页任务需要可见浏览器语义 backend：
+
+```text
+visible Edge
+  → DOM/accessibility observation
+  → agent-authored semantic selector
+  → CDP/DOM action path
+  → canonical ADH event
+```
+
+浏览器 chrome、下载/上传文件对话框仍走 desktop backend；网页内容优先走 DOM/CDP。若 RPA alpha 要包含真实网页 showcase，DOM/CDP 不能继续只是与 RPA 无关的 P2 convenience plugin，而必须成为对应 platform capability 和 conformance profile。
+
+## 8. CLI Surface
+
+RPA CLI 只提供工具链能力：
+
+```text
+adh rpa init       # optional neutral scaffold
+adh rpa validate   # static validation; never rewrites source
+adh rpa run        # fixed Robot runner
+adh rpa package    # deterministic reviewed-source package
+```
+
+不提供：
+
+```text
+adh rpa draft --session ...
+adh rpa refine ...
+adh rpa explain ...
+```
+
+Agent 通过正常文件编辑、validate/run 和证据驱动调试完成这些工作，不需要把 agent 本身包装成一个 CLI 子命令。
+
+## 9. 实施阶段
+
+### A1：Authoring foundation
+
+- `adh.robot.ADHLibrary` keyword parity；
+- fixed Robot runner 与 listener；
+- neutral workspace scaffold；
+- validator；
+- Robot/action event parent-child conformance。
+
+### A2：Agent debugging loop
+
+- skill 教 agent 探索、编写、validate、run、读取证据、修改和回归；
+- stable selector resolver；
+- partial-effects diagnostics；
+- Notepad/Calculator/File Explorer real-app cases。
+
+### A3：Real web RPA
+
+- visible Edge attach；
+- DOM/accessibility observation；
+- label/name/role selector；
+- set value/click/select/upload/download；
+- 本地 Excel → RPA Challenge 真实网页 case。
+
+### A4：Packaging and hardening
+
+- deterministic package；
+- input/output/permission manifest；
+- secret scan；
+- multi-environment regression；
+- signed release conformance。
+
+## 10. Exit Gate
+
+Agent-authored RPA alpha 只有同时满足以下条件才能标记 `gate_passed`：
+
+- agent 从空白 scaffold 编写一个真实 app task；
+- agent 完成至少一次失败诊断、源码修改和成功 rerun；
+- task source 中无 ephemeral element reference；
+- fixed Robot runner 和 `ADHLibrary` 可从发布包运行；
+- Robot keyword 与 child action event 完整关联；
+- validator 对故意注入的 stale reference、secret、未标注坐标和越界 output path 明确拒绝；
+- real-app fixture 在 clean VM 可重复通过；
+- 若宣称 web RPA ready，则 RPA Challenge 使用本地 Excel 完成 10 轮且结果为 100%。

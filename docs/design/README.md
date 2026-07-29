@@ -9,7 +9,7 @@
 1. `agent-computer-use-cli-project-design.md`
    - 主设计文档，只保留总体产品边界、核心架构、CLI/MCP/RPA 关系和关键决策。
 2. `agent-computer-use-windows-implementation-plan.md`
-   - Windows M2/M3 唯一规范性实施计划；定义七个 stage、backlog ID、crate/Python module、测试和 exit gate。
+   - Windows 唯一规范性实施计划；定义 Stage 1–13、backlog ID、crate/Python module、测试和 exit gate，Stage 13 为 agent-authored RPA。
 3. `agent-computer-use-macos-platform-design.md`
    - macOS 端架构、`ADH.app` 权限主体、AX、ScreenCaptureKit、开发调试 practice。
 4. `agent-computer-use-windows-platform-design.md`
@@ -28,9 +28,11 @@
    - Python code-first CLI/MCP 对等入口、无单动作 CLI、skill 渐进式披露和平台诊断分层。
 11. `agent-computer-use-element-index-system-design.md`
    - `snapshot_id + element_index` 元素定位、tree line、日志详细信息、observe 截断和外部搜索工具方案。
-12. `agent-computer-use-release-permission-playbook.md`
+12. `agent-computer-use-rpa-authoring-design.md`
+   - Agent 像 coding agent 一样编写、validate、run、调试和打包 Robot/Python RPA；ADH 不从 session 自动生成业务代码。
+13. `agent-computer-use-release-permission-playbook.md`
    - 发布渠道、签名公证、Homebrew/npm/curl、macOS TCC 授权与修复、release gate。
-13. `agent-computer-use-dev-smoke-cases.md`
+14. `agent-computer-use-dev-smoke-cases.md`
    - machine-readable smoke registry、Python case runner、当前 S0/S1 case 和 CI gate。
 
 ## 旁路材料
@@ -51,6 +53,6 @@
 - `../reference/doctor-report-api.md`
   - 跨平台 `DoctorReport`、issues、`next_action`、安装渠道/根目录/runtime identity 和 `platform_details` 的规范性定义。
 - `../reference/event-log-api.md`
-  - event envelope、action child event、Python/Robot events、artifact references 和 RPA consumer 的规范性定义。
+  - event envelope、action child event、Python/Robot events、artifact references 和 agent RPA debugging evidence 的规范性定义。
 - `../reference/robot-library-api.md`
   - Robot 固定 runner、keyword/session/error/event contract 的规范性定义。

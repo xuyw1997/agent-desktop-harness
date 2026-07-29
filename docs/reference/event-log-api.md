@@ -4,13 +4,13 @@
 
 版本：随 `adh_version` 整体发布
 
-消费者：timeline/report、RPA generator、Robot listener、diagnostics
+消费者：timeline/report、agent RPA debugging、Robot listener、diagnostics
 
 ## 1. Version identity
 
 Event log 不维护独立 schema/contract version。每条 event 必须携带当前 `adh_version` 与 `runtime_id`；producer 和 consumer 必须完全匹配二者，否则以 `version_mismatch` 或 `runtime_identity_mismatch` 拒绝消费。
 
-RPA generator 只能消费本文定义的 canonical JSONL。CLI 文本、stdout、driver trace 和平台私有 debug log 不是兼容输入。
+Agent 和 RPA diagnostics 只能把本文定义的 canonical JSONL 作为动作执行证据。CLI 文本、stdout、driver trace 和平台私有 debug log 不是兼容的执行事实来源。ADH 不从这些 events 自动生成业务 RPA source。
 
 ## 2. EventEnvelope
 
@@ -113,7 +113,7 @@ v1 没有 `cancelled` cell status/event，也没有 approval event。
 
 ## 5. Action child events
 
-只有有副作用的 Computer method（包括 `launch_app`、`click`、`type_text`、`press_key`、`scroll`）产生 `action.start`，并以 `action.end` 或 `action.error` 结束。discovery method 不伪装成 action；`observe` 使用第 6 节独立事件。action events 是 RPA generator 的主要事实源。
+只有有副作用的 Computer method（包括 `launch_app`、`click`、`type_text`、`press_key`、`scroll`）产生 `action.start`，并以 `action.end` 或 `action.error` 结束。discovery method 不伪装成 action；`observe` 使用第 6 节独立事件。action events 是 agent 调试 RPA、判断 partial effects 和修复 source 的主要执行事实。
 
 ```json
 {
@@ -181,11 +181,14 @@ robot.keyword.start
 robot.keyword.end
 robot.keyword.error
 robot.run.end
-robot.generate
-robot.validate
+rpa.workspace.init
+rpa.validate
+rpa.package
 ```
 
 Robot keyword event 使用 `actor=robot`、`entry_adapter=robot`、`cell_id=null`。调用 Computer SDK 的 keyword 将 action events 作为 child events，并通过 `parent_event_id` 关联 keyword event。
+
+`rpa.workspace.init` 只记录 neutral scaffold metadata，不能包含从 session 推断的业务步骤。`rpa.validate` 和 `rpa.package` 记录 source manifest/hash、结果与问题摘要，不记录 secret 或完整 source。不存在 session-to-source generation event。
 
 ## 9. Ordering and durability
 
@@ -201,6 +204,6 @@ Conformance 按 milestone profile 执行，不得用尚未进入该 milestone �
 
 - Windows M2/M3 profile：exact identity、cell/action parent-child 与 ordering、partial effects、policy deny、timeout、artifact reference、source/value redaction、crash durability、unknown-field handling。
 - Robot profile：在 Robot library 进入对应 milestone 后，增加 Robot keyword mapping。
-- RPA profile：在 generator 进入对应 milestone 后，增加 generator 拒绝非 canonical 输入。
+- RPA profile：在 agent-authored RPA 进入对应 milestone 后，增加 fixed runner/listener parent-child、failure evidence、validator 和 debug artifact conformance；不增加 session-to-source generator。
 
 因此 Robot/RPA event tests 不进入 Windows first-usable M2 gate，但 schema 仍保留为后续规范定义。

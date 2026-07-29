@@ -11,7 +11,7 @@ from typing import Callable
 from . import __version__
 from .models import SmokeCaseResult
 from .platforms.macos import MacOSBackend
-from .rpa import draft_robot, validate_robot
+from .rpa import init_rpa_workspace
 from .session import SessionStore
 
 
@@ -37,7 +37,7 @@ class SmokeRunner:
             ("S1-03", "click button / invoke control", self.s1_calculator),
             ("S1-04", "stale element after UI change", self.s1_stale),
             ("S1-06", "policy block with real sensitive app", self.s1_policy_block),
-            ("S1-07", "RPA draft from real session log", self.s1_rpa),
+            ("S1-07", "Agent-authored RPA workspace scaffold", self.s1_rpa),
         ]
         return [self._run(case_id, name, func) for case_id, name, func in cases]
 
@@ -54,7 +54,7 @@ class SmokeRunner:
             "S1-03": ("click button / invoke control", self.s1_calculator),
             "S1-04": ("stale element after UI change", self.s1_stale),
             "S1-06": ("policy block with real sensitive app", self.s1_policy_block),
-            "S1-07": ("RPA draft from real session log", self.s1_rpa),
+            "S1-07": ("Agent-authored RPA workspace scaffold", self.s1_rpa),
         }
         if case_id not in methods:
             return SmokeCaseResult(id=case_id, name="unknown", ok=False, details="unknown smoke case")
@@ -227,16 +227,22 @@ class SmokeRunner:
         )
 
     def s1_rpa(self) -> SmokeCaseResult:
-        out = Path(tempfile.gettempdir()) / "adh-real-app-smoke.robot"
-        draft = draft_robot(self.store, out)
-        validation = validate_robot(out)
-        ok = draft.get("ok") and validation.get("ok")
+        out = Path(tempfile.mkdtemp(prefix="adh-agent-rpa-smoke-"))
+        scaffold = init_rpa_workspace(out, "agent_rpa_smoke")
+        expected = {
+            "task.robot",
+            "variables.schema.json",
+            "defaults.yaml",
+            "README.md",
+            "testdata",
+        }
+        ok = scaffold.get("ok") and expected.issubset({item.name for item in out.iterdir()})
         return SmokeCaseResult(
             id="S1-07",
-            name="RPA draft from real session log",
+            name="Agent-authored RPA workspace scaffold",
             ok=bool(ok),
-            details=f"draft={draft} validate={validation}",
-            artifacts={"robot": str(out)},
+            details=f"scaffold={scaffold}",
+            artifacts={"workspace": str(out)},
         )
 
     def _run(self, case_id: str, name: str, func: Callable[[], SmokeCaseResult]) -> SmokeCaseResult:

@@ -161,4 +161,4 @@ Windows alpha gate：
 
 ## 9. Completion criteria
 
-一次 smoke run 必须产生 machine-readable result、canonical event log、必要 artifact references、cleanup result 与 runtime identity。Markdown 文本仅用于人类阅读，不作为 CI 或 RPA generator 的输入。
+一次 smoke run 必须产生 machine-readable result、canonical event log、必要 artifact references、cleanup result 与 runtime identity。Markdown 文本仅用于人类阅读，不作为 CI 或 agent RPA debugging 的执行事实。

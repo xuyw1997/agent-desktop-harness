@@ -161,9 +161,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     rpa = dev_sub.add_parser("rpa")
     rpa_sub = rpa.add_subparsers(dest="rpa_command")
-    p = rpa_sub.add_parser("draft")
-    p.add_argument("--session", default="latest")
+    p = rpa_sub.add_parser("init")
     p.add_argument("--out", required=True, type=Path)
+    p.add_argument("--name", required=True)
     p.add_argument("--json", action="store_true", dest="json_output")
     p = rpa_sub.add_parser("validate")
     p.add_argument("path", type=Path)
@@ -288,12 +288,12 @@ def handle_dev(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int
 
 
 def handle_rpa(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    from .rpa import draft_robot, validate_robot
-    from .session import SessionStore
+    from .rpa import init_rpa_workspace, validate_robot
 
-    if args.rpa_command == "draft":
-        emit(draft_robot(SessionStore(session_id=args.session), args.out), as_json=args.json_output)
-        return 0
+    if args.rpa_command == "init":
+        result = init_rpa_workspace(args.out, args.name)
+        emit(result, as_json=args.json_output)
+        return 0 if result.get("ok") else 1
     if args.rpa_command == "validate":
         result = validate_robot(args.path)
         emit(result, as_json=args.json_output)

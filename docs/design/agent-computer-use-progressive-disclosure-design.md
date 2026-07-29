@@ -113,7 +113,7 @@ skills/adh/SKILL.md
 skills/adh/references/basic-workflows.md
 skills/adh/references/action-path-diagnostics.md
 skills/adh/references/platform-diagnostics.md
-skills/adh/references/rpa-generation.md
+skills/adh/references/rpa-authoring.md
 skills/adh/references/development-practice.md
 ```
 
@@ -173,7 +173,7 @@ v1 不提供 approval waiting。policy 直接允许或拒绝；拒绝抛标准�
 
 事件格式以 `../reference/event-log-api.md` 为唯一事实源。action child event 同时记录 semantic action、resolved target、attempted/rejected/final path、verification、partial effects 和 artifact references。
 
-event schema 不维护独立版本；事件携带 `adh_version` 与 `runtime_id`。RPA generator 只能消费 canonical event schema，不解析 CLI 输出或私有 debug log。
+event schema 不维护独立版本；事件携带 `adh_version` 与 `runtime_id`。Agent 调试 RPA 和 RPA diagnostics 只能把 canonical event schema 作为执行证据，不解析 CLI 输出或私有 debug log。ADH 不从 event 自动生成业务 source。
 
 ## 10. 数据根目录
 

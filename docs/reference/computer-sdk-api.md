@@ -993,7 +993,7 @@ dispatch path、fallback 和 foreground 细节只进入 event log/expert diagnos
 - 经过 daemon policy；
 - 写入 child event；
 - 记录真实 action path、fallback、foreground 和 cursor 状态；
-- 产生可供 Robot/RPA generator 使用的审计轨迹。
+- 产生可供 Robot runner、agent RPA debugging 和审计使用的 canonical 轨迹。
 
 调用者不能用 `delivery="foreground"` 或 Python control flow 绕过 policy。ADH v1 不提供 approval 或用户 cancellation API；policy 只能直接允许或拒绝动作。失败或 timeout 后 CellResult 必须如实报告 partial effects。
 

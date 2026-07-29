@@ -1,6 +1,6 @@
 ---
 name: adh
-description: Control real Windows desktop applications with the ADH trusted-Python Computer SDK over four MCP tools or the ADH CLI. Use to discover, launch, or focus apps; observe screenshots and accessibility; click, type, set values, press keys, scroll, drag, or verify UI state; diagnose ADH readiness; or draft an RPA workflow.
+description: Control real Windows desktop applications with the ADH trusted-Python Computer SDK over four MCP tools or the ADH CLI. Use to discover, launch, or focus apps; observe screenshots and accessibility; click, type, set values, press keys, scroll, drag, or verify UI state; diagnose ADH readiness; or author and debug a reusable RPA workflow.
 ---
 
 # ADH Computer Use
@@ -21,7 +21,7 @@ Read only the reference needed for the current task:
   partial-effects failure.
 - `references/platform-diagnostics.md` when MCP tools are absent or ADH has an
   installation, readiness, session, capture, integrity, or elevation problem.
-- `references/rpa-generation.md` only when producing a reusable Robot Framework draft.
+- `references/rpa-authoring.md` only when authoring or debugging reusable Robot Framework RPA source.
 
 ## Initialize
 

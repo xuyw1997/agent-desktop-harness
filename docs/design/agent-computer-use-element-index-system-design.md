@@ -305,10 +305,10 @@ Selector 是系统内部定位线索，不默认返回给 agent。
 element_index → element record → native handle / selector → action
 ```
 
-RPA 生成中：
+Agent 编写 RPA 时：
 
 ```text
-action log → selector → Robot locator
+exploration evidence → agent-authored stable selector → Robot locator
 ```
 
 RPA 回放中：
@@ -317,7 +317,7 @@ RPA 回放中：
 Robot locator → selector resolver → current element → action
 ```
 
-Selector 不替代 `element_index`。`element_index` 用于当前交互，selector 用于恢复、生成 RPA 和回放。
+Selector 不替代 `element_index`。`element_index` 用于当前 observation 的实时交互，selector 用于恢复、agent-authored RPA source 和回放。
 
 ## 8. Selector 多匹配处理
 
@@ -363,7 +363,7 @@ Selector 匹配到多个候选时，ADH 不选择第一个。它执行打分和�
 }
 ```
 
-RPA 生成时遇到歧义，generator 自动增强 selector：
+RPA 回放遇到歧义时，resolver 返回候选证据，agent 修改 source 以增强 selector：
 
 ```text
 role + name
@@ -374,7 +374,7 @@ role + name
   → add relative position
 ```
 
-增强失败时，生成 `NEEDS_REVIEW` 注释，不生成会乱点的步骤。
+Agent 无法得到唯一稳定 selector 时必须保留明确的 review blocker；validator/run 不允许选择一个“最像的”候选继续执行。
 
 ## 9. 日志记录
 
@@ -687,7 +687,7 @@ observe
 | 元素引用 | element_index | snapshot_id + element_index |
 | 完整元素记录 | 运行时 ElementRecord | snapshot store element record |
 | selector | 轻量/隐式 | 显式内部 selector |
-| RPA 生成 | 非核心目标 | 核心目标 |
+| Agent-authored RPA | 非核心目标 | 核心目标 |
 | 日志复盘 | 基础 | 完整 action_path + selector |
 
 ## 12. 入口 skill 规则
