@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RPA-WEB-SMOKE-01",
+  "type": "object",
+  "properties": {
+    "BASE_URL": {"type": "string", "const": "https://www.baidu.com/"},
+    "QUERY": {"type": "string", "minLength": 1},
+    "PAGE_TIMEOUT": {"type": "string", "pattern": "^[1-9][0-9]*(ms|s)$"}
+  },
+  "required": ["BASE_URL", "QUERY", "PAGE_TIMEOUT"],
+  "additionalProperties": false
+}
+

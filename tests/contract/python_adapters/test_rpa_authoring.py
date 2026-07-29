@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from adh.cli import build_parser
 from adh.mcp.server import TOOL_NAMES
 from adh.rpa import init_rpa_workspace, package_rpa, run_robot, validate_robot
+
+
+ROOT = Path(__file__).resolve().parents[3]
 
 
 def test_rpa_cli_exposes_agent_authoring_init_not_session_draft() -> None:
@@ -98,7 +102,35 @@ def test_agent_authored_robot_can_run_and_emit_standard_artifacts(tmp_path: Path
 
     assert result["ok"] is True
     assert result["source_author"] == "agent"
-    assert set(result["artifacts"]) == {"output.xml", "log.html", "report.html"}
+    assert set(result["artifacts"]) == {
+        "output.xml",
+        "log.html",
+        "report.html",
+        "adh-rpa-events.jsonl",
+        "adh-rpa-run.json",
+    }
+    events = (tmp_path / "out" / "adh-rpa-events.jsonl").read_text(encoding="utf-8")
+    assert "robot.run.start" in events
+    assert "robot.run.end" in events
+    assert "robot.task.start" in events
+    assert "robot.task.end" in events
+    parsed = [json.loads(line) for line in events.splitlines()]
+    assert all(event["status"] is None for event in parsed if event["event"].endswith(".start"))
+
+
+def test_failed_agent_keyword_emits_failure_evidence(tmp_path: Path) -> None:
+    source = tmp_path / "task.robot"
+    source.write_text(
+        "*** Tasks ***\nExpected Failure\n    Should Be Equal    left    right\n",
+        encoding="utf-8",
+    )
+
+    result = run_robot(source, output_dir=tmp_path / "out")
+
+    assert result["ok"] is False
+    events = (tmp_path / "out" / "adh-rpa-events.jsonl").read_text(encoding="utf-8")
+    assert "robot.keyword.error" in events
+    assert '"status": "FAIL"' in events
 
 
 def test_agent_authored_rpa_package_is_deterministic(tmp_path: Path) -> None:
@@ -111,3 +143,38 @@ def test_agent_authored_rpa_package_is_deterministic(tmp_path: Path) -> None:
     assert package_rpa(workspace, second)["ok"] is True
 
     assert first.read_bytes() == second.read_bytes()
+
+
+def test_web_alpha_uses_minimal_baidu_smoke_and_defers_input_forms() -> None:
+    authoring = (
+        ROOT / "docs/design/agent-computer-use-rpa-authoring-design.md"
+    ).read_text(encoding="utf-8")
+    plan = (
+        ROOT / "docs/design/agent-computer-use-windows-implementation-plan.md"
+    ).read_text(encoding="utf-8")
+    challenge = (
+        ROOT / "docs/design/agent-computer-use-rpa-challenge-input-forms-design.md"
+    ).read_text(encoding="utf-8")
+
+    assert "RPA-WEB-SMOKE-01" in authoring
+    assert "https://www.baidu.com/" in authoring
+    assert "百度搜索 smoke 通过" in plan
+    assert "RPA Challenge 10 轮 100%" not in plan
+    assert "不阻塞 Stage 13" in challenge
+    assert "https://www.rpachallenge.com/" in challenge
+    assert "250–500 ms" in challenge
+
+
+def test_baidu_web_smoke_is_agent_authored_and_uses_stable_selectors() -> None:
+    workspace = ROOT / "tests/rpa/web/baidu_search"
+    source = (workspace / "task.robot").read_text(encoding="utf-8")
+
+    assert validate_robot(workspace)["ok"] is True
+    assert "adh.robot.ADHLibrary" in source
+    assert "https://www.baidu.com/" in source
+    assert "ancestor_role=document" in source
+    assert "百度一下" in source
+    assert "element_index" not in source
+    assert "snapshot_id" not in source
+    assert "Click Point" not in source
+    assert "final-screenshot.bmp" in source

@@ -211,17 +211,52 @@ snapshot_id
 
 ## 7. 真实网页 RPA
 
-“本地文件 → 真实网页表单”仍由 agent 编写 RPA 源码，不由 DOM/session 自动生成。可靠网页任务需要可见浏览器语义 backend：
+“本地文件 → 真实网页表单”仍由 agent 编写 RPA 源码，不由 session 自动生成。Stage 13 的最小网页 smoke 先复用 Windows 已有的 accessibility/UIA 语义能力：
 
 ```text
 visible Edge
-  → DOM/accessibility observation
+  → Windows accessibility observation
   → agent-authored semantic selector
-  → CDP/DOM action path
+  → ADH desktop action path
   → canonical ADH event
 ```
 
-浏览器 chrome、下载/上传文件对话框仍走 desktop backend；网页内容优先走 DOM/CDP。若 RPA alpha 要包含真实网页 showcase，DOM/CDP 不能继续只是与 RPA 无关的 P2 convenience plugin，而必须成为对应 platform capability 和 conformance profile。
+该 smoke 只证明 agent-authored source、固定 runner、语义 selector、等待、输入、点击和结果验证形成闭环，不宣称通用 DOM automation 已完成。浏览器 chrome、下载/上传文件对话框继续走 desktop backend；DOM/CDP、稳定表单字段 schema、下载和批量数据处理作为 RPA Challenge Input Forms 的后续能力。
+
+### 7.1 Stage 13 最小 Web Smoke
+
+Canonical case id：`RPA-WEB-SMOKE-01`。
+
+输入合同：
+
+```yaml
+base_url: https://www.baidu.com/
+query: ADH RPA smoke test
+page_timeout_seconds: 15
+```
+
+Agent 从 neutral scaffold 编写 task source，完成以下流程：
+
+1. 打开或复用可见浏览器并导航到 `base_url`；
+2. 等待搜索输入框和提交按钮进入可操作状态；
+3. 使用 role、accessible name、associated label 或稳定 form name 定位输入框；
+4. 输入参数化 `query`，点击语义名称为“百度一下”的按钮；
+5. 等待结果页 title/query state 和结果区域进入 ready 状态；
+6. 断言结果页对应当前 `query`，输出 final observation 和运行报告。
+
+页面等待必须有 deadline、250–500 ms 轮询间隔和明确 ready 条件。等待期间不采集
+screenshot；只在页面 ready、最终成功或超时诊断时截图。`window appeared`、元素
+总数和 action 返回成功都不能单独作为页面 ready 的证据。
+
+该 case 禁止坐标、Tab 次数、nth item、`snapshot_id`、`element_index` 和 transient
+DOM id。关键词必须来自 variables，不能硬编码在 Robot keyword 中。Task cleanup
+不能关闭或改动用户原有的其他浏览器窗口。
+
+验收要求：同一份 agent-authored source 在 clean VM 可重复完成导航、输入、提交和
+结果验证；失败报告能区分浏览器启动、页面 timeout、selector 和结果断言失败。
+
+RPA Challenge Input Forms 不属于本 smoke 的扩展步骤，单独由
+`agent-computer-use-rpa-challenge-input-forms-design.md` 定义和验收。
 
 ## 8. CLI Surface
 
@@ -261,13 +296,14 @@ Agent 通过正常文件编辑、validate/run 和证据驱动调试完成这些�
 - partial-effects diagnostics；
 - Notepad/Calculator/File Explorer real-app cases。
 
-### A3：Real web RPA
+### A3：Minimal real web RPA
 
 - visible Edge attach；
-- DOM/accessibility observation；
+- Windows accessibility observation；
 - label/name/role selector；
-- set value/click/select/upload/download；
-- 本地 Excel → RPA Challenge 真实网页 case。
+- navigation/set value/click/final screenshot；
+- 最小 web smoke：打开百度、输入参数化关键词、提交搜索并验证结果页；
+- 后续挑战目标见 `agent-computer-use-rpa-challenge-input-forms-design.md`。
 
 ### A4：Packaging and hardening
 
@@ -288,4 +324,4 @@ Agent-authored RPA alpha 只有同时满足以下条件才能标记 `gate_passed
 - Robot keyword 与 child action event 完整关联；
 - validator 对故意注入的 stale reference、secret、未标注坐标和越界 output path 明确拒绝；
 - real-app fixture 在 clean VM 可重复通过；
-- 若宣称 web RPA ready，则 RPA Challenge 使用本地 Excel 完成 10 轮且结果为 100%。
+- 若宣称 web RPA alpha ready，则百度搜索 smoke 必须在可见浏览器中通过语义 selector 完成导航、输入、提交和结果验证。

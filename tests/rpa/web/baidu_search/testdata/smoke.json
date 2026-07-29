@@ -1,0 +1,6 @@
+{
+  "BASE_URL": "https://www.baidu.com/",
+  "QUERY": "ADH RPA smoke test",
+  "PAGE_TIMEOUT": "15s"
+}
+

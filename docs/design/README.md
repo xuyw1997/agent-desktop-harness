@@ -30,11 +30,13 @@
    - `snapshot_id + element_index` 元素定位、tree line、日志详细信息、observe 截断和外部搜索工具方案。
 12. `agent-computer-use-rpa-authoring-design.md`
    - Agent 像 coding agent 一样编写、validate、run、调试和打包 Robot/Python RPA；ADH 不从 session 自动生成业务代码。
-13. `agent-computer-use-release-permission-playbook.md`
+13. `agent-computer-use-rpa-challenge-input-forms-design.md`
+   - RPA Challenge Input Forms 的后续 showcase 设计；不阻塞 Stage 13 Alpha，定义 Excel、10 轮动态表单、等待、恢复和 100% Exit Gate。
+14. `agent-computer-use-release-permission-playbook.md`
    - 发布渠道、签名公证、Homebrew/npm/curl、macOS TCC 授权与修复、release gate。
-14. `agent-computer-use-smoke-cases.md`
+15. `agent-computer-use-smoke-cases.md`
    - machine-readable smoke registry、Python case runner、当前 S0/S1 case 和 CI gate。
-15. `agent-computer-use-windows-codex-integration-resolution.md`
+16. `agent-computer-use-windows-codex-integration-resolution.md`
    - Windows Codex 真实任务暴露的 session、MCP、artifact、sandbox 和性能问题及收口合同。
 
 ## 旁路材料

@@ -24,6 +24,14 @@ Use this loop:
    effects.
 6. Run happy-path and recovery regressions before packaging.
 
+For visible web tasks, wait on explicit semantic ready conditions with bounded
+polling. Keep screenshots disabled while polling; capture them only after a
+ready state, for final success evidence, or once for timeout diagnosis. The
+minimal shipped web pattern uses `Open Web Page`, `Wait For Element` with a
+document ancestor selector, `Set Field Value`, `Click Element`, and explicit
+title/text assertions. Launching a page must not attach ambiguously to one of
+the user's existing browser windows.
+
 If the fixed runner is unavailable, do not substitute PATH `robot`, another
 desktop driver, or a shell automation library. Report that the installed
 runtime is incomplete after completing source authoring and available validation.

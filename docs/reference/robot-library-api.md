@@ -29,7 +29,7 @@ Robot output 默认写入 `<ADH_DATA_ROOT>/robot-output/<run_id>`。
 Library scope 为 `SUITE`。初始化参数：
 
 ```robot
-Library    ADHLibrary    session_name=invoice    artifact_policy=on_failure
+Library    adh.robot.ADHLibrary    session_name=invoice    artifact_policy=on_failure
 ```
 
 | Argument | Type | Default |
@@ -63,7 +63,8 @@ Click Element  ${window}         ${editor}
 | `List Apps` | none | AppRef[] |
 | `List Windows` | `app=None` | WindowRef[] |
 | `Get Window` | `window=None, app=None, title_contains=None, pid=None` | WindowRef |
-| `Open App` | `app=None, bundle_id=None, aumid=None, args=None, wait_for_window=10s` | LaunchResult |
+| `Open App` | `app, args=None, wait_for_window=10s` | LaunchResult |
+| `Open Web Page` | `url, browser=Microsoft Edge, wait_for_window=15s` | WindowRef |
 | `Focus Window` | `window` | none |
 
 ### Observe and element
@@ -72,6 +73,8 @@ Click Element  ${window}         ${editor}
 |---|---|---|
 | `Observe Window` | `window, include_screenshot=True, include_tree=True, include_actions=False` | Observation |
 | `Get Element` | `observation, index` | ElementRef |
+| `Find Element` | `observation, role/name/value/ancestor selectors` | ElementRef |
+| `Wait For Element` | `window, role/name/value/ancestor selectors, timeout=None, interval=400ms` | ElementRef |
 | `Capture Screenshot` | `window` | ArtifactRef |
 | `Save Artifact` | `artifact, destination` | destination path |
 
@@ -80,15 +83,10 @@ Click Element  ${window}         ${editor}
 | Keyword | Arguments | Returns |
 |---|---|---|
 | `Click Element` | `window, element, delivery=auto, verify=auto` | none |
-| `Click Point` | `window, x, y, delivery=auto, verify=auto` | none |
-| `Double Click Element` | `window, element, delivery=auto, verify=auto` | none |
-| `Perform Secondary Action` | `window, element, action_id, verify=auto` | none |
 | `Type Text` | `window, text, element=None, delivery=auto, verify=auto` | none |
-| `Set Field Value` | `window, value, element, verify=auto` | none |
+| `Set Field Value` | `window, value, element, delivery=auto, verify=auto` | none |
 | `Press Key` | `window, key, delivery=auto` | none |
 | `Hotkey` | `window, keys, delivery=auto` | none |
-| `Scroll` | `window, dx=0, dy=0, element=None, at=None, delivery=auto` | none |
-| `Drag` | `window, start, end, delivery=auto, verify=auto` | none |
 
 `verify` 的类型、默认值和语义与 `computer-sdk-api.md` 完全一致。API 不接受 `path_hint`。
 
@@ -96,9 +94,8 @@ Click Element  ${window}         ${editor}
 
 | Keyword | Arguments | Returns |
 |---|---|---|
-| `Text Should Be Visible` | `observation_or_window, text, timeout=30s` | none |
-| `Element Should Exist` | `observation, index` | ElementRef |
-| `Element Should Be Enabled` | `element` | none |
+| `Window Title Should Contain` | `window, text, timeout=None, interval=400ms` | WindowRef |
+| `Text Should Be Visible` | `observation_or_window, text, timeout=None, interval=400ms` | Observation |
 
 等待使用 Robot 的 polling/wait keywords 或普通 library helper，不提供 `computer.wait_until` action。
 

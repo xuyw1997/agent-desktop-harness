@@ -97,6 +97,14 @@ class Computer:
             values["session_id"] = self.session_id
         return self._client.request(f"computer.{method}", values)
 
+    def close(self) -> None:
+        """Close the desktop session owned by this client."""
+        if self.session_id is None:
+            return
+        session_id = self.session_id
+        self._client.request("session.close", {"session_id": session_id})
+        self.session_id = None
+
     def list_apps(self) -> list[AppRef]:
         result = self._call("list_apps")
         if not isinstance(result, list):

@@ -80,7 +80,7 @@ flowchart LR
 | 7 | 交付可分发安装的 x64 ZIP/npm artifacts | canonical unsigned-alpha payload、分层 manifests、SBOM、checksums、private symbols | 干净 Windows VM installation gate 通过；Authenticode 暂缓 |
 | 8 | 修复 CLI 跨进程 session/worker 复用并消除 embedded adapter 冷启动 | daemon-owned persistent worker、current CLI session、native CLI fast path、跨进程 conformance | 多次独立 `adh.exe` 调用复用同一 session/worker/globals，warm overhead 达标 |
 | 9–12 | 补齐动作、Codex transport、sandbox diagnostics、bounded output 与 app discovery | 完整 Windows action contract、MCP image/artifact、compact recovery、canonical app resolver | 各 stage 记录的 contract、clean refresh 和 installed probe 通过 |
-| 13 | 交付 agent-authored RPA coding/debugging loop 与真实网页 RPA | `ADHLibrary`、fixed runner/listener、validator、stable selector、visible Edge DOM/CDP、real-app/web cases | agent 从空白 workspace 编写、失败调试、修改并回归；RPA Challenge 10 轮 100% |
+| 13 | 交付 agent-authored RPA coding/debugging loop 与最小真实网页 smoke | `ADHLibrary`、fixed runner/listener、validator、stable selector、visible Edge accessibility、real-app/web cases | agent 从空白 workspace 编写、失败调试、修改并回归；百度搜索 smoke 通过 |
 
 ## 4. Stage 1：合同与构建基础
 
@@ -639,8 +639,8 @@ Exit gate 记录（2026-07-22 21:50:37 +08:00）：Rust workspace test 通过（
 | W13.7 | 实现 `adh rpa run` 与 deterministic package | fixed runner、`adh rpa package` | vars/output contract、runtime identity、reviewed source manifest、secret/session-artifact exclusion |
 | W13.8 | 更新 agent authoring workflow | `skills/adh/`、examples、docs | skill 明确要求 agent 创建/编辑源码、validate、run、读取证据、修改和回归；不调用 draft/refine generator |
 | W13.9 | 建立真实桌面 RPA conformance | `tests/rpa/`、Notepad/Calculator/File Explorer fixtures | agent-authored task 在 clean VM 至少经历一次故意失败、源码修复与成功 rerun；无 ephemeral refs |
-| W13.10 | 实现 visible Edge web semantic backend | browser attach、DOM/accessibility DTO、CDP dispatch | webpage observation 与 label/name/role selector；set value/click/select/upload/download；browser chrome/file dialog 仍走 desktop backend |
-| W13.11 | 建立本地文件到真实网页 showcase | `tests/rpa/web/`、RPA Challenge Excel fixture | agent-authored task 读取本地 Excel，在 RPA Challenge 完成 10 轮并得到 100%；无坐标、Tab 次数、nth item 或 transient id |
+| W13.10 | 实现 visible Edge web semantic backend 的 smoke 子集 | Windows UIA/accessibility tree、stable ancestor selector、desktop dispatch | webpage navigation/observation 与 role/name/document ancestor selector；set value/click；DOM/CDP backend 延后到 Input Forms challenge |
+| W13.11 | 建立最小真实网页 smoke | `tests/rpa/web/`、百度搜索 task fixture | agent-authored task 打开或复用可见浏览器，导航到 `https://www.baidu.com/`，输入参数化关键词、提交并验证结果页；无坐标、Tab 次数、nth item 或 transient id |
 
 ### 关键合同
 
@@ -649,7 +649,7 @@ Exit gate 记录（2026-07-22 21:50:37 +08:00）：Rust workspace test 通过（
 - Robot 负责编排；agent Python helper 可做文件解析和纯计算；所有 desktop/web UI side effects 必须通过 ADH library/capability。
 - `adh rpa init/validate/run/package` 是唯一产品 CLI；不实现 `draft --session`、`refine` 或自动 `explain`。
 - RPA task 不是事务。失败结果必须暴露 completed actions 和 partial effects，skill 要求 agent 观察当前真实状态后再修改/重跑。
-- 真实网页 surface 使用 visible browser DOM/CDP semantic path；不以 Edge UIA 稀疏 tree、坐标或 Tab 顺序冒充 web RPA ready。
+- 最小百度 smoke 使用 visible Edge 的 Windows accessibility tree 和语义 ancestor selector；禁止坐标或 Tab 顺序。DOM/CDP backend 是 Input Forms challenge 的后续能力，不阻塞本 smoke。
 
 ### Exit gate
 
@@ -658,7 +658,8 @@ Exit gate 记录（2026-07-22 21:50:37 +08:00）：Rust workspace test 通过（
 - agent 从 neutral scaffold 编写真实 app task，运行失败后只凭 canonical evidence 定位问题，修改 source 并成功 rerun。
 - Robot keyword 与所有 Computer child action events 形成可解析 parent-child chain；failure artifact 完整且 source/value redaction 通过。
 - clean VM real-app case 可重复通过，cleanup 不影响用户目录或其他窗口。
-- visible Edge web backend 通过 label/name/role selector conformance；RPA Challenge 使用本地 Excel 完成 10 轮且结果为 100%。
+- visible Edge accessibility backend 通过 role/name/document ancestor selector conformance；百度搜索 smoke 完成导航、参数化关键词输入、提交、结果页验证和最终截图导出。
+- RPA Challenge Input Forms 作为后续挑战目标，不阻塞 Stage 13；规范见 [`agent-computer-use-rpa-challenge-input-forms-design.md`](agent-computer-use-rpa-challenge-input-forms-design.md)。
 
 ## 12. Canonical Smoke 映射
 
