@@ -7,7 +7,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-$ProductRoot = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA "Programs\ADH"))
+$ProductRoot = Join-Path $env:LOCALAPPDATA "Programs\ADH"
 $InstallRoot = Join-Path $ProductRoot "payload"
 $PayloadRoot = Join-Path $RepoRoot "dist\release\windows\x64"
 $Staging = Join-Path $ProductRoot ("payload.staging-{0}" -f $PID)
@@ -16,8 +16,10 @@ $LogRoot = Join-Path $RepoRoot ".adh-work\logs"
 $LogPath = Join-Path $LogRoot "refresh.log"
 
 function Assert-ProductChild([string]$Path) {
-    $Resolved = [IO.Path]::GetFullPath($Path)
-    if (-not $Resolved.StartsWith($ProductRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+    $ResolvedProductRoot = (Resolve-Path -LiteralPath $ProductRoot).Path
+    $ResolvedParent = (Resolve-Path -LiteralPath (Split-Path -Parent $Path)).Path
+    $Resolved = Join-Path $ResolvedParent (Split-Path -Leaf $Path)
+    if ($ResolvedParent -ne $ResolvedProductRoot) {
         throw "refusing to modify a path outside the ADH product root: $Resolved"
     }
 }

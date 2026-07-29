@@ -25,6 +25,8 @@ def test_refresh_targets_only_the_formal_product_payload() -> None:
     assert "Assert-ProductChild" in refresh
     assert "payload.staging-" in refresh
     assert "payload.backup-" in refresh
+    assert "[IO.Path]::" not in refresh
+    assert "[StringComparison]::" not in refresh
 
 
 def test_refresh_does_not_mutate_agent_registration_unless_requested() -> None:
