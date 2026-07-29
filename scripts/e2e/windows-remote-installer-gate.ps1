@@ -1,8 +1,12 @@
-[CmdletBinding(DefaultParameterSetName = "Run")]
+[CmdletBinding(DefaultParameterSetName = "Installer")]
 param(
-    [Parameter(Mandatory = $true, ParameterSetName = "Run")][uri]$InstallerUrl,
-    [Parameter(Mandatory = $true, ParameterSetName = "Run")][ValidatePattern("^[0-9A-Fa-f]{64}$")][string]$InstallerSha256,
+    [Parameter(Mandatory = $true, ParameterSetName = "Installer")][uri]$InstallerUrl,
+    [Parameter(Mandatory = $true, ParameterSetName = "Installer")][ValidatePattern("^[0-9A-Fa-f]{64}$")][string]$InstallerSha256,
     [hashtable]$InstallerRequestHeaders,
+    [Parameter(Mandatory = $true, ParameterSetName = "Bootstrap")][string]$BootstrapPath,
+    [Parameter(Mandatory = $true, ParameterSetName = "Bootstrap")][ValidatePattern("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")][string]$BootstrapRepository,
+    [Parameter(Mandatory = $true, ParameterSetName = "Bootstrap")][ValidatePattern("^[A-Za-z0-9._-]+$")][string]$BootstrapTag,
+    [Parameter(ParameterSetName = "Bootstrap")][string]$BootstrapGitHubToken,
     [string]$GateRoot = "C:\ADH-Remote-Installer-Gate",
     [ValidateSet("codex", "claude")][string]$AgentClient,
     [Parameter(Mandatory = $true, ParameterSetName = "Validate")][switch]$ValidateOnly
@@ -44,22 +48,37 @@ $Installer = Join-Path $GateRoot "adh-installer.exe"
 $DataRoot = Join-Path $GateRoot "data"
 $env:ADH_DATA_ROOT = $DataRoot
 
-$DownloadParameters = @{
-    Uri = $InstallerUrl
-    OutFile = $Installer
-    UseBasicParsing = $true
-}
-if ($InstallerRequestHeaders) {
-    $DownloadParameters.Headers = $InstallerRequestHeaders
-}
-Invoke-WebRequest @DownloadParameters
-$ActualSha256 = (Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash
-if ($ActualSha256 -ne $InstallerSha256.ToUpperInvariant()) {
-    throw "remote installer checksum mismatch: expected=$InstallerSha256 actual=$ActualSha256"
-}
+if ($PSCmdlet.ParameterSetName -eq "Bootstrap") {
+    if (-not (Test-Path -LiteralPath $BootstrapPath -PathType Leaf)) {
+        throw "install bootstrap was not found: $BootstrapPath"
+    }
+    $BootstrapAuthenticated = [bool]$BootstrapGitHubToken
+    try {
+        $BootstrapJson = (& $BootstrapPath -Repository $BootstrapRepository -Tag $BootstrapTag -GitHubToken $BootstrapGitHubToken | Out-String)
+    } finally {
+        $BootstrapGitHubToken = $null
+    }
+    $BootstrapResult = $BootstrapJson | ConvertFrom-Json
+    if (-not $BootstrapResult.ok) { throw "install bootstrap did not report success" }
+    $ActualSha256 = "$($BootstrapResult.installer_sha256)".ToUpperInvariant()
+} else {
+    $DownloadParameters = @{
+        Uri = $InstallerUrl
+        OutFile = $Installer
+        UseBasicParsing = $true
+    }
+    if ($InstallerRequestHeaders) {
+        $DownloadParameters.Headers = $InstallerRequestHeaders
+    }
+    Invoke-WebRequest @DownloadParameters
+    $ActualSha256 = (Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash
+    if ($ActualSha256 -ne $InstallerSha256.ToUpperInvariant()) {
+        throw "remote installer checksum mismatch: expected=$InstallerSha256 actual=$ActualSha256"
+    }
 
-& $Installer install --silent | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "remote installer failed" }
+    & $Installer install --silent | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "remote installer failed" }
+}
 $InstallRoot = Join-Path $env:LOCALAPPDATA "Programs\ADH"
 $Adh = Join-Path $InstallRoot "payload\adh.exe"
 $Uninstaller = Join-Path $InstallRoot "adh-uninstall.exe"
@@ -109,9 +128,10 @@ if (-not (Test-Path -LiteralPath $DataRoot)) { throw "remote installer removed A
 
 [ordered]@{
     ok = $true
-    installer_url = $InstallerUrl.AbsoluteUri
+    installer_url = if ($InstallerUrl) { $InstallerUrl.AbsoluteUri } else { $null }
     installer_sha256 = $ActualSha256
-    authenticated_download = [bool]$InstallerRequestHeaders
+    bootstrap_install = $PSCmdlet.ParameterSetName -eq "Bootstrap"
+    authenticated_download = [bool]($InstallerRequestHeaders -or $BootstrapAuthenticated)
     install_channel = $Doctor.install.install_channel
     agent_client = $AgentClient
     data_root_preserved = $true

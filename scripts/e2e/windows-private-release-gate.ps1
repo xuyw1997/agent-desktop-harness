@@ -7,7 +7,7 @@ param(
     [string]$Tag = "v0.1.0",
 
     [ValidatePattern("^[A-Za-z0-9._-]+$")]
-    [string]$InstallerAssetName,
+    [string]$BootstrapAssetName = "install.ps1",
 
     [ValidatePattern("^[A-Za-z0-9._-]+$")]
     [string]$ChecksumsAssetName = "checksums.txt",
@@ -24,11 +24,6 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-
-if (-not $InstallerAssetName) {
-    $Version = $Tag -replace "^v", ""
-    $InstallerAssetName = "adh-$Version-windows-x64-installer.exe"
-}
 
 $RemoteGate = Join-Path $PSScriptRoot "windows-remote-installer-gate.ps1"
 if (-not (Test-Path -LiteralPath $RemoteGate -PathType Leaf)) {
@@ -66,41 +61,51 @@ $AssetDownloadHeaders = @{
 
 $ReleaseApi = "https://api.github.com/repos/$Repository/releases/tags/$Tag"
 $ChecksumsFile = $null
+$BootstrapFile = $null
 try {
     Write-Host "Resolving private release $Repository@$Tag..."
     $Release = Invoke-RestMethod -Uri $ReleaseApi -Headers $ApiHeaders -Method Get -UseBasicParsing
 
-    $InstallerAssets = @($Release.assets | Where-Object { $_.name -eq $InstallerAssetName })
-    if ($InstallerAssets.Count -ne 1) {
-        throw "Expected exactly one release asset named '$InstallerAssetName', found $($InstallerAssets.Count)"
+    $BootstrapAssets = @($Release.assets | Where-Object { $_.name -eq $BootstrapAssetName })
+    if ($BootstrapAssets.Count -ne 1) {
+        throw "Expected exactly one release asset named '$BootstrapAssetName', found $($BootstrapAssets.Count)"
     }
     $ChecksumsAssets = @($Release.assets | Where-Object { $_.name -eq $ChecksumsAssetName })
     if ($ChecksumsAssets.Count -ne 1) {
         throw "Expected exactly one release asset named '$ChecksumsAssetName', found $($ChecksumsAssets.Count)"
     }
 
-    $InstallerAsset = $InstallerAssets[0]
+    $BootstrapAsset = $BootstrapAssets[0]
     $ChecksumsAsset = $ChecksumsAssets[0]
     $ChecksumsFile = New-TemporaryFile
+    $BootstrapMarker = New-TemporaryFile
+    $BootstrapFile = $BootstrapMarker.FullName + ".ps1"
+    Remove-Item -LiteralPath $BootstrapMarker.FullName -Force
     Invoke-WebRequest -Uri $ChecksumsAsset.url -Headers $AssetDownloadHeaders -OutFile $ChecksumsFile.FullName -UseBasicParsing
+    Invoke-WebRequest -Uri $BootstrapAsset.url -Headers $AssetDownloadHeaders -OutFile $BootstrapFile -UseBasicParsing
 
     $ChecksumMatches = @()
     foreach ($ChecksumLine in @(Get-Content -LiteralPath $ChecksumsFile.FullName)) {
         $ChecksumParts = @($ChecksumLine.Trim() -split "\s+", 2)
-        if ($ChecksumParts.Count -eq 2 -and $ChecksumParts[1] -eq $InstallerAssetName) {
+        if ($ChecksumParts.Count -eq 2 -and $ChecksumParts[1] -eq $BootstrapAssetName) {
             $ChecksumMatches += $ChecksumParts[0]
         }
     }
     if ($ChecksumMatches.Count -ne 1 -or $ChecksumMatches[0] -notmatch "^[0-9A-Fa-f]{64}$") {
-        throw "checksums.txt must contain exactly one valid SHA-256 entry for '$InstallerAssetName'"
+        throw "checksums.txt must contain exactly one valid SHA-256 entry for '$BootstrapAssetName'"
     }
-    $InstallerSha256 = $ChecksumMatches[0]
+    $BootstrapSha256 = $ChecksumMatches[0]
+    $ActualBootstrapSha256 = (Get-FileHash -LiteralPath $BootstrapFile -Algorithm SHA256).Hash
+    if ($ActualBootstrapSha256 -ne $BootstrapSha256.ToUpperInvariant()) {
+        throw "install bootstrap checksum mismatch: expected=$BootstrapSha256 actual=$ActualBootstrapSha256"
+    }
 
-    Write-Host "Downloading and exercising authenticated release asset '$InstallerAssetName'..."
+    Write-Host "Downloading and exercising authenticated release bootstrap '$BootstrapAssetName'..."
     $GateParameters = @{
-        InstallerUrl = [uri]$InstallerAsset.url
-        InstallerSha256 = $InstallerSha256
-        InstallerRequestHeaders = $AssetDownloadHeaders
+        BootstrapPath = $BootstrapFile
+        BootstrapRepository = $Repository
+        BootstrapTag = $Tag
+        BootstrapGitHubToken = $Token
         GateRoot = $GateRoot
     }
     if ($AgentClient) {
@@ -115,14 +120,17 @@ try {
         tag = $Tag
         release_id = $Release.id
         release_prerelease = [bool]$Release.prerelease
-        installer_asset = $InstallerAssetName
-        installer_sha256 = $InstallerSha256.ToLowerInvariant()
+        bootstrap_asset = $BootstrapAssetName
+        bootstrap_sha256 = $BootstrapSha256.ToLowerInvariant()
         authenticated_download = $true
         lifecycle = $Lifecycle
     } | ConvertTo-Json -Depth 5
 } finally {
     if ($ChecksumsFile -and (Test-Path -LiteralPath $ChecksumsFile.FullName)) {
         Remove-Item -LiteralPath $ChecksumsFile.FullName -Force
+    }
+    if ($BootstrapFile -and (Test-Path -LiteralPath $BootstrapFile)) {
+        Remove-Item -LiteralPath $BootstrapFile -Force
     }
     $Token = $null
     $SecureToken = $null

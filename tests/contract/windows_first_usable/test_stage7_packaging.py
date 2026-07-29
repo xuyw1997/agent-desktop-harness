@@ -18,6 +18,7 @@ from tools.packaging.windows_release import (
     release_metadata,
     verify_payload,
     write_embedded_installer,
+    write_checksum,
     write_winget_manifests,
     write_deterministic_zip,
     write_json,
@@ -139,7 +140,7 @@ def test_self_contained_installer_embeds_exact_payload_and_detects_tampering(
 
 
 def test_winget_manifests_reference_the_exact_installer(stage7_root: Path) -> None:
-    installer = stage7_root / "adh-0.1.0-windows-x64-installer.exe"
+    installer = stage7_root / "adh-windows-x64-installer.exe"
     installer.write_bytes(b"installer")
     result = write_winget_manifests(installer, stage7_root / "winget")
     manifest_root = Path(result["manifest_root"])
@@ -153,8 +154,28 @@ def test_winget_manifests_reference_the_exact_installer(stage7_root: Path) -> No
     assert "Silent: install --silent" in installer_manifest
     assert (
         "InstallerUrl: https://github.com/xuyw1997/agent-desktop-harness/"
-        "releases/download/v0.1.0/adh-0.1.0-windows-x64-installer.exe"
+        "releases/download/v0.1.0/adh-windows-x64-installer.exe"
     ) in installer_manifest
+
+
+def test_fixed_installer_checksum_and_bootstrap_contract(stage7_root: Path) -> None:
+    installer = stage7_root / "adh-windows-x64-installer.exe"
+    installer.write_bytes(b"installer")
+    sidecar = stage7_root / "adh-windows-x64-installer.exe.sha256"
+    write_checksum(installer, sidecar)
+    assert sidecar.read_text(encoding="utf-8") == (
+        f"{windows_release.sha256_file(installer)}  adh-windows-x64-installer.exe\n"
+    )
+
+    bootstrap = (ROOT / "packaging/windows/install.ps1").read_text(encoding="utf-8")
+    assert '"adh-windows-x64-installer.exe"' in bootstrap
+    assert '"adh-windows-x64-installer.exe.sha256"' in bootstrap
+    assert 'releases/$ReleasePath/$Name' in bootstrap
+    assert 'Get-FileHash -LiteralPath $InstallerPath -Algorithm SHA256' in bootstrap
+    assert '& $InstallerPath install --silent' in bootstrap
+    assert 'Join-Path $InstallRoot "payload\\adh.exe"' in bootstrap
+    assert "Set-ExecutionPolicy" not in bootstrap
+    assert "Add-MpPreference" not in bootstrap
 
 
 def test_payload_requires_complete_agent_skill(stage7_root: Path) -> None:
@@ -188,6 +209,8 @@ def test_unsigned_alpha_is_default_and_future_signing_stays_strict() -> None:
     assert "ADH_WINDOWS_SIGN_CERT_BASE64" not in workflow
     assert 'cd /d "{4}"' in build
     assert "windows-remote-installer-gate.ps1" in workflow
+    assert 'Get-ChildItem dist/tested -Recurse -File -Filter install.ps1' in workflow
+    assert '-BootstrapPath $bootstrap' in workflow
     assert "winget install --manifest" in workflow
     assert "promote-tested-release" in workflow
     assert "$NativeWorkspace" in build
@@ -224,11 +247,13 @@ def test_private_release_gate_reuses_remote_lifecycle_without_printing_token() -
     assert 'Accept = "application/octet-stream"' in private_gate
     assert '"X-GitHub-Api-Version" = "2022-11-28"' in private_gate
     assert 'Join-Path $PSScriptRoot "windows-remote-installer-gate.ps1"' in private_gate
-    assert "InstallerRequestHeaders = $AssetDownloadHeaders" in private_gate
+    assert "BootstrapGitHubToken = $Token" in private_gate
+    assert 'BootstrapAssetName = "install.ps1"' in private_gate
+    assert "install bootstrap checksum mismatch" in private_gate
     assert "Authorization = $ApiHeaders.Authorization" not in private_gate
     assert "\n        token = $token" not in private_gate.lower()
     assert "[hashtable]$InstallerRequestHeaders" in remote_gate
-    assert "authenticated_download = [bool]$InstallerRequestHeaders" in remote_gate
+    assert "authenticated_download = [bool]($InstallerRequestHeaders -or $BootstrapAuthenticated)" in remote_gate
     assert '& $RemoteGate -ValidateOnly | Out-Null' in private_gate
     assert 'CurrentBuildNumber' in remote_gate
     assert 'detected build=$WindowsBuild' in remote_gate

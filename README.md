@@ -17,7 +17,13 @@ adh doctor --json
 adh install agent --client codex --scope user
 ```
 
-Without WinGet, download `adh-X.Y.Z-windows-x64-installer.exe` and run `install`. The installer is self-contained, installs per-user under `%LOCALAPPDATA%\Programs\ADH`, adds the payload directory to the user PATH, and preserves `%LOCALAPPDATA%\ADH` when uninstalled. npm remains a secondary channel for users who already have the pinned Node/npm toolchain.
+Without WinGet, a public latest release can be installed through the checksummed bootstrap:
+
+```powershell
+irm https://github.com/xuyw1997/agent-desktop-harness/releases/latest/download/install.ps1 | iex
+```
+
+The bootstrap downloads the fixed `adh-windows-x64-installer.exe` asset and its SHA-256 sidecar, verifies the exact bytes, and then runs the self-contained per-user installer. ADH installs under `%LOCALAPPDATA%\Programs\ADH`, adds the payload directory to the user PATH, and preserves `%LOCALAPPDATA%\ADH` when uninstalled. npm remains a secondary channel for users who already have the pinned Node/npm toolchain.
 
 Key Windows development checks:
 

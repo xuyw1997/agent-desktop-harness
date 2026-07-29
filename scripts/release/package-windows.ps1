@@ -35,13 +35,18 @@ if ($LASTEXITCODE -ne 0) { throw "deterministic ZIP packaging failed" }
 
 $InstallerStub = Join-Path $PayloadRoot "adh.exe"
 if (-not (Test-Path -LiteralPath $InstallerStub)) { throw "canonical ADH installer stub is missing: $InstallerStub" }
-$Installer = Join-Path $GithubRoot "$Prefix-installer.exe"
+$Installer = Join-Path $GithubRoot "adh-windows-x64-installer.exe"
 & $BootstrapPython -m tools.packaging.windows_release installer --payload-root $PayloadRoot --stub $InstallerStub --output $Installer
 if ($LASTEXITCODE -ne 0) { throw "self-contained installer packaging failed" }
 $InstallerIdentity = Get-Item -LiteralPath $Installer
 if (-not $InstallerIdentity.VersionInfo.FileVersion.StartsWith($Version)) { throw "installer PE version mismatch" }
 if ((Get-AuthenticodeSignature -LiteralPath $Installer).Status -ne "NotSigned") { throw "unsigned alpha installer has an unexpected signature state" }
-& $BootstrapPython -m tools.packaging.windows_release checksums --file $Zip --file $Installer --output (Join-Path $GithubRoot "checksums.txt")
+$InstallScript = Join-Path $GithubRoot "install.ps1"
+Copy-Item -LiteralPath (Join-Path $RepoRoot "packaging\windows\install.ps1") -Destination $InstallScript
+$InstallerChecksum = Join-Path $GithubRoot "adh-windows-x64-installer.exe.sha256"
+& $BootstrapPython -m tools.packaging.windows_release checksum --file $Installer --output $InstallerChecksum
+if ($LASTEXITCODE -ne 0) { throw "installer checksum generation failed" }
+& $BootstrapPython -m tools.packaging.windows_release checksums --file $Zip --file $Installer --file $InstallScript --output (Join-Path $GithubRoot "checksums.txt")
 if ($LASTEXITCODE -ne 0) { throw "Windows channel checksum generation failed" }
 & $BootstrapPython -m tools.packaging.windows_release winget --installer $Installer --output-root $WingetRelease
 if ($LASTEXITCODE -ne 0) { throw "WinGet manifest generation failed" }
@@ -81,6 +86,8 @@ if ($LASTEXITCODE -ne 0) { throw "TGZ checksum generation failed" }
     ok = $true
     zip = $Zip
     installer = $Installer
+    installer_checksum = $InstallerChecksum
+    install_script = $InstallScript
     tgz = $Tgzs[0].FullName
     winget_manifests = $WingetRelease
     canonical_payload = $PayloadRoot

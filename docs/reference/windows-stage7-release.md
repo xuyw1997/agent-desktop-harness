@@ -38,8 +38,10 @@ dist/release/windows/x64/              canonical unsigned-alpha payload
 dist/release/windows/x64/skills/adh/   agent reference skill
 dist/release/symbols/windows/x64/      private PDB artifact
 dist/release/github/*.zip              deterministic Windows ZIP
-dist/release/github/*-installer.exe    self-contained per-user installer
-dist/release/github/checksums.txt      ZIP and installer SHA-256 checksums
+dist/release/github/adh-windows-x64-installer.exe         fixed-name self-contained per-user installer
+dist/release/github/adh-windows-x64-installer.exe.sha256  installer SHA-256 sidecar
+dist/release/github/install.ps1                         checksummed download/install bootstrap
+dist/release/github/checksums.txt                       ZIP, installer, and bootstrap SHA-256 checksums
 dist/release/winget/manifests/         WinGet multi-file manifests
 dist/npm-staging/adh/                  npm staging tree
 dist/release/npm/*.tgz                 exact tested/published npm package
@@ -47,9 +49,9 @@ dist/release/npm/*.tgz                 exact tested/published npm package
 
 The self-contained installer stores the canonical payload in bundle schema v2 with deterministic per-file raw DEFLATE compression. The manifest records each file's compressed size, uncompressed size, and SHA-256; the native installer bounds the declared total size, streams decompression into the staging directory, rejects trailing or truncated compressed data, and verifies every uncompressed file before activation. Compression changes only the delivery artifact, not the canonical installed payload.
 
-The local interactive gate is `scripts/e2e/windows-package-gate.ps1`. It checks release-mode Doctor readiness, first-usable conformance, canonical smoke cases, install-root immutability, native install/upgrade/uninstall rollback boundaries, running-process refusal, and npm lifecycle behavior. On a tag, the workflow publishes the tested assets as a prerelease candidate; a second clean VM downloads the installer and checksum from the public GitHub Release URL, exercises the remote lifecycle, validates the WinGet manifests, and installs the same candidate through `winget install --manifest`. Only after both remote paths pass does the workflow promote the candidate to a normal latest release.
+The local interactive gate is `scripts/e2e/windows-package-gate.ps1`. It checks release-mode Doctor readiness, first-usable conformance, canonical smoke cases, install-root immutability, native install/upgrade/uninstall rollback boundaries, running-process refusal, and npm lifecycle behavior. On a tag, the workflow publishes the tested assets as a prerelease candidate; a second clean VM downloads and executes the candidate's fixed-name `install.ps1`, which verifies the installer sidecar before installation, exercises the remote lifecycle, validates the WinGet manifests, and installs the same candidate through `winget install --manifest`. Only after both remote paths pass does the workflow promote the candidate to a normal latest release.
 
-While the source repository is private, use `scripts/e2e/windows-private-release-gate.ps1` in the clean VM. It resolves the release and assets through the GitHub API, downloads `checksums.txt` and the installer with a repository-scoped read token, verifies the exact installer checksum, and then delegates to the same remote installer lifecycle gate. The token is read from `ADH_GITHUB_TOKEN` or, for an interactive run, from a masked prompt; it is never included in the JSON result. Keep the two gate scripts together when copying them into a clean VM.
+While the source repository is private, use `scripts/e2e/windows-private-release-gate.ps1` in the clean VM. It resolves the release through the GitHub API, downloads `checksums.txt` and `install.ps1` with a repository-scoped read token, verifies the bootstrap checksum, and then executes that bootstrap through the same remote installer lifecycle gate. The bootstrap independently downloads the fixed-name installer and sidecar through the authenticated API and verifies the installer before execution. The token is read from `ADH_GITHUB_TOKEN` or, for an interactive run, from a masked prompt; it is never included in the JSON result. Keep the two gate scripts together when copying them into a clean VM.
 
 Interactive private-release validation:
 

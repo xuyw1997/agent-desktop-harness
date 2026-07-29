@@ -114,9 +114,11 @@ jobs:
             Get-ChildItem dist/tested -Recurse -File -Filter *-installer.exe
             Get-ChildItem dist/tested -Recurse -File -Filter *.tgz
             Get-ChildItem dist/tested -Recurse -File -Filter *.yaml
+            Get-ChildItem dist/tested -Recurse -File -Filter install.ps1
+            Get-ChildItem dist/tested -Recurse -File -Filter *.sha256
             Get-ChildItem dist/tested -Recurse -File -Filter checksums.txt | Where-Object { $_.DirectoryName -match '[\\/]github$' }
           ) | Select-Object -ExpandProperty FullName
-          if (-not $assets -or @($assets).Count -lt 7) { throw "candidate release assets are incomplete" }
+          if (-not $assets -or @($assets).Count -lt 9) { throw "candidate release assets are incomplete" }
           if (gh release view $env:GITHUB_REF_NAME 2>$null) {
             gh release upload $env:GITHUB_REF_NAME @assets --clobber
             gh release edit $env:GITHUB_REF_NAME --prerelease --title "ADH $env:GITHUB_REF_NAME candidate"
@@ -133,17 +135,12 @@ jobs:
         shell: pwsh
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $version = $tag.TrimStart('v')
-          $prefix = "adh-$version-windows-x64"
           $base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag"
-          $installerName = "$prefix-installer.exe"
-          $checksums = (Invoke-WebRequest -Uri "$base/checksums.txt" -UseBasicParsing).Content
-          $line = @($checksums -split "`n" | Where-Object { $_ -match "\s+$([regex]::Escape($installerName))\s*$" })
-          if ($line.Count -ne 1) { throw "installer checksum is missing from the candidate release" }
-          $sha256 = ($line[0] -split "\s+")[0]
+          $bootstrap = Join-Path $env:RUNNER_TEMP "install.ps1"
+          Invoke-WebRequest -Uri "$base/install.ps1" -OutFile $bootstrap -UseBasicParsing
           $gate = Join-Path $env:RUNNER_TEMP "windows-remote-installer-gate.ps1"
           Invoke-WebRequest -Uri "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$tag/scripts/e2e/windows-remote-installer-gate.ps1" -OutFile $gate -UseBasicParsing
-          & $gate -InstallerUrl "$base/$installerName" -InstallerSha256 $sha256
+          & $gate -BootstrapPath $bootstrap -BootstrapRepository $env:GITHUB_REPOSITORY -BootstrapTag $tag
       - name: Install the same remote candidate through WinGet manifests
         shell: pwsh
         run: |
