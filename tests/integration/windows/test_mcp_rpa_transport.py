@@ -57,6 +57,7 @@ def test_installed_mcp_validates_and_runs_agent_authored_rpa(tmp_path: Path) -> 
                     "path": str(source),
                     "variables": str(variables),
                     "output_dir": str(output),
+                    "output_root": str(tmp_path),
                 },
             },
         },
@@ -102,6 +103,7 @@ def test_installed_mcp_validates_and_runs_agent_authored_rpa(tmp_path: Path) -> 
         "report.html",
         "adh-rpa-events.jsonl",
         "adh-rpa-run.json",
+        "adh-rpa-evidence.json",
         "final-screenshot.bmp",
     }
     images = [item for item in executed["content"] if item["type"] == "image"]

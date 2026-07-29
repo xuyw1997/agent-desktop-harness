@@ -647,9 +647,15 @@ Exit gate 记录（2026-07-22 21:50:37 +08:00）：Rust workspace test 通过（
 - Agent 是 RPA source 的唯一业务作者；ADH 工具链不推断变量、循环、分支、selector 或恢复策略，也不静默改写源码。
 - canonical events 是 agent debug/audit evidence，不是自动 source generation input。
 - Robot 负责编排；agent Python helper 可做文件解析和纯计算；所有 desktop/web UI side effects 必须通过 ADH library/capability。
-- `adh rpa init/validate/run/package` 是唯一产品 CLI；不实现 `draft --session`、`refine` 或自动 `explain`。
+- `adh rpa init/validate/run` 是唯一产品 CLI；不实现 `package`、`draft --session`、`refine` 或自动 `explain`。
 - RPA task 不是事务。失败结果必须暴露 completed actions 和 partial effects，skill 要求 agent 观察当前真实状态后再修改/重跑。
 - 最小百度 smoke 使用 visible Edge 的 Windows accessibility tree 和语义 ancestor selector；禁止坐标或 Tab 顺序。DOM/CDP backend 是 Input Forms challenge 的后续能力，不阻塞本 smoke。
+
+### 2026-07-29 实现进度
+
+- W13.4 的 syntax/import/signature dry-run、Draft 2020-12 variables schema 和显式 output root 已实现；secret/redaction 与 permission/consequential-action declaration 本轮不扩展，仍是后续 gate。
+- W13.6 的 RPA keyword/action 父子事件、completed action/partial effects、失败 tree/screenshot evidence、verification event 和 RPA-owned window cleanup 已实现。daemon canonical action event 的跨层 correlation id 仍未下沉；当前关联链以 `adh-rpa-events.jsonl` 为权威 RPA 运行证据。
+- W13.7 的 CLI/MCP variables、output scope、结构化 evidence 和 screenshot transport 已实现。
 
 ### Exit gate
 

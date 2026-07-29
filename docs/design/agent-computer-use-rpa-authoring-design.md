@@ -129,7 +129,7 @@ Submit Invoices
 ### 4.3 校验
 
 ```powershell
-adh rpa validate tasks/invoice
+adh rpa validate tasks/invoice --vars testdata/happy-path.json
 ```
 
 validator 至少检查：
@@ -151,7 +151,7 @@ validator 只报告和拒绝问题，不替 agent 重写业务代码。
 ### 4.4 运行和调试
 
 ```powershell
-adh rpa run tasks/invoice/task.robot --vars input.json --output-dir out
+adh rpa run tasks/invoice/task.robot --vars input.json --output-root . --output-dir out
 ```
 
 失败时工具链必须返回：
@@ -165,6 +165,10 @@ adh rpa run tasks/invoice/task.robot --vars input.json --output-dir out
 - cleanup result。
 
 Agent 随后读取源码和证据，观察当前真实状态，修改代码，再运行相关 case。Agent 不得假定 Robot task 是事务，也不得在存在 partial effects 时从第一步盲目重跑。
+
+当前实现（2026-07-29）已经落地以下合同：Robot dry-run 负责 syntax、library/resource import 和 keyword signature 校验；输入 JSON 按 workspace 的 Draft 2020-12 `variables.schema.json` 校验；`output_dir` 必须位于显式 `output_root`（默认当前目录）内，`Save Artifact` 只能写入 `ADH_RPA_OUTPUT_DIR`。listener 输出可解析的 keyword/action `event_id`、`parent_event_id`，并在 `adh-rpa-evidence.json` 中记录 completed actions、`partial_effects`、failure tree/screenshot 和 RPA 创建窗口的 cleanup result。
+
+本轮按产品决策不扩展 secret detection/redaction；已有的源码 secret 启发式检查保持不变，完整的输入、日志、tree、screenshot redaction 仍是后续 gate，不能宣称已经完成。
 
 ### 4.5 回归和交付
 

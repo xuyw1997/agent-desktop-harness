@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import json
+import os
 import re
 import shutil
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -19,8 +22,11 @@ from adh.sdk.models import (
     ElementSummary,
     LaunchResult,
     Observation,
+    VerificationResult,
     WindowRef,
 )
+
+from .runtime import recorder
 
 
 _TREE_LINE = re.compile(r"^(?P<indent>\s*)\[(?P<index>\d+)\]\s+(?P<role>\S+)(?:\s+(?P<text>.*?))?\s*$")
@@ -101,6 +107,141 @@ class ADHLibrary:
         self.artifact_policy = artifact_policy
         self.default_timeout = _seconds(default_timeout, 30.0)
         self._computer: Computer | None = None
+        self._owned_windows: dict[str, WindowRef] = {}
+        self._last_window: WindowRef | None = None
+
+    @staticmethod
+    def _window_key(window: WindowRef) -> str:
+        return str(window.id)
+
+    def _remember_window(self, window: WindowRef) -> WindowRef:
+        self._last_window = window
+        return window
+
+    def _own_window(self, window: WindowRef) -> WindowRef:
+        self._owned_windows[self._window_key(window)] = window
+        return self._remember_window(window)
+
+    def _capture_failure_evidence(self, window: WindowRef | None, error: BaseException) -> None:
+        run = recorder()
+        if run is None:
+            return
+        evidence_dir = run.output_dir / "failure-evidence" / f"failure-{uuid.uuid4()}"
+        evidence_dir.mkdir(parents=True, exist_ok=False)
+        metadata: dict[str, Any] = {
+            "error_type": type(error).__name__,
+            "message": str(error),
+            "window_id": None if window is None else window.id,
+        }
+        if window is not None:
+            try:
+                observation = self._require_computer().observe(
+                    window, include_screenshot=True, include_tree=True, include_actions=False
+                )
+                metadata["snapshot_id"] = observation.snapshot_id
+                if observation.tree is not None:
+                    tree_path = evidence_dir / "tree.txt"
+                    tree_path.write_text(observation.tree, encoding="utf-8")
+                    run.record_failure_artifact(tree_path)
+                for artifact in observation.artifacts:
+                    if artifact.kind == "image" and artifact.path:
+                        screenshot = evidence_dir / "screenshot.bmp"
+                        shutil.copyfile(Path(artifact.path).resolve(), screenshot)
+                        run.record_failure_artifact(screenshot)
+                        break
+            except Exception as capture_error:  # evidence must not hide the original failure
+                metadata["capture_error"] = str(capture_error)
+        metadata_path = evidence_dir / "failure.json"
+        metadata_path.write_text(
+            json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        run.record_failure_artifact(metadata_path)
+
+    def _capture_checkpoint(self, window: WindowRef | None) -> None:
+        run = recorder()
+        if run is None or window is None:
+            return
+        observation = self._require_computer().observe(
+            window, include_screenshot=True, include_tree=False, include_actions=False
+        )
+        for artifact in observation.artifacts:
+            if artifact.kind == "image" and artifact.path:
+                checkpoint_dir = run.output_dir / "action-checkpoints"
+                checkpoint_dir.mkdir(parents=True, exist_ok=True)
+                target = checkpoint_dir / f"checkpoint-{uuid.uuid4()}.bmp"
+                shutil.copyfile(Path(artifact.path).resolve(), target)
+                return
+
+    def _run_action(
+        self,
+        name: str,
+        window: WindowRef | None,
+        operation: Callable[[], Any],
+    ) -> Any:
+        run = recorder()
+        action_id = None if run is None else run.start_action(
+            name,
+            window_id=None if window is None else window.id,
+            action_path="ADHLibrary->Computer SDK->daemon",
+            entry_adapter="robot",
+        )
+        try:
+            result = operation()
+        except Exception as error:
+            if run is not None and action_id is not None:
+                run.end_action(
+                    action_id,
+                    name,
+                    True,
+                    status="FAIL",
+                    error_type=type(error).__name__,
+                    message=str(error),
+                )
+            self._capture_failure_evidence(window or self._last_window, error)
+            raise
+        if run is not None and action_id is not None:
+            run.end_action(action_id, name, False, status="PASS")
+        if self.artifact_policy == "always":
+            self._capture_checkpoint(window or self._last_window)
+        return result
+
+    def _assert_verification(
+        self,
+        window: WindowRef,
+        condition: dict[str, Any],
+    ) -> VerificationResult:
+        run = recorder()
+        try:
+            result = self._require_computer().verify(window, condition)
+            if not result.ok or not result.matched:
+                raise AssertionError(
+                    f"[verification_failed] condition={condition!r}; attempts={result.attempts}"
+                )
+            if run is not None:
+                run.write(
+                    "robot.verification",
+                    parent_event_id=run.active_keyword_id,
+                    status="PASS",
+                    window_id=window.id,
+                    condition=condition,
+                    attempts=result.attempts,
+                    duration_ms=result.duration_ms,
+                    last_snapshot_id=result.last_snapshot_id,
+                )
+            return result
+        except Exception as error:
+            if run is not None:
+                run.write(
+                    "robot.verification",
+                    parent_event_id=run.active_keyword_id,
+                    status="FAIL",
+                    window_id=window.id,
+                    condition=condition,
+                    message=str(error),
+                )
+            self._capture_failure_evidence(window, error)
+            raise
 
     def _require_computer(self) -> Computer:
         if self._computer is None:
@@ -119,8 +260,22 @@ class ADHLibrary:
     @keyword("Stop ADH Session")
     def stop_adh_session(self) -> None:
         if self._computer is not None:
-            self._computer.close()
-            self._computer = None
+            cleanup_errors: list[Exception] = []
+            for window in list(reversed(tuple(self._owned_windows.values()))):
+                try:
+                    self.close_window(window)
+                except Exception as error:
+                    cleanup_errors.append(error)
+            try:
+                self._computer.close()
+            finally:
+                self._computer = None
+                self._owned_windows.clear()
+            if cleanup_errors:
+                raise AssertionError(
+                    f"[cleanup_failed] {len(cleanup_errors)} RPA-created window(s) did not close: "
+                    + "; ".join(str(item) for item in cleanup_errors)
+                )
 
     @keyword("List Apps")
     def list_apps(self) -> list[AppRef]:
@@ -150,9 +305,17 @@ class ADHLibrary:
         wait_for_window: str | int | float = "10s",
     ) -> LaunchResult:
         values = [args] if isinstance(args, str) else list(args or [])
-        return self._require_computer().launch_app(
-            app, args=values, wait_for_window=_seconds(wait_for_window, 10.0)
+        launched = self._run_action(
+            "Open App",
+            None,
+            lambda: self._require_computer().launch_app(
+                app, args=values, wait_for_window=_seconds(wait_for_window, 10.0)
+            ),
         )
+        if launched.started:
+            for window in launched.windows:
+                self._own_window(window)
+        return launched
 
     @keyword("Open Web Page")
     def open_web_page(
@@ -177,16 +340,50 @@ class ADHLibrary:
         # top-level window gives the workflow an unambiguous WindowRef even when
         # the user already has other browser windows open.
         launch_args = ["--new-window", url] if browser.casefold() == "microsoft edge" else [url]
-        launched = computer.launch_app(
-            matches[0], args=launch_args, wait_for_window=_seconds(wait_for_window, 15.0)
+        launched = self._run_action(
+            "Open Web Page",
+            None,
+            lambda: computer.launch_app(
+                matches[0], args=launch_args, wait_for_window=_seconds(wait_for_window, 15.0)
+            ),
         )
         if launched.windows:
-            return launched.windows[0]
-        return computer.get_window(app=matches[0])
+            return self._own_window(launched.windows[0])
+        return self._own_window(computer.get_window(app=matches[0]))
 
     @keyword("Focus Window")
     def focus_window(self, window: WindowRef) -> None:
-        self._require_computer().focus_window(window)
+        self._remember_window(window)
+        self._run_action("Focus Window", window, lambda: self._require_computer().focus_window(window))
+
+    @keyword("Close Window")
+    def close_window(
+        self,
+        window: WindowRef,
+        timeout: str | int | float = "5s",
+        interval: str | int | float = "200ms",
+    ) -> None:
+        computer = self._require_computer()
+        run = recorder()
+        try:
+            self._run_action(
+                "Close Window",
+                window,
+                lambda: computer.press_key(window, keys=["ALT", "F4"], delivery="foreground", verify="none"),
+            )
+            deadline = time.monotonic() + _seconds(timeout, 5.0)
+            sleep_seconds = _seconds(interval, 0.2)
+            while any(str(item.id) == str(window.id) for item in computer.list_windows()):
+                if time.monotonic() >= deadline:
+                    raise AssertionError(f"[timeout] Window {window.id!r} did not close")
+                time.sleep(sleep_seconds)
+            self._owned_windows.pop(self._window_key(window), None)
+            if run is not None:
+                run.record_cleanup(window_id=window.id, status="closed")
+        except Exception as error:
+            if run is not None:
+                run.record_cleanup(window_id=window.id, status="failed", message=str(error))
+            raise
 
     @keyword("Observe Window")
     def observe_window(
@@ -315,7 +512,9 @@ class ADHLibrary:
                 last_error = exc
             if time.monotonic() >= deadline:
                 suffix = "" if last_error is None else f" Last selector error: {last_error}"
-                raise AssertionError(f"[timeout] {failure}.{suffix}") from last_error
+                error = AssertionError(f"[timeout] {failure}.{suffix}")
+                self._capture_failure_evidence(window, error)
+                raise error from last_error
             time.sleep(interval_seconds)
 
     @keyword("Wait For Element")
@@ -356,7 +555,85 @@ class ADHLibrary:
         delivery: str = "auto",
         verify: str = "auto",
     ) -> None:
-        self._require_computer().click(window, element=element, delivery=delivery, verify=verify)
+        self._remember_window(window)
+        self._run_action(
+            "Click Element",
+            window,
+            lambda: self._require_computer().click(
+                window, element=element, delivery=delivery, verify=verify
+            ),
+        )
+
+    @keyword("Click Point")
+    def click_point(
+        self,
+        window: WindowRef,
+        x: float | int,
+        y: float | int,
+        delivery: str = "auto",
+        verify: str = "auto",
+    ) -> None:
+        self._remember_window(window)
+        self._run_action(
+            "Click Point",
+            window,
+            lambda: self._require_computer().click(
+                window, at=(float(x), float(y)), delivery=delivery, verify=verify
+            ),
+        )
+
+    @keyword("Double Click Element")
+    def double_click_element(
+        self,
+        window: WindowRef,
+        element: ElementRef,
+        delivery: str = "auto",
+        verify: str = "auto",
+    ) -> None:
+        self._remember_window(window)
+        self._run_action(
+            "Double Click Element",
+            window,
+            lambda: self._require_computer().double_click(
+                window, element=element, delivery=delivery, verify=verify
+            ),
+        )
+
+    @keyword("Double Click Point")
+    def double_click_point(
+        self,
+        window: WindowRef,
+        x: float | int,
+        y: float | int,
+        delivery: str = "auto",
+        verify: str = "auto",
+    ) -> None:
+        self._remember_window(window)
+        self._run_action(
+            "Double Click Point",
+            window,
+            lambda: self._require_computer().double_click(
+                window, at=(float(x), float(y)), delivery=delivery, verify=verify
+            ),
+        )
+
+    @keyword("Perform Secondary Action")
+    def perform_secondary_action(
+        self,
+        window: WindowRef,
+        element: ElementRef,
+        action: str,
+        delivery: str = "auto",
+        verify: str = "auto",
+    ) -> None:
+        self._remember_window(window)
+        self._run_action(
+            "Perform Secondary Action",
+            window,
+            lambda: self._require_computer().perform_secondary(
+                window, element=element, action=action, delivery=delivery, verify=verify
+            ),
+        )
 
     @keyword("Type Text")
     def type_text(
@@ -367,8 +644,13 @@ class ADHLibrary:
         delivery: str = "auto",
         verify: str = "auto",
     ) -> None:
-        self._require_computer().type_text(
-            window, text, element=element, delivery=delivery, verify=verify
+        self._remember_window(window)
+        self._run_action(
+            "Type Text",
+            window,
+            lambda: self._require_computer().type_text(
+                window, text, element=element, delivery=delivery, verify=verify
+            ),
         )
 
     @keyword("Set Field Value")
@@ -380,17 +662,84 @@ class ADHLibrary:
         delivery: str = "auto",
         verify: str = "auto",
     ) -> None:
-        self._require_computer().set_value(
-            window, value, element=element, delivery=delivery, verify=verify
+        self._remember_window(window)
+        self._run_action(
+            "Set Field Value",
+            window,
+            lambda: self._require_computer().set_value(
+                window, value, element=element, delivery=delivery, verify=verify
+            ),
         )
 
     @keyword("Press Key")
     def press_key(self, window: WindowRef, key: str, delivery: str = "auto") -> None:
-        self._require_computer().press_key(window, key=key, delivery=delivery)
+        self._remember_window(window)
+        self._run_action(
+            "Press Key",
+            window,
+            lambda: self._require_computer().press_key(window, key=key, delivery=delivery),
+        )
 
     @keyword("Hotkey")
     def hotkey(self, window: WindowRef, *keys: str, delivery: str = "auto") -> None:
-        self._require_computer().press_key(window, keys=list(keys), delivery=delivery)
+        self._remember_window(window)
+        self._run_action(
+            "Hotkey",
+            window,
+            lambda: self._require_computer().press_key(window, keys=list(keys), delivery=delivery),
+        )
+
+    @keyword("Scroll")
+    def scroll(
+        self,
+        window: WindowRef,
+        dy: float | int = 0,
+        dx: float | int = 0,
+        element: ElementRef | None = None,
+        x: float | int | None = None,
+        y: float | int | None = None,
+        delivery: str = "auto",
+    ) -> None:
+        if (x is None) != (y is None):
+            raise ValueError("x and y must be provided together")
+        at = None if x is None else (float(x), float(y))
+        self._remember_window(window)
+        self._run_action(
+            "Scroll",
+            window,
+            lambda: self._require_computer().scroll(
+                window,
+                dy=float(dy),
+                dx=float(dx),
+                element=element,
+                at=at,
+                delivery=delivery,
+            ),
+        )
+
+    @keyword("Drag")
+    def drag(
+        self,
+        window: WindowRef,
+        start_x: float | int,
+        start_y: float | int,
+        end_x: float | int,
+        end_y: float | int,
+        delivery: str = "auto",
+        verify: str = "auto",
+    ) -> None:
+        self._remember_window(window)
+        self._run_action(
+            "Drag",
+            window,
+            lambda: self._require_computer().drag(
+                window,
+                start=(float(start_x), float(start_y)),
+                end=(float(end_x), float(end_y)),
+                delivery=delivery,
+                verify=verify,
+            ),
+        )
 
     @keyword("Window Title Should Contain")
     def window_title_should_contain(
@@ -408,9 +757,11 @@ class ADHLibrary:
             if text.casefold() in (current.title or "").casefold():
                 return current
             if time.monotonic() >= deadline:
-                raise AssertionError(
+                error = AssertionError(
                     f"[timeout] Window title did not contain {text!r}; actual={current.title!r}"
                 )
+                self._capture_failure_evidence(window, error)
+                raise error
             time.sleep(interval_seconds)
 
     @keyword("Text Should Be Visible")
@@ -423,7 +774,9 @@ class ADHLibrary:
     ) -> Observation:
         if isinstance(observation_or_window, Observation):
             if text.casefold() not in (observation_or_window.tree or "").casefold():
-                raise AssertionError(f"[verification_failed] Text {text!r} was not visible")
+                error = AssertionError(f"[verification_failed] Text {text!r} was not visible")
+                self._capture_failure_evidence(observation_or_window.window, error)
+                raise error
             return observation_or_window
 
         def visible(observation: Observation) -> Observation | None:
@@ -432,6 +785,48 @@ class ADHLibrary:
         return self._poll(
             observation_or_window, visible, timeout, interval, f"Text {text!r} was not visible"
         )
+
+    @keyword("Verify Window")
+    def verify_window(
+        self,
+        window: WindowRef,
+        condition: dict[str, Any] | str,
+    ) -> VerificationResult:
+        value = json.loads(condition) if isinstance(condition, str) else condition
+        if not isinstance(value, dict):
+            raise ValueError("condition must be a JSON object or Robot dictionary")
+        return self._assert_verification(window, value)
+
+    @keyword("Tree Should Contain")
+    def tree_should_contain(self, window: WindowRef, text: str) -> VerificationResult:
+        return self._assert_verification(window, {"tree_contains": text})
+
+    @keyword("Element Should Exist")
+    def element_should_exist(
+        self, window: WindowRef, role: str, name: str | None = None
+    ) -> VerificationResult:
+        selector = {"role": role}
+        if name is not None:
+            selector["name"] = name
+        return self._assert_verification(window, {"element_exists": selector})
+
+    @keyword("Element Should Be Enabled")
+    def element_should_be_enabled(
+        self, window: WindowRef, role: str, name: str | None = None
+    ) -> VerificationResult:
+        selector = {"role": role}
+        if name is not None:
+            selector["name"] = name
+        return self._assert_verification(window, {"element_enabled": selector})
+
+    @keyword("Element Should Be Focused")
+    def element_should_be_focused(
+        self, window: WindowRef, role: str, name: str | None = None
+    ) -> VerificationResult:
+        selector = {"role": role}
+        if name is not None:
+            selector["name"] = name
+        return self._assert_verification(window, {"element_focused": selector})
 
     @keyword("Capture Screenshot")
     def capture_screenshot(self, window: WindowRef) -> ArtifactRef:
@@ -449,6 +844,15 @@ class ADHLibrary:
             raise ValueError("artifact has no local path")
         source = Path(artifact.path).resolve()
         target = Path(destination).resolve()
+        output_dir = os.environ.get("ADH_RPA_OUTPUT_DIR")
+        if output_dir is not None:
+            allowed_root = Path(output_dir).resolve()
+            try:
+                target.relative_to(allowed_root)
+            except ValueError as exc:
+                raise ValueError(
+                    f"artifact destination is outside ADH_RPA_OUTPUT_DIR: {target}"
+                ) from exc
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
         return str(target)

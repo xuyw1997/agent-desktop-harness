@@ -102,7 +102,7 @@ def test_agent_authored_robot_can_run_and_emit_standard_artifacts(tmp_path: Path
         encoding="utf-8",
     )
 
-    result = run_robot(source, output_dir=tmp_path / "out")
+    result = run_robot(source, output_dir=tmp_path / "out", output_root=tmp_path)
 
     assert result["ok"] is True
     assert result["source_author"] == "agent"
@@ -112,6 +112,7 @@ def test_agent_authored_robot_can_run_and_emit_standard_artifacts(tmp_path: Path
         "report.html",
         "adh-rpa-events.jsonl",
         "adh-rpa-run.json",
+        "adh-rpa-evidence.json",
     }
     events = (tmp_path / "out" / "adh-rpa-events.jsonl").read_text(encoding="utf-8")
     assert "robot.run.start" in events
@@ -120,6 +121,7 @@ def test_agent_authored_robot_can_run_and_emit_standard_artifacts(tmp_path: Path
     assert "robot.task.end" in events
     parsed = [json.loads(line) for line in events.splitlines()]
     assert all(event["status"] is None for event in parsed if event["event"].endswith(".start"))
+    assert all(event["event_id"].startswith("rpa-event-") for event in parsed)
 
 
 def test_failed_agent_keyword_emits_failure_evidence(tmp_path: Path) -> None:
@@ -129,12 +131,66 @@ def test_failed_agent_keyword_emits_failure_evidence(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    result = run_robot(source, output_dir=tmp_path / "out")
+    result = run_robot(source, output_dir=tmp_path / "out", output_root=tmp_path)
 
     assert result["ok"] is False
     events = (tmp_path / "out" / "adh-rpa-events.jsonl").read_text(encoding="utf-8")
     assert "robot.keyword.error" in events
     assert '"status": "FAIL"' in events
+    evidence = json.loads((tmp_path / "out" / "adh-rpa-evidence.json").read_text(encoding="utf-8"))
+    assert evidence["status"] == "failed"
+    assert evidence["partial_effects"] is False
+
+
+def test_variables_are_validated_against_workspace_schema(tmp_path: Path) -> None:
+    source = tmp_path / "task.robot"
+    source.write_text("*** Tasks ***\nValid\n    Log    hello\n", encoding="utf-8")
+    (tmp_path / "variables.schema.json").write_text(
+        json.dumps({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {"COUNT": {"type": "integer", "minimum": 1}},
+            "required": ["COUNT"],
+            "additionalProperties": False,
+        }),
+        encoding="utf-8",
+    )
+    variables = tmp_path / "variables.json"
+    variables.write_text('{"COUNT": 0}', encoding="utf-8")
+
+    result = validate_robot(source, variables=variables)
+
+    assert result["ok"] is False
+    assert result["issues"] == ["variables_schema_violation:COUNT:minimum"]
+
+
+def test_validator_dry_run_rejects_unknown_keyword_signature(tmp_path: Path) -> None:
+    source = tmp_path / "task.robot"
+    source.write_text(
+        "*** Tasks ***\nInvalid\n    Keyword That Does Not Exist    value\n",
+        encoding="utf-8",
+    )
+
+    result = validate_robot(source)
+
+    assert result["ok"] is False
+    assert result["issues"] == ["robot_dry_run_failed"]
+    assert result["diagnostics"]["robot_dry_run_exit_code"] != 0
+
+
+def test_run_rejects_output_outside_explicit_root(tmp_path: Path) -> None:
+    source = tmp_path / "task.robot"
+    source.write_text("*** Tasks ***\nValid\n    Log    hello\n", encoding="utf-8")
+
+    result = run_robot(
+        source,
+        output_dir=tmp_path.parent / "outside",
+        output_root=tmp_path,
+    )
+
+    assert result["ok"] is False
+    assert result["error"] == "validation_failed"
+    assert result["validation"]["issues"] == ["output_out_of_scope"]
 
 
 def test_web_alpha_uses_minimal_baidu_smoke_and_defers_input_forms() -> None:

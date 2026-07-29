@@ -60,9 +60,18 @@ TOOLS = (
         "name": "validate_rpa",
         "description": (
             "Validate agent-authored Robot Framework RPA source without rewriting it. "
+            "Optionally validates the run variables and authorized output scope. "
             "Returns stable validation issues and the resolved Robot source files."
         ),
-        "inputSchema": _schema({"path": {"type": "string", "minLength": 1}}, ["path"]),
+        "inputSchema": _schema(
+            {
+                "path": {"type": "string", "minLength": 1},
+                "variables": {"type": ["string", "null"]},
+                "output_dir": {"type": ["string", "null"]},
+                "output_root": {"type": ["string", "null"]},
+            },
+            ["path"],
+        ),
     },
     {
         "name": "run_rpa",
@@ -75,6 +84,7 @@ TOOLS = (
                 "path": {"type": "string", "minLength": 1},
                 "variables": {"type": ["string", "null"]},
                 "output_dir": {"type": ["string", "null"]},
+                "output_root": {"type": ["string", "null"]},
             },
             ["path"],
         ),
@@ -139,14 +149,24 @@ class MCPExecutionServer:
             if session_id == self.default_session_id:
                 self.default_session_id = None
         elif name == "validate_rpa":
-            structured = validate_robot(Path(str(arguments["path"])))
+            variables = arguments.get("variables")
+            output_dir = arguments.get("output_dir")
+            output_root = arguments.get("output_root")
+            structured = validate_robot(
+                Path(str(arguments["path"])),
+                variables=None if variables is None else Path(str(variables)),
+                output_dir=None if output_dir is None else Path(str(output_dir)),
+                output_root=None if output_root is None else Path(str(output_root)),
+            )
         else:
             variables = arguments.get("variables")
             output_dir = arguments.get("output_dir")
+            output_root = arguments.get("output_root")
             structured = run_robot(
                 Path(str(arguments["path"])),
                 variables=None if variables is None else Path(str(variables)),
                 output_dir=Path("out") if output_dir is None else Path(str(output_dir)),
+                output_root=None if output_root is None else Path(str(output_root)),
             )
         status = structured.get("status")
         image: dict[str, Any] | None = None
@@ -245,7 +265,16 @@ def _content_payload(
     if name == "close_session":
         return _selected(structured, "status", "session_id")
     if name == "validate_rpa":
-        return _selected(structured, "ok", "error", "issues", "path", "robot_files", "source_author")
+        return _selected(
+            structured,
+            "ok",
+            "error",
+            "issues",
+            "path",
+            "robot_files",
+            "source_author",
+            "diagnostics",
+        )
     if name == "run_rpa":
         return _selected(
             structured,
@@ -257,7 +286,13 @@ def _content_payload(
             "run_id",
             "path",
             "output_dir",
+            "output_root",
             "artifacts",
+            "completed_action_count",
+            "has_side_effects",
+            "partial_effects",
+            "failure_artifacts",
+            "cleanup",
             "stdout",
             "stderr",
         )

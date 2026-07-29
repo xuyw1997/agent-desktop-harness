@@ -1,13 +1,20 @@
 from __future__ import annotations
 
+import json
+
 from adh.robot import ADHLibrary
 from adh.sdk.models import (
+    ActionResult,
     AppRef,
+    ElementRef,
     ElementSummary,
     LaunchResult,
     Observation,
+    VerificationResult,
     WindowRef,
 )
+from adh.robot.runtime import RpaRunRecorder
+import adh.robot.runtime as robot_runtime
 
 
 WINDOW = WindowRef(app="msedge.exe", id="hwnd:1", title="百度一下", pid=42)
@@ -74,6 +81,8 @@ class FakeComputer:
         self.session_id = "session-1"
         self.observations = observations or [observation()]
         self.observe_calls: list[dict[str, bool]] = []
+        self.action_calls: list[tuple[str, object]] = []
+        self.windows = [WINDOW]
         self.closed = False
 
     def observe(self, window: WindowRef, **flags: bool) -> Observation:
@@ -85,6 +94,39 @@ class FakeComputer:
 
     def close(self) -> None:
         self.closed = True
+
+    def list_windows(self, app: object = None) -> list[WindowRef]:
+        return list(self.windows)
+
+    def press_key(self, window: WindowRef, **values: object) -> ActionResult:
+        self.action_calls.append(("press_key", values))
+        if values.get("keys") == ["ALT", "F4"]:
+            self.windows = [item for item in self.windows if item.id != window.id]
+        return ActionResult(ok=True)
+
+    def click(self, window: WindowRef, **values: object) -> ActionResult:
+        self.action_calls.append(("click", values))
+        return ActionResult(ok=True)
+
+    def double_click(self, window: WindowRef, **values: object) -> ActionResult:
+        self.action_calls.append(("double_click", values))
+        return ActionResult(ok=True)
+
+    def perform_secondary(self, window: WindowRef, **values: object) -> ActionResult:
+        self.action_calls.append(("perform_secondary", values))
+        return ActionResult(ok=True)
+
+    def scroll(self, window: WindowRef, **values: object) -> ActionResult:
+        self.action_calls.append(("scroll", values))
+        return ActionResult(ok=True)
+
+    def drag(self, window: WindowRef, **values: object) -> ActionResult:
+        self.action_calls.append(("drag", values))
+        return ActionResult(ok=True)
+
+    def verify(self, window: WindowRef, condition: object) -> VerificationResult:
+        self.action_calls.append(("verify", condition))
+        return VerificationResult(True, True, 1, "snapshot-1", 1, None)
 
     def list_apps(self) -> list[AppRef]:
         return [
@@ -157,3 +199,65 @@ def test_stop_session_is_idempotent() -> None:
     library.stop_adh_session()
 
     assert computer.closed is True
+
+
+def test_stop_session_closes_only_window_created_by_rpa() -> None:
+    computer = FakeComputer()
+    library = library_with(computer)
+
+    library.open_web_page("https://www.baidu.com/")
+    library.stop_adh_session()
+
+    assert computer.windows == []
+    assert computer.closed is True
+    assert ("press_key", {"keys": ["ALT", "F4"], "delivery": "foreground", "verify": "none"}) in computer.action_calls
+
+
+def test_library_exposes_remaining_computer_action_and_verify_keywords() -> None:
+    computer = FakeComputer()
+    library = library_with(computer)
+    element = ElementRef("snapshot-1", 8)
+
+    library.click_point(WINDOW, 10, 20)
+    library.double_click_element(WINDOW, element)
+    library.double_click_point(WINDOW, 20, 30)
+    library.perform_secondary_action(WINDOW, element, "invoke")
+    library.scroll(WINDOW, dy=120)
+    library.drag(WINDOW, 1, 2, 3, 4)
+    library.element_should_exist(WINDOW, "button", "百度一下")
+
+    assert [name for name, _ in computer.action_calls] == [
+        "click",
+        "double_click",
+        "double_click",
+        "perform_secondary",
+        "scroll",
+        "drag",
+        "verify",
+    ]
+
+
+def test_action_events_are_children_of_robot_keyword_and_report_partial_effects(
+    tmp_path,
+) -> None:
+    run = RpaRunRecorder(tmp_path / "events.jsonl", "run-1", tmp_path)
+    old = robot_runtime._RECORDER
+    robot_runtime._RECORDER = run
+    try:
+        computer = FakeComputer()
+        library = library_with(computer)
+        keyword_id = run.start_keyword("Click Element")
+        library.click_element(WINDOW, ElementRef("snapshot-1", 8))
+        run.end_keyword("Click Element", False)
+        run.finalize("failed")
+    finally:
+        robot_runtime._RECORDER = old
+
+    events = [json.loads(line) for line in (tmp_path / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+    action_start = next(item for item in events if item["event"] == "robot.action.start")
+    action_end = next(item for item in events if item["event"] == "robot.action.end")
+    assert action_start["parent_event_id"] == keyword_id
+    assert action_end["parent_event_id"] == action_start["event_id"]
+    evidence = json.loads((tmp_path / "adh-rpa-evidence.json").read_text(encoding="utf-8"))
+    assert evidence["completed_action_count"] == 1
+    assert evidence["partial_effects"] is True

@@ -117,7 +117,8 @@ def test_mcp_run_rpa_executes_robot_and_returns_reports(tmp_path: Path) -> None:
     output = tmp_path / "run"
 
     call = MCPExecutionServer(service()).call_tool(
-        "run_rpa", {"path": str(source), "output_dir": str(output)}
+        "run_rpa",
+        {"path": str(source), "output_dir": str(output), "output_root": str(tmp_path)},
     )
 
     assert call["isError"] is False
@@ -130,6 +131,7 @@ def test_mcp_run_rpa_executes_robot_and_returns_reports(tmp_path: Path) -> None:
         "report.html",
         "adh-rpa-events.jsonl",
         "adh-rpa-run.json",
+        "adh-rpa-evidence.json",
     }
 
 
