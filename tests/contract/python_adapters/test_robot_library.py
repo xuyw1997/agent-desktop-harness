@@ -100,7 +100,7 @@ class FakeComputer:
 
     def press_key(self, window: WindowRef, **values: object) -> ActionResult:
         self.action_calls.append(("press_key", values))
-        if values.get("keys") == ["ALT", "F4"]:
+        if values.get("key") == "Alt+F4":
             self.windows = [item for item in self.windows if item.id != window.id]
         return ActionResult(ok=True)
 
@@ -210,7 +210,10 @@ def test_stop_session_closes_only_window_created_by_rpa() -> None:
 
     assert computer.windows == []
     assert computer.closed is True
-    assert ("press_key", {"keys": ["ALT", "F4"], "delivery": "foreground", "verify": "none"}) in computer.action_calls
+    assert (
+        "press_key",
+        {"key": "Alt+F4", "delivery": "foreground", "verify": "none"},
+    ) in computer.action_calls
 
 
 def test_library_exposes_remaining_computer_action_and_verify_keywords() -> None:

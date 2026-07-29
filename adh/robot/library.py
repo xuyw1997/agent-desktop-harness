@@ -369,7 +369,12 @@ class ADHLibrary:
             self._run_action(
                 "Close Window",
                 window,
-                lambda: computer.press_key(window, keys=["ALT", "F4"], delivery="foreground", verify="none"),
+                lambda: computer.press_key(
+                    window,
+                    key="Alt+F4",
+                    delivery="foreground",
+                    verify="none",
+                ),
             )
             deadline = time.monotonic() + _seconds(timeout, 5.0)
             sleep_seconds = _seconds(interval, 0.2)
