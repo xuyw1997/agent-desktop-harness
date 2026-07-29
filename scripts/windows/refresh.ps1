@@ -14,6 +14,8 @@ $Staging = Join-Path $ProductRoot ("payload.staging-{0}" -f $PID)
 $Backup = Join-Path $ProductRoot ("payload.backup-{0}" -f $PID)
 $LogRoot = Join-Path $RepoRoot ".adh-work\logs"
 $LogPath = Join-Path $LogRoot "refresh.log"
+$BuildStdoutPath = Join-Path $LogRoot "refresh-build.stdout.log"
+$BuildStderrPath = Join-Path $LogRoot "refresh-build.stderr.log"
 
 function Assert-ProductChild([string]$Path) {
     $ResolvedProductRoot = (Resolve-Path -LiteralPath $ProductRoot).Path
@@ -27,13 +29,24 @@ function Assert-ProductChild([string]$Path) {
 New-Item -ItemType Directory -Force -Path $LogRoot | Out-Null
 Set-Content -LiteralPath $LogPath -Value ("ADH refresh {0}" -f (Get-Date -Format o))
 if (-not $SkipBuild) {
-    $PreviousErrorActionPreference = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    try {
-        & (Join-Path $PSScriptRoot "build.ps1") -Online:$Online *>> $LogPath
-        $BuildExitCode = $LASTEXITCODE
-    } finally {
-        $ErrorActionPreference = $PreviousErrorActionPreference
+    foreach ($BuildLog in @($BuildStdoutPath, $BuildStderrPath)) {
+        if (Test-Path -LiteralPath $BuildLog) { Remove-Item -LiteralPath $BuildLog -Force }
+    }
+    $BuildArguments = @(
+        "-NoProfile",
+        "-ExecutionPolicy", "Bypass",
+        "-File", (Join-Path $PSScriptRoot "build.ps1")
+    )
+    if ($Online) { $BuildArguments += "-Online" }
+    $BuildProcess = Start-Process -FilePath "powershell.exe" -ArgumentList $BuildArguments `
+        -NoNewWindow -Wait -PassThru `
+        -RedirectStandardOutput $BuildStdoutPath -RedirectStandardError $BuildStderrPath
+    $BuildExitCode = $BuildProcess.ExitCode
+    foreach ($BuildLog in @($BuildStdoutPath, $BuildStderrPath)) {
+        if (Test-Path -LiteralPath $BuildLog) {
+            Get-Content -LiteralPath $BuildLog | Add-Content -LiteralPath $LogPath
+            Remove-Item -LiteralPath $BuildLog -Force
+        }
     }
     if ($BuildExitCode -ne 0) { throw "ADH build/verify failed; see $LogPath" }
 }
