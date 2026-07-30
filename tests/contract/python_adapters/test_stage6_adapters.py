@@ -31,6 +31,7 @@ def test_mcp_inventory_includes_python_session_and_rpa_tools() -> None:
         "run_python",
         "reset_python",
         "close_session",
+        "init_rpa",
         "validate_rpa",
         "run_rpa",
     )
@@ -106,6 +107,42 @@ def test_mcp_validate_rpa_returns_structured_validation(tmp_path: Path) -> None:
     assert payload["ok"] is True
     assert payload["source_author"] == "agent"
     assert payload["robot_files"] == [str(source.resolve())]
+
+
+def test_mcp_init_rpa_matches_cli_scaffold_and_refuses_overwrite(tmp_path: Path) -> None:
+    workspace = tmp_path / "invoice"
+    server = MCPExecutionServer(service())
+
+    created = server.call_tool(
+        "init_rpa",
+        {"out": str(workspace), "name": "invoice"},
+    )
+
+    assert created["isError"] is False
+    payload = _json_content(created)
+    assert payload["ok"] is True
+    assert payload["out"] == str(workspace.resolve())
+    assert payload["name"] == "invoice"
+    assert payload["business_steps_generated"] is False
+    assert {Path(path).name for path in payload["created"]} == {
+        "README.md",
+        "defaults.yaml",
+        "task.robot",
+        "variables.schema.json",
+        "sample-input.json",
+    }
+
+    refused = server.call_tool(
+        "init_rpa",
+        {"out": str(workspace), "name": "invoice"},
+    )
+
+    assert refused["isError"] is True
+    assert _json_content(refused) == {
+        "ok": False,
+        "error": "workspace_not_empty",
+        "out": str(workspace.resolve()),
+    }
 
 
 def test_mcp_run_rpa_executes_robot_and_returns_reports(tmp_path: Path) -> None:

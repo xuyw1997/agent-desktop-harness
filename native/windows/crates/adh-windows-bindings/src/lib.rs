@@ -7,6 +7,7 @@ mod app_discovery;
 mod capture;
 mod coordinate;
 mod crash;
+mod display;
 mod hresult;
 mod input;
 mod job;
@@ -27,9 +28,10 @@ pub use action::{perform_uia_action, UiActionError, UiActionKind, UiActionResult
 pub use app_discovery::{
     discover_installed_apps, search_path_executable, AppLaunchKind, InstalledApp,
 };
-pub use capture::{capture_window_to_bmp, CaptureResult};
+pub use capture::{capture_display_to_bmp, capture_window_to_bmp, CaptureResult};
 pub use coordinate::{screen_rect_to_screenshot, NativeRect, PixelRect};
 pub use crash::{install_crash_handler, write_crash_evidence};
+pub use display::{display_for_window, enumerate_displays, resolve_display, DisplayInfo};
 pub use hresult::{HResult, WindowsError};
 pub use input::{
     ensure_foreground, input_desktop_available, send_key_tokens, send_mouse_click,
@@ -57,6 +59,6 @@ pub use session::{
 pub use signature::verify_authenticode;
 pub use uia::{read_control_tree, UiElement, UiSecondaryAction, UiTree};
 pub use windowing::{
-    activate_application, enumerate_windows, initialize_per_monitor_dpi_awareness, parse_window_id,
-    resolve_window, window_id, WindowInfo,
+    activate_application, enumerate_windows, foreground_window,
+    initialize_per_monitor_dpi_awareness, parse_window_id, resolve_window, window_id, WindowInfo,
 };

@@ -542,6 +542,7 @@ start_session
 run_python
 reset_python
 close_session
+init_rpa
 validate_rpa
 run_rpa
 ```

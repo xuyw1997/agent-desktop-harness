@@ -83,5 +83,5 @@ import 和工作区外访问由 agent host、OS 和企业 policy 控制。ADH �
 - reset 更换 worker 并清空 globals；
 - timeout 后 session 可恢复；
 - busy cell 不排队；
-- CLI 四个 session/Python 命令与 MCP 中的同名工具完全一致；MCP 另外提供复用 `adh rpa validate/run` 实现的 `validate_rpa` 和 `run_rpa`。
+- CLI 四个 session/Python 命令与 MCP 中的同名工具完全一致；MCP 另外提供复用 `adh rpa init/validate/run` 实现的 `init_rpa`、`validate_rpa` 和 `run_rpa`。
 - CLI/MCP 的 session、cell、result 和 event schema 一致。

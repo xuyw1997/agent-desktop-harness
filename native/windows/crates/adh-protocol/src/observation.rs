@@ -27,6 +27,7 @@ pub struct Rect {
 #[serde(rename_all = "snake_case")]
 pub enum CoordinateSpace {
     WindowScreenshot,
+    DisplayScreenshot,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -36,6 +37,36 @@ pub struct ScreenInfo {
     pub height: u32,
     pub scale: f64,
     pub window_origin: Option<Point>,
+    #[serde(default)]
+    pub display_origin: Option<Point>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct DisplayRef {
+    pub id: String,
+    pub name: String,
+    pub primary: bool,
+    pub bounds: Rect,
+    pub work_area: Rect,
+    pub scale: f64,
+    pub topology_generation: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct DesktopRegion {
+    pub display: DisplayRef,
+    pub rect: Rect,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct DesktopObservation {
+    pub session_id: String,
+    pub snapshot_id: String,
+    pub platform: Platform,
+    pub display: DisplayRef,
+    pub screen: ScreenInfo,
+    #[serde(default)]
+    pub artifacts: Vec<ArtifactRef>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

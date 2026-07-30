@@ -54,17 +54,65 @@ class Rect(ModelMixin):
 
 @dataclass(frozen=True)
 class ScreenInfo(ModelMixin):
-    coordinate_space: Literal["window_screenshot"]
+    coordinate_space: Literal["window_screenshot", "display_screenshot"]
     width: int
     height: int
     scale: float
     window_origin: Point | None
+    display_origin: Point | None = None
 
     def __post_init__(self) -> None:
-        if self.coordinate_space != "window_screenshot":
-            raise ValueError("coordinate_space must be 'window_screenshot'")
+        _require_literal("coordinate_space", self.coordinate_space, ("window_screenshot", "display_screenshot"))
         if self.width < 0 or self.height < 0:
             raise ValueError("screen dimensions cannot be negative")
+        if self.coordinate_space == "window_screenshot" and self.display_origin is not None:
+            raise ValueError("window screenshots cannot have display_origin")
+        if self.coordinate_space == "display_screenshot" and self.window_origin is not None:
+            raise ValueError("display screenshots cannot have window_origin")
+
+
+@dataclass(frozen=True)
+class DisplayRef(ModelMixin):
+    id: str
+    name: str
+    primary: bool
+    bounds: Rect
+    work_area: Rect
+    scale: float
+    topology_generation: str
+
+    def __post_init__(self) -> None:
+        if not self.id or not self.topology_generation:
+            raise ValueError("display identity cannot be empty")
+        if self.bounds.width <= 0 or self.bounds.height <= 0:
+            raise ValueError("display bounds must be positive")
+        if self.scale <= 0:
+            raise ValueError("display scale must be positive")
+
+
+@dataclass(frozen=True)
+class DesktopRegion(ModelMixin):
+    display: DisplayRef
+    rect: Rect
+
+    def __post_init__(self) -> None:
+        if self.rect.width <= 0 or self.rect.height <= 0:
+            raise ValueError("desktop region must be positive")
+
+
+@dataclass(frozen=True)
+class DesktopObservation(ModelMixin):
+    session_id: str
+    snapshot_id: str
+    platform: Platform
+    display: DisplayRef
+    screen: ScreenInfo
+    artifacts: tuple[ArtifactRef, ...]
+
+    def __post_init__(self) -> None:
+        _require_literal("platform", self.platform, ("windows", "macos"))
+        if self.screen.coordinate_space != "display_screenshot":
+            raise ValueError("desktop observation requires display_screenshot coordinates")
 
 
 @dataclass(frozen=True)

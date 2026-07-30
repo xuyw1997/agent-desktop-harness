@@ -15,8 +15,8 @@ use windows::Win32::UI::Shell::{
     ApplicationActivationManager, IApplicationActivationManager, ACTIVATEOPTIONS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
 };
 
 use crate::NativeRect;
@@ -75,6 +75,17 @@ pub fn resolve_window(id: &str) -> io::Result<WindowInfo> {
     let raw = parse_window_id(id)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid window id"))?;
     window_info(HWND(raw as *mut _))
+}
+
+pub fn foreground_window() -> io::Result<WindowInfo> {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "foreground window is unavailable",
+        ));
+    }
+    window_info(hwnd)
 }
 
 pub fn activate_application(aumid: &str, arguments: &[String]) -> io::Result<u32> {

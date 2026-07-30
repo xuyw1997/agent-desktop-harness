@@ -4,19 +4,25 @@
   "methods": [
     {"name": "connect", "readiness": "ready", "capability": "session.connect"},
     {"name": "list_apps", "readiness": "ready", "capability": "windows.apps.list"},
+    {"name": "list_displays", "readiness": "ready", "capability": "windows.monitors.list"},
+    {"name": "get_display", "readiness": "ready", "capability": "windows.monitors.get"},
     {"name": "list_windows", "readiness": "ready", "capability": "windows.windows.list"},
     {"name": "get_window", "readiness": "ready", "capability": "windows.windows.get"},
     {"name": "launch_app", "readiness": "ready", "capability": "windows.launch_app"},
     {"name": "focus_window", "readiness": "ready", "capability": "windows.focus_window"},
     {"name": "observe", "readiness": "ready", "capability": "windows.observe"},
+    {"name": "observe_desktop", "readiness": "ready", "capability": "windows.screenshot.display"},
+    {"name": "project_to_desktop", "readiness": "ready", "capability": "windows.coordinates.project_to_display"},
     {"name": "click", "readiness": "ready", "capability": "windows.click"},
     {"name": "double_click", "readiness": "ready", "capability": "windows.double_click"},
     {"name": "perform_secondary", "readiness": "ready", "capability": "windows.perform_secondary"},
     {"name": "type_text", "readiness": "ready", "capability": "windows.type_text"},
     {"name": "set_value", "readiness": "ready", "capability": "windows.set_value"},
     {"name": "press_key", "readiness": "ready", "capability": "windows.key_press"},
+    {"name": "press_global_key", "readiness": "ready", "capability": "windows.global_key_press"},
     {"name": "scroll", "readiness": "ready", "capability": "windows.scroll"},
     {"name": "drag", "readiness": "ready", "capability": "windows.drag"},
+    {"name": "drag_desktop", "readiness": "ready", "capability": "windows.desktop_drag"},
     {"name": "verify", "readiness": "ready", "capability": "windows.verify"}
   ],
   "options": {
@@ -32,6 +38,8 @@
       "press_key.input": ["key", "keys"],
       "scroll.target": ["element", "point", "window_center"],
       "drag.target": ["point_pair"],
+      "drag_desktop.target": ["display_point_pair"],
+      "press_global_key.guard": ["current_foreground", "expected_foreground"],
       "verify.condition": ["text_visible", "tree_contains", "window_title_contains", "element_exists", "element_enabled", "element_focused"]
     },
     "unavailable": {

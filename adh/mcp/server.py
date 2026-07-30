@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from adh.python_runtime import PythonExecutionService
-from adh.rpa import run_robot, validate_robot
+from adh.rpa import init_rpa_workspace, run_robot, validate_robot
 from adh.sdk.errors import ADHError, SESSION_NOT_FOUND
 
 from .image_content import image_content_for_result
@@ -17,6 +17,7 @@ TOOL_NAMES = (
     "run_python",
     "reset_python",
     "close_session",
+    "init_rpa",
     "validate_rpa",
     "run_rpa",
 )
@@ -56,6 +57,25 @@ TOOLS = (
     },
     {"name": "reset_python", "description": "Reset the trusted worker globals for a session.", "inputSchema": _schema({"session_id": {"type": ["string", "null"]}})},
     {"name": "close_session", "description": "Close an idle ADH session.", "inputSchema": _schema({"session_id": {"type": ["string", "null"]}})},
+    {
+        "name": "init_rpa",
+        "description": (
+            "Create the same neutral agent-authored RPA workspace scaffold as `adh rpa init`. "
+            "The destination must be absent or empty; existing agent source is never overwritten, "
+            "and no business steps are generated."
+        ),
+        "inputSchema": _schema(
+            {
+                "out": {"type": "string", "minLength": 1},
+                "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+                },
+            },
+            ["out", "name"],
+        ),
+    },
     {
         "name": "validate_rpa",
         "description": (
@@ -114,7 +134,7 @@ class MCPExecutionServer:
                         "and session_id only when isolation or parallel sessions are needed. Emit only compact "
                         "task-relevant values, and close_session when finished. "
                         "run_python returns compact JSON as text content and may append one screenshot as image content. "
-                        "Use validate_rpa and run_rpa for reusable agent-authored Robot Framework workflows."
+                        "Use init_rpa, validate_rpa, and run_rpa for reusable agent-authored Robot Framework workflows."
                     ),
                 }
             elif method == "ping":
@@ -148,6 +168,11 @@ class MCPExecutionServer:
             structured = self.service.close_session(session_id)
             if session_id == self.default_session_id:
                 self.default_session_id = None
+        elif name == "init_rpa":
+            structured = init_rpa_workspace(
+                Path(str(arguments["out"])),
+                str(arguments["name"]),
+            )
         elif name == "validate_rpa":
             variables = arguments.get("variables")
             output_dir = arguments.get("output_dir")
@@ -194,7 +219,10 @@ class MCPExecutionServer:
             "content": content,
             "isError": bool(
                 (name == "run_python" and status != "ok")
-                or (name in {"validate_rpa", "run_rpa"} and structured.get("ok") is not True)
+                or (
+                    name in {"init_rpa", "validate_rpa", "run_rpa"}
+                    and structured.get("ok") is not True
+                )
             ),
         }
 
@@ -264,6 +292,16 @@ def _content_payload(
         return _selected(structured, "status", "session_id", "worker_generation")
     if name == "close_session":
         return _selected(structured, "status", "session_id")
+    if name == "init_rpa":
+        return _selected(
+            structured,
+            "ok",
+            "error",
+            "out",
+            "name",
+            "created",
+            "business_steps_generated",
+        )
     if name == "validate_rpa":
         return _selected(
             structured,

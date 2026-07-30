@@ -542,7 +542,7 @@ mod tests {
         let public_api = &report.platform_details["public_api"];
         assert_eq!(
             public_api["ready_methods"].as_array().map(Vec::len),
-            Some(16)
+            Some(22)
         );
         assert_eq!(
             report.platform_details["python_execution"]["worker_ready"],

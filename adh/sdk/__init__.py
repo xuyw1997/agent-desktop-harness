@@ -8,6 +8,9 @@ from .models import (
     CloseSessionResult,
     DoctorIssue,
     DoctorReport,
+    DesktopObservation,
+    DesktopRegion,
+    DisplayRef,
     ElementRef,
     ElementSummary,
     EmitItem,
@@ -41,7 +44,8 @@ def __getattr__(name: str):
 
 __all__ = [
     "ADHActionError", "ADHError", "ActionResult", "AppRef", "ArtifactRef", "CellRequest",
-    "CellResult", "CloseSessionResult", "Computer", "DoctorIssue", "DoctorReport", "ElementRef",
+    "CellResult", "CloseSessionResult", "Computer", "DesktopObservation", "DesktopRegion",
+    "DisplayRef", "DoctorIssue", "DoctorReport", "ElementRef",
     "ElementSummary", "EmitItem", "ErrorInfo", "InstallIdentity", "LaunchResult", "Observation",
     "Point", "Rect", "ResetResult", "ScreenInfo", "SecondaryAction", "SessionInfo",
     "SessionLeaseResult",

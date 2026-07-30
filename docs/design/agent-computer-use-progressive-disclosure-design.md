@@ -48,7 +48,7 @@ ephemeral 或嵌套 `python session` 命令面。
 
 ## 3. Skill 披露层级
 
-入口 `skills/adh/SKILL.md` 只教授基本循环、六个 MCP tool、CLI fallback 和
+入口 `skills/adh/SKILL.md` 只教授基本循环、七个 MCP tool、CLI fallback 和
 host confirmation 边界。需要时再读取：
 
 - `references/api.md`：Computer SDK、selector、结果和 CLI/MCP 会话合同；

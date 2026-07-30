@@ -1,4 +1,4 @@
-"""MCP adapter for ADH's four code-first execution tools."""
+"""MCP adapter for ADH's code-first execution and RPA tools."""
 
 from .server import MCPExecutionServer, TOOL_NAMES
 

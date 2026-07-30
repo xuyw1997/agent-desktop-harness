@@ -13,6 +13,8 @@ from .models import (
     CellResult,
     DoctorIssue,
     DoctorReport,
+    DesktopObservation,
+    DisplayRef,
     ElementRef,
     ElementSummary,
     EmitItem,
@@ -180,6 +182,18 @@ def window_ref(value: Mapping[str, Any]) -> WindowRef:
     )
 
 
+def display_ref(value: Mapping[str, Any]) -> DisplayRef:
+    return DisplayRef(
+        id=str(value["id"]),
+        name=str(value["name"]),
+        primary=bool(value["primary"]),
+        bounds=rect(_object(value["bounds"], "display.bounds")),
+        work_area=rect(_object(value["work_area"], "display.work_area")),
+        scale=float(value["scale"]),
+        topology_generation=str(value["topology_generation"]),
+    )
+
+
 def app_ref(value: Mapping[str, Any]) -> AppRef:
     return AppRef(
         id=str(value["id"]), name=str(value["name"]), platform=value["platform"],
@@ -221,6 +235,10 @@ def observation(value: Mapping[str, Any]) -> Observation:
             coordinate_space=raw_screen["coordinate_space"], width=int(raw_screen["width"]),
             height=int(raw_screen["height"]), scale=float(raw_screen["scale"]),
             window_origin=point(_object(raw_origin, "screen.window_origin")) if raw_origin is not None else None,
+            display_origin=(
+                point(_object(raw_screen["display_origin"], "screen.display_origin"))
+                if raw_screen.get("display_origin") is not None else None
+            ),
         )
     return Observation(
         session_id=str(value["session_id"]), snapshot_id=str(value["snapshot_id"]),
@@ -234,6 +252,31 @@ def observation(value: Mapping[str, Any]) -> Observation:
             None if value.get("structure_stable") is None else bool(value["structure_stable"])
         ),
         capture_attempts=int(value.get("capture_attempts", 0)),
+    )
+
+
+def desktop_observation(value: Mapping[str, Any]) -> DesktopObservation:
+    raw_screen = _object(value["screen"], "desktop_observation.screen")
+    raw_origin = raw_screen.get("display_origin")
+    return DesktopObservation(
+        session_id=str(value["session_id"]),
+        snapshot_id=str(value["snapshot_id"]),
+        platform=value["platform"],
+        display=display_ref(_object(value["display"], "desktop_observation.display")),
+        screen=ScreenInfo(
+            coordinate_space=raw_screen["coordinate_space"],
+            width=int(raw_screen["width"]),
+            height=int(raw_screen["height"]),
+            scale=float(raw_screen["scale"]),
+            window_origin=None,
+            display_origin=(
+                point(_object(raw_origin, "screen.display_origin"))
+                if raw_origin is not None else None
+            ),
+        ),
+        artifacts=tuple(
+            artifact_ref(_object(item, "artifact")) for item in value.get("artifacts", [])
+        ),
     )
 
 
@@ -351,7 +394,8 @@ def doctor_report(value: Mapping[str, Any]) -> DoctorReport:
 
 __all__ = [
     "ProtocolDecodeError", "RequestEnvelope", "ResponseEnvelope", "VersionIdentity", "decode_json",
-    "decode_request", "decode_response", "encode_json", "observation", "cell_request", "cell_result",
+    "decode_request", "decode_response", "encode_json", "observation", "desktop_observation",
+    "display_ref", "cell_request", "cell_result",
     "worker_capability_context", "worker_cell_request", "worker_child_request", "worker_child_result",
     "session_info", "session_lease_result", "doctor_report",
 ]

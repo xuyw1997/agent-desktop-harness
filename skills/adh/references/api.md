@@ -7,19 +7,25 @@ The Windows x64 alpha supports these synchronous methods:
 ```python
 Computer.connect(*, session_id=None) -> Computer
 computer.list_apps() -> list[AppRef]
+computer.list_displays() -> list[DisplayRef]
+computer.get_display(display=None, *, primary=False, window=None) -> DisplayRef
 computer.list_windows(app=None) -> list[WindowRef]
 computer.get_window(window=None, *, app=None, title_contains=None, pid=None) -> WindowRef
 computer.launch_app(app=None, *, bundle_id=None, aumid=None, args=None, wait_for_window=10.0) -> LaunchResult
 computer.focus_window(window) -> ActionResult
 computer.observe(window, *, include_screenshot=True, include_tree=True, include_actions=False) -> Observation
+computer.observe_desktop(display) -> DesktopObservation
+computer.project_to_desktop(window_observation, rect) -> DesktopRegion
 computer.click(window, *, element=None, at=None, delivery="auto", verify="auto") -> ActionResult
 computer.double_click(window, *, element=None, at=None, delivery="auto", verify="auto") -> ActionResult
 computer.perform_secondary(window, *, element, action, delivery="auto", verify="auto") -> ActionResult
 computer.type_text(window, text, *, element=None, delivery="auto", verify="auto") -> ActionResult
 computer.set_value(window, value, *, element, delivery="auto", verify="auto") -> ActionResult
 computer.press_key(window, key=None, *, keys=None, delivery="auto", verify="auto") -> ActionResult
+computer.press_global_key(key, *, expected_foreground=None) -> ActionResult
 computer.scroll(window, *, dy=0, dx=0, element=None, at=None, delivery="auto") -> ActionResult
 computer.drag(window, *, start, end, delivery="auto", verify="auto") -> ActionResult
+computer.drag_desktop(observation, *, start, end) -> ActionResult
 computer.verify(window, condition) -> VerificationResult
 ```
 
@@ -45,6 +51,33 @@ Ready option values are:
 - key input: exactly one of `key` or `keys`.
 - scroll target: at most one of `element` or `at`; neither means window center.
 - drag target: distinct screenshot-relative `start` and `end` points.
+- desktop drag target: distinct points in one `DesktopObservation` using that
+  display screenshot's local pixel coordinates.
+
+For a system overlay without a stable `WindowRef`, enumerate or resolve the
+display, capture it, then perform desktop input:
+
+```python
+import time
+
+display = computer.get_display(window=window)
+before = computer.observe(window)
+region = computer.project_to_desktop(before, element_bounds)
+computer.press_global_key("Win+Shift+T", expected_foreground=window)
+time.sleep(0.3)
+desktop = computer.observe_desktop(display)
+computer.drag_desktop(
+    desktop,
+    start=(region.rect.x, region.rect.y),
+    end=(region.rect.x + region.rect.width - 1, region.rect.y + region.rect.height - 1),
+)
+```
+
+`DisplayRef.topology_generation` detects display removal or rearrangement.
+Desktop points are local actual pixels starting at `(0, 0)` for the selected
+display; do not add virtual-screen origins or apply DPI scaling. Regions that
+span displays fail instead of being clipped. Use bounded `time.sleep()` plus
+fresh desktop observations when an overlay may still be loading.
 
 `observe(include_actions=True)` requires `include_tree=True`. Background
 delivery, explicit tree verification, and screenshot verification remain
@@ -84,15 +117,23 @@ the selector instead of choosing an arbitrary candidate.
 
 ## MCP tools
 
-ADH exposes only four MCP tools:
+ADH exposes only seven MCP tools:
 
 - `start_session({})`
 - `run_python({code, session_id?, timeout_ms?})`
 - `reset_python({session_id?})`
 - `close_session({session_id?})`
+- `init_rpa({out, name})`
+- `validate_rpa({path, variables?, output_dir?, output_root?})`
+- `run_rpa({path, variables?, output_dir?, output_root?})`
 
 `start_session` is optional. Without `session_id`, `run_python` reuses the
 connection-default session or creates one when none is live.
+
+`init_rpa` uses the same neutral scaffold implementation as `adh rpa init`.
+The destination must be absent or empty; it never overwrites agent source or
+generates business steps. `validate_rpa` and `run_rpa` likewise share their
+implementation and structured results with the corresponding CLI commands.
 
 Each tool returns compact JSON in a text content block; ADH does not duplicate
 the result in `structuredContent`. `run_python` always includes `status` and
@@ -114,7 +155,7 @@ projection/filter; do not retry the same broad emit.
 
 ## CLI-only execution
 
-Use the CLI only when the six host-managed MCP tools are unavailable and
+Use the CLI only when the seven host-managed MCP tools are unavailable and
 `platform-diagnostics.md` confirms the installed CLI path is appropriate. Its
 execution command names are identical to MCP:
 
@@ -154,7 +195,9 @@ Discovery and environment problems raise `ADHError`; desktop action failures
 raise `ADHActionError`. Inspect `exc.info.code`, `message`, `recovery`,
 `retryable`, and `details` when explicitly handling an alternate path.
 
-Common codes include `window_not_found`, `window_ambiguous`, `stale_element`,
+Common codes include `window_not_found`, `window_ambiguous`, `display_not_found`,
+`stale_display_topology`, `desktop_point_out_of_bounds`, `cross_display_region`,
+`foreground_mismatch`, `stale_element`,
 `selector_not_found`, `ambiguous_selector`, `policy_denied`, `desktop_locked`,
 `capture_unavailable`, `timeout`, `daemon_unavailable`, `driver_unavailable`,
 and `session_busy`.

@@ -1,6 +1,6 @@
 ---
 name: adh
-description: Control real Windows desktop applications with the ADH trusted-Python Computer SDK over four MCP tools or the ADH CLI. Use to discover, launch, or focus apps; observe screenshots and accessibility; click, type, set values, press keys, scroll, drag, or verify UI state; diagnose ADH readiness; or author and debug a reusable RPA workflow.
+description: Control real Windows desktop applications with the ADH trusted-Python Computer SDK over seven MCP tools or the ADH CLI. Use to discover, launch, or focus apps; observe windows or displays; click, type, set values, press window or global keys, scroll, drag windows or desktop overlays, or verify UI state; diagnose ADH readiness; or author and debug a reusable RPA workflow.
 ---
 
 # ADH Computer Use
@@ -25,7 +25,7 @@ Read only the reference needed for the current task:
 
 ## Initialize
 
-Prefer the six host-managed MCP tools when they are available. Call
+Prefer the seven host-managed MCP tools when they are available. Call
 `run_python` with Python code; each cell already provides `computer`, `session`,
 and `emit`. Omit `session_id` for sequential work so ADH creates or reuses the
 connection-default session. Use explicit `start_session` plus `session_id` only
@@ -55,8 +55,8 @@ If the MCP tools are unavailable, read `references/platform-diagnostics.md`
 before using the CLI fallback. Do not route a desktop workflow through a shell
 CLI when host-managed ADH MCP tools are already loaded.
 
-For reusable Robot Framework workflows, use `validate_rpa` and `run_rpa`
-instead of invoking `adh rpa validate/run` through the shell. Read
+For reusable Robot Framework workflows, use `init_rpa`, `validate_rpa`, and
+`run_rpa` instead of invoking `adh rpa init/validate/run` through the shell. Read
 `references/rpa-authoring.md` before authoring or debugging the workflow.
 
 ## Core loop
@@ -67,6 +67,12 @@ instead of invoking `adh rpa validate/run` through the shell. Read
 4. Perform a short, coherent action sequence.
 5. Observe again when the action may have changed the UI and fresh evidence is
    needed to continue or verify success.
+
+For a system overlay without a stable `WindowRef`, read `references/api.md` and
+use display discovery, `observe_desktop`, `press_global_key`, and
+`drag_desktop`. Keep all pointer coordinates bound to the selected display
+screenshot; do not calculate Windows virtual-screen or DPI-adjusted coordinates
+yourself.
 
 On failure, timeout, or `partial_effects=true`, do not rerun the whole cell.
 If the UI may have changed, observe its actual state. Otherwise reuse the

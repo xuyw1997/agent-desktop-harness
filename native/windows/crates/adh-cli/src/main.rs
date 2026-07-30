@@ -402,6 +402,8 @@ fn handle_windows(arguments: &[std::ffi::OsString]) -> Result<Value, CliFailure>
                 "requires_admin": false
             }))
         }
+        Some("repair-path") => installer::repair_current_install_path()
+            .map_err(|error| CliFailure::new("install_path_update_failed", error)),
         _ => Err(CliFailure::new(
             "invalid_argument",
             "unknown Windows command",

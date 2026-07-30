@@ -34,7 +34,7 @@ Stage 13 的当前 web gate 只要求打开百度、输入参数化关键词、�
 
 ## 3. 前置能力
 
-- `ADHLibrary`、fixed Robot runner/listener、validator，以及 MCP `validate_rpa` / `run_rpa`；
+- `ADHLibrary`、fixed Robot runner/listener、validator，以及 MCP `init_rpa` / `validate_rpa` / `run_rpa`；
 - 可见 Edge attach、导航和 DOM/accessibility observation；
 - 基于 label/name/role 的 fresh semantic selector；
 - web `set value`、`click` 和提交后的状态验证；

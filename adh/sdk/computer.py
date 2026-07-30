@@ -13,16 +13,20 @@ from .errors import ADHActionError, ADHError, ErrorInfo
 from .models import (
     ActionResult,
     AppRef,
+    DesktopObservation,
+    DesktopRegion,
+    DisplayRef,
     ElementRef,
     JSONValue,
     LaunchResult,
     Observation,
     Point,
+    Rect,
     VerificationResult,
     WindowId,
     WindowRef,
 )
-from .protocol import app_ref, error_info, observation, window_ref
+from .protocol import app_ref, desktop_observation, display_ref, error_info, observation, window_ref
 
 PointLike: TypeAlias = Point | tuple[float, float]
 
@@ -111,6 +115,32 @@ class Computer:
             raise ADHError(ErrorInfo("protocol_error", "list_apps result must be an array.", "restart_daemon", True, {}))
         return [app_ref(_object(item, "app")) for item in result]
 
+    def list_displays(self) -> list[DisplayRef]:
+        result = self._call("list_displays")
+        if not isinstance(result, list):
+            raise ADHError(ErrorInfo(
+                "protocol_error", "list_displays result must be an array.",
+                "restart_daemon", True, {},
+            ))
+        return [display_ref(_object(item, "display")) for item in result]
+
+    def get_display(
+        self,
+        display: DisplayRef | str | None = None,
+        *,
+        primary: bool = False,
+        window: WindowRef | None = None,
+    ) -> DisplayRef:
+        selectors = sum((display is not None, primary, window is not None))
+        if selectors != 1:
+            raise ValueError("exactly one of display, primary=True, or window is required")
+        result = self._call("get_display", {
+            "display_id": display.id if isinstance(display, DisplayRef) else display,
+            "window_id": None if window is None else window.id,
+            "primary": primary,
+        })
+        return display_ref(_object(result, "get_display"))
+
     def list_windows(self, app: AppRef | str | None = None) -> list[WindowRef]:
         result = self._call("list_windows", {"app": app.id if isinstance(app, AppRef) else app})
         if not isinstance(result, list):
@@ -188,6 +218,53 @@ class Computer:
             "include_tree": include_tree, "include_actions": include_actions,
         })
         return observation(_object(result, "observe"))
+
+    def observe_desktop(self, display: DisplayRef) -> DesktopObservation:
+        if not isinstance(display, DisplayRef):
+            raise TypeError("display must be a DisplayRef")
+        result = self._call("observe_desktop", {"display": display.model_dump()})
+        return desktop_observation(_object(result, "observe_desktop"))
+
+    def project_to_desktop(self, window_observation: Observation, rect: Rect) -> DesktopRegion:
+        if not isinstance(window_observation, Observation):
+            raise TypeError("window_observation must be an Observation")
+        if not isinstance(rect, Rect):
+            raise TypeError("rect must be a Rect")
+        if rect.width <= 0 or rect.height <= 0:
+            raise ValueError("rect dimensions must be positive")
+        screen = window_observation.screen
+        if screen is None or screen.coordinate_space != "window_screenshot" or screen.window_origin is None:
+            raise ValueError("window observation must include a screenshot and window origin")
+        absolute = Rect(
+            x=screen.window_origin.x + rect.x,
+            y=screen.window_origin.y + rect.y,
+            width=rect.width,
+            height=rect.height,
+        )
+        matches = [
+            display for display in self.list_displays()
+            if _contains(display.bounds, absolute)
+        ]
+        if len(matches) != 1:
+            raise ADHError(ErrorInfo(
+                code="cross_display_region",
+                message=(
+                    "The projected region does not fit within exactly one current display."
+                ),
+                recovery="move_window_to_one_display_and_observe_again",
+                retryable=True,
+                details={"candidate_count": len(matches), "absolute_rect": absolute.model_dump()},
+            ))
+        display = matches[0]
+        return DesktopRegion(
+            display=display,
+            rect=Rect(
+                x=absolute.x - display.bounds.x,
+                y=absolute.y - display.bounds.y,
+                width=absolute.width,
+                height=absolute.height,
+            ),
+        )
 
     @staticmethod
     def _point(value: PointLike | None) -> dict[str, JSONValue] | None:
@@ -306,6 +383,23 @@ class Computer:
                                           "keys": list(keys) if keys is not None else None,
                                           "delivery": delivery, "verify": verify})
 
+    def press_global_key(
+        self,
+        key: str,
+        *,
+        expected_foreground: WindowRef | None = None,
+    ) -> ActionResult:
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("key must be a non-empty string")
+        if expected_foreground is not None and not isinstance(expected_foreground, WindowRef):
+            raise TypeError("expected_foreground must be a WindowRef")
+        return self._action("press_global_key", {
+            "key": key,
+            "expected_foreground": (
+                None if expected_foreground is None else expected_foreground.model_dump()
+            ),
+        })
+
     def scroll(self, window: WindowRef, *, dy: float = 0, dx: float = 0, element: ElementRef | None = None,
                at: PointLike | None = None, delivery: str = "auto") -> ActionResult:
         if dy == 0 and dx == 0:
@@ -335,6 +429,32 @@ class Computer:
             "delivery": delivery, "verify": verify,
         })
 
+    def drag_desktop(
+        self,
+        observation: DesktopObservation,
+        *,
+        start: PointLike,
+        end: PointLike,
+    ) -> ActionResult:
+        if not isinstance(observation, DesktopObservation):
+            raise TypeError("observation must be a DesktopObservation")
+        start_value = self._point(start)
+        end_value = self._point(end)
+        if start_value == end_value:
+            raise ValueError("drag start and end must differ")
+        assert start_value is not None and end_value is not None
+        for name, point_value in (("start", start_value), ("end", end_value)):
+            if not (
+                0 <= float(point_value["x"]) < observation.screen.width
+                and 0 <= float(point_value["y"]) < observation.screen.height
+            ):
+                raise ValueError(f"{name} lies outside the desktop observation")
+        return self._action("drag_desktop", {
+            "display": observation.display.model_dump(),
+            "start": start_value,
+            "end": end_value,
+        })
+
     def verify(self, window: WindowRef, condition: Mapping[str, JSONValue]) -> VerificationResult:
         if not isinstance(condition, Mapping) or len(condition) != 1:
             raise ValueError("condition must contain exactly one verification condition")
@@ -356,7 +476,17 @@ class Computer:
 
 
 assert READY_METHODS == frozenset({
-    "connect", "list_apps", "list_windows", "get_window", "launch_app", "observe",
+    "connect", "list_apps", "list_displays", "get_display", "list_windows", "get_window",
+    "launch_app", "observe", "observe_desktop", "project_to_desktop",
     "focus_window", "click", "double_click", "perform_secondary", "type_text",
-    "set_value", "press_key", "scroll", "drag", "verify",
+    "set_value", "press_key", "press_global_key", "scroll", "drag", "drag_desktop", "verify",
 }), "generated Windows readiness inventory drifted from the public Computer surface"
+
+
+def _contains(container: Rect, child: Rect) -> bool:
+    return (
+        child.x >= container.x
+        and child.y >= container.y
+        and child.x + child.width <= container.x + container.width
+        and child.y + child.height <= container.y + container.height
+    )

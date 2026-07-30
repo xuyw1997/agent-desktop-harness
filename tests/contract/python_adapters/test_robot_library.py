@@ -6,10 +6,16 @@ from adh.robot import ADHLibrary
 from adh.sdk.models import (
     ActionResult,
     AppRef,
+    DesktopObservation,
+    DesktopRegion,
+    DisplayRef,
     ElementRef,
     ElementSummary,
     LaunchResult,
     Observation,
+    Point,
+    Rect,
+    ScreenInfo,
     VerificationResult,
     WindowRef,
 )
@@ -18,6 +24,23 @@ import adh.robot.runtime as robot_runtime
 
 
 WINDOW = WindowRef(app="msedge.exe", id="hwnd:1", title="百度一下", pid=42)
+DISPLAY = DisplayRef(
+    id="display:primary",
+    name=r"\\.\DISPLAY1",
+    primary=True,
+    bounds=Rect(0, 0, 1920, 1080),
+    work_area=Rect(0, 0, 1920, 1040),
+    scale=1.0,
+    topology_generation="topology:test",
+)
+DESKTOP = DesktopObservation(
+    session_id="session-1",
+    snapshot_id="desktop-1",
+    platform="windows",
+    display=DISPLAY,
+    screen=ScreenInfo("display_screenshot", 1920, 1080, 1.0, None, Point(0, 0)),
+    artifacts=(),
+)
 
 
 def observation(*, ready: bool = True) -> Observation:
@@ -98,10 +121,29 @@ class FakeComputer:
     def list_windows(self, app: object = None) -> list[WindowRef]:
         return list(self.windows)
 
+    def list_displays(self) -> list[DisplayRef]:
+        return [DISPLAY]
+
+    def get_display(self, display=None, *, primary=False, window=None) -> DisplayRef:
+        del display, primary, window
+        return DISPLAY
+
+    def observe_desktop(self, display: DisplayRef) -> DesktopObservation:
+        assert display == DISPLAY
+        return DESKTOP
+
+    def project_to_desktop(self, window_observation: Observation, rect: Rect) -> DesktopRegion:
+        del window_observation
+        return DesktopRegion(DISPLAY, rect)
+
     def press_key(self, window: WindowRef, **values: object) -> ActionResult:
         self.action_calls.append(("press_key", values))
         if values.get("key") == "Alt+F4":
             self.windows = [item for item in self.windows if item.id != window.id]
+        return ActionResult(ok=True)
+
+    def press_global_key(self, key: str, **values: object) -> ActionResult:
+        self.action_calls.append(("press_global_key", {"key": key, **values}))
         return ActionResult(ok=True)
 
     def click(self, window: WindowRef, **values: object) -> ActionResult:
@@ -122,6 +164,11 @@ class FakeComputer:
 
     def drag(self, window: WindowRef, **values: object) -> ActionResult:
         self.action_calls.append(("drag", values))
+        return ActionResult(ok=True)
+
+    def drag_desktop(self, observation: DesktopObservation, **values: object) -> ActionResult:
+        assert observation == DESKTOP
+        self.action_calls.append(("drag_desktop", values))
         return ActionResult(ok=True)
 
     def verify(self, window: WindowRef, condition: object) -> VerificationResult:
@@ -237,6 +284,25 @@ def test_library_exposes_remaining_computer_action_and_verify_keywords() -> None
         "scroll",
         "drag",
         "verify",
+    ]
+
+
+def test_library_exposes_global_desktop_keywords() -> None:
+    computer = FakeComputer()
+    library = library_with(computer)
+
+    assert library.list_displays() == [DISPLAY]
+    assert library.get_display(window=WINDOW) == DISPLAY
+    assert library.observe_desktop(DISPLAY) == DESKTOP
+    assert library.project_to_desktop(observation(), Rect(10, 20, 30, 40)) == DesktopRegion(
+        DISPLAY, Rect(10, 20, 30, 40)
+    )
+    library.press_global_key("Win+Shift+T", expected_foreground=WINDOW)
+    library.drag_desktop(DESKTOP, 10, 20, 30, 40)
+
+    assert computer.action_calls == [
+        ("press_global_key", {"key": "Win+Shift+T", "expected_foreground": WINDOW}),
+        ("drag_desktop", {"start": (10.0, 20.0), "end": (30.0, 40.0)}),
     ]
 
 

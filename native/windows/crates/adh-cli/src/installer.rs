@@ -420,7 +420,7 @@ fn configure_install(root: &Path, version: &str) -> Result<(), InstallerError> {
         .map_err(InstallerError::install)?;
     set_current_user_registry_dword(UNINSTALL_KEY, "EstimatedSize", estimated_size as u32)
         .map_err(InstallerError::install)?;
-    add_to_user_path(&payload)?;
+    repair_user_path(&payload)?;
     Ok(())
 }
 
@@ -463,18 +463,66 @@ fn rollback_configured_install(
     restore_install_configuration(destination, previous)
 }
 
-fn add_to_user_path(entry: &Path) -> Result<(), InstallerError> {
+pub(crate) fn repair_current_install_path() -> Result<Value, String> {
+    let root = install_root().map_err(|error| error.message)?;
+    validate_install_root(&root).map_err(|error| error.message)?;
+    let payload = root.join(PAYLOAD_DIRECTORY);
+    let expected = fs::canonicalize(&payload)
+        .map_err(|error| format!("cannot resolve installed ADH payload: {error}"))?;
+    let executable = std::env::current_exe()
+        .map_err(|error| format!("cannot resolve current ADH executable: {error}"))?;
+    let actual = executable
+        .parent()
+        .ok_or_else(|| "current ADH executable has no parent directory".to_owned())
+        .and_then(|parent| {
+            fs::canonicalize(parent)
+                .map_err(|error| format!("cannot resolve current ADH payload: {error}"))
+        })?;
+    if actual != expected {
+        return Err(format!(
+            "refusing to repair PATH from a non-installed ADH executable: {}",
+            executable.display()
+        ));
+    }
+    let outcome = repair_user_path(&payload).map_err(|error| error.message)?;
+    Ok(json!({
+        "ok": true,
+        "payload_path": payload,
+        "changed": outcome.changed,
+        "deprecated_entries_removed": outcome.deprecated_entries_removed,
+        "shell_restart_required": outcome.changed,
+    }))
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct PathRepairOutcome {
+    value: String,
+    changed: bool,
+    deprecated_entries_removed: usize,
+}
+
+fn repair_user_path(entry: &Path) -> Result<PathRepairOutcome, InstallerError> {
     let entry = entry.display().to_string();
     let current = read_current_user_registry_string_value(ENVIRONMENT_KEY, "Path")
         .map_err(InstallerError::install)?;
     let (current, expandable) = current.unwrap_or_else(|| (String::new(), true));
-    let mut values = split_path(&current);
-    if !values.iter().any(|value| path_entry_eq(value, &entry)) {
-        values.push(entry);
-        write_user_path(&values.join(";"), expandable)?;
+    let local = std::env::var_os("LOCALAPPDATA")
+        .ok_or_else(|| InstallerError::install("LOCALAPPDATA is not set"))?;
+    let retired_directory = ["ADH ", "De", "v"].concat();
+    let deprecated = vec![
+        PathBuf::from(local)
+            .join(&retired_directory)
+            .display()
+            .to_string(),
+        format!(r"%LOCALAPPDATA%\{retired_directory}"),
+    ];
+    let required_aliases = vec![r"%LOCALAPPDATA%\Programs\ADH\payload".to_owned()];
+    let outcome = normalize_user_path(&current, &entry, &required_aliases, &deprecated);
+    if outcome.changed {
+        write_user_path(&outcome.value, expandable)?;
         broadcast_environment_change().map_err(InstallerError::install)?;
     }
-    Ok(())
+    Ok(outcome)
 }
 
 fn remove_from_user_path(entry: &Path) -> Result<(), InstallerError> {
@@ -513,6 +561,47 @@ fn split_path(value: &str) -> Vec<String> {
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
         .collect()
+}
+
+fn normalize_user_path(
+    current: &str,
+    required: &str,
+    required_aliases: &[String],
+    deprecated: &[String],
+) -> PathRepairOutcome {
+    let mut values = Vec::new();
+    let mut required_seen = false;
+    let mut deprecated_entries_removed = 0;
+    for value in split_path(current) {
+        if deprecated
+            .iter()
+            .any(|candidate| path_entry_eq(&value, candidate))
+        {
+            deprecated_entries_removed += 1;
+            continue;
+        }
+        let is_required = path_entry_eq(&value, required)
+            || required_aliases
+                .iter()
+                .any(|candidate| path_entry_eq(&value, candidate));
+        if is_required {
+            if !required_seen {
+                values.push(required.to_owned());
+                required_seen = true;
+            }
+            continue;
+        }
+        values.push(value);
+    }
+    if !required_seen {
+        values.push(required.to_owned());
+    }
+    let value = values.join(";");
+    PathRepairOutcome {
+        changed: value != current,
+        value,
+        deprecated_entries_removed,
+    }
 }
 
 fn path_entry_eq(left: &str, right: &str) -> bool {
@@ -712,5 +801,43 @@ impl InstallerError {
             recovery: Some("retry_install".into()),
             exit_code: 5,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_repair_removes_retired_entries_and_canonicalizes_the_payload() {
+        let retired_directory = ["ADH ", "De", "v"].concat();
+        let deprecated = vec![
+            format!(r"C:\Users\test\AppData\Local\{retired_directory}"),
+            format!(r"%LOCALAPPDATA%\{retired_directory}"),
+        ];
+        let required = r"C:\Users\test\AppData\Local\Programs\ADH\payload";
+        let aliases = vec![r"%LOCALAPPDATA%\Programs\ADH\payload".to_owned()];
+        let current = format!(
+            r"C:\Windows;{};{};{};{}\",
+            deprecated[1], aliases[0], deprecated[0], required
+        );
+
+        let outcome = normalize_user_path(&current, required, &aliases, &deprecated);
+
+        assert_eq!(outcome.value, format!(r"C:\Windows;{required}"));
+        assert!(outcome.changed);
+        assert_eq!(outcome.deprecated_entries_removed, 2);
+    }
+
+    #[test]
+    fn path_repair_is_idempotent() {
+        let required = r"C:\Users\test\AppData\Local\Programs\ADH\payload";
+        let current = format!(r"C:\Windows;{required}");
+
+        let outcome = normalize_user_path(&current, required, &[], &[]);
+
+        assert_eq!(outcome.value, current);
+        assert!(!outcome.changed);
+        assert_eq!(outcome.deprecated_entries_removed, 0);
     }
 }

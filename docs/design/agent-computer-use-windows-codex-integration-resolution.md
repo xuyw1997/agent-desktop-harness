@@ -72,7 +72,7 @@ agent 在一个 cell 内完成确定性筛选、循环、等待和短动作序�
 
 - 三个独立 CLI 进程复用同一 worker pid/generation 和 globals；
 - reset、timeout recovery、busy-no-queue、close 均有集成 gate；
-- MCP inventory 精确为六个 tools：四个 session/Python tools 加 `validate_rpa`、`run_rpa`；
+- MCP inventory 精确为七个 tools：四个 session/Python tools 加 `init_rpa`、`validate_rpa`、`run_rpa`；
 - screenshot image content 与 artifact export 有 Windows 集成 gate；
 - smoke S0/S1 通过 `scripts/windows/smoke.cmd` 使用产品 bundled runtime；
 - Windows 只有一套正式 install root、manifest 和 pipe identity。

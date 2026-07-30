@@ -100,12 +100,15 @@ class Rect:
 
 @dataclass(frozen=True)
 class ScreenInfo:
-    coordinate_space: Literal["window_screenshot"]
+    coordinate_space: Literal["window_screenshot", "display_screenshot"]
     width: int
     height: int
     scale: float
     window_origin: Point | None
+    display_origin: Point | None
 ```
+
+Desktop observations use `display_screenshot`: `(0, 0)` is the selected display's screenshot origin. `display_origin` records that display's physical-pixel origin in the Windows virtual screen and can be negative for a monitor placed left of or above the primary display. Agents use display-local coordinates; the driver performs the virtual-screen conversion.
 
 所有 public `at`、`start`、`end` 和元素 `bounds` 坐标均使用当前窗口截图的实际图像像素：左上角是 `(0, 0)`，向右/向下为正，`ScreenInfo.width/height` 与截图文件的 pixel dimensions 完全一致。public API 不暴露 DPI 虚拟化后的 client logical coordinates；native screen、client、physical pixel 和 DPI 映射只进入平台 metadata 与事件日志。
 
@@ -129,6 +132,30 @@ class WindowRef:
     id: WindowId
     title: str | None
     pid: int | None
+
+@dataclass(frozen=True)
+class DisplayRef:
+    id: str
+    name: str
+    primary: bool
+    bounds: Rect
+    work_area: Rect
+    scale: float
+    topology_generation: str
+
+@dataclass(frozen=True)
+class DesktopRegion:
+    display: DisplayRef
+    rect: Rect
+
+@dataclass(frozen=True)
+class DesktopObservation:
+    session_id: str
+    snapshot_id: str
+    platform: Platform
+    display: DisplayRef
+    screen: ScreenInfo
+    artifacts: tuple[ArtifactRef, ...]
 
 @dataclass(frozen=True)
 class LaunchResult:
@@ -273,6 +300,16 @@ class Computer(Protocol):
 
     def list_apps(self) -> list[AppRef]: ...
 
+    def list_displays(self) -> list[DisplayRef]: ...
+
+    def get_display(
+        self,
+        display: DisplayRef | str | None = None,
+        *,
+        primary: bool = False,
+        window: WindowRef | None = None,
+    ) -> DisplayRef: ...
+
     def list_windows(self, app: AppRef | str | None = None) -> list[WindowRef]: ...
 
     def get_window(
@@ -304,6 +341,14 @@ class Computer(Protocol):
         include_tree: bool = True,
         include_actions: bool = False,
     ) -> Observation: ...
+
+    def observe_desktop(self, display: DisplayRef) -> DesktopObservation: ...
+
+    def project_to_desktop(
+        self,
+        window_observation: Observation,
+        rect: Rect,
+    ) -> DesktopRegion: ...
 
     def click(
         self,
@@ -365,6 +410,13 @@ class Computer(Protocol):
         verify: VerifyMode = "auto",
     ) -> ActionResult: ...
 
+    def press_global_key(
+        self,
+        key: str,
+        *,
+        expected_foreground: WindowRef | None = None,
+    ) -> ActionResult: ...
+
     def scroll(
         self,
         window: WindowRef,
@@ -386,31 +438,54 @@ class Computer(Protocol):
         verify: VerifyMode = "auto",
     ) -> ActionResult: ...
 
+    def drag_desktop(
+        self,
+        observation: DesktopObservation,
+        *,
+        start: PointLike,
+        end: PointLike,
+    ) -> ActionResult: ...
+
     def verify(self, window: WindowRef, condition: Condition) -> VerificationResult: ...
 ```
 
 ### 4.1 Windows first-usable readiness
 
-Windows alpha 保留上述完整 Python 类型表面。16 个公共方法均为 ready；readiness 随当前 `adh_version` 整体发布，不引入独立 profile version 或 `contract_version`：
+Windows alpha 保留上述完整 Python 类型表面。22 个公共方法均为 ready；readiness 随当前 `adh_version` 整体发布，不引入独立 profile version 或 `contract_version`：
 
 ```text
 connect
 list_apps
+list_displays
+get_display
 list_windows
 get_window
 launch_app
 focus_window
 observe
+observe_desktop
+project_to_desktop
 click
 double_click
 perform_secondary
 type_text
 set_value
 press_key
+press_global_key
 scroll
 drag
+drag_desktop
 verify
 ```
+
+#### 2026-07-30 global desktop and multi-display update
+
+- `press_global_key` sends a chord to the current input desktop without focusing a normal window. When `expected_foreground` is supplied, a mismatch fails with `foreground_mismatch`.
+- `observe_desktop` captures exactly one `DisplayRef` and uses `display_screenshot` pixels.
+- `drag_desktop` accepts display-local screenshot pixels; the Windows driver maps negative virtual-screen origins and mixed-DPI layouts internally.
+- `topology_generation` binds display geometry and work areas. Display removal or rearrangement makes an old reference fail with `stale_display_topology`.
+- `project_to_desktop` projects a window-observation rectangle onto one display. A region spanning displays fails with `cross_display_region`; cross-display drag is intentionally deferred.
+- No fixed wait method is added. Agent-authored RPA uses `time.sleep()` plus repeated `observe_desktop()` for bounded polling and verification.
 
 首版 Windows 语义：
 

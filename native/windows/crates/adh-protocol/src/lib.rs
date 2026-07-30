@@ -23,10 +23,13 @@ pub use diagnostics::{
     DoctorIssue, DoctorMode, DoctorReport, InstallChannel, InstallIdentity, IssueSeverity,
 };
 pub use driver::{
-    DriverAction, DriverActionRequest, DriverActionResponse, DriverCapture, DriverElementTarget,
-    DriverForegroundResult, DriverGetWindowRequest, DriverLaunchRequest, DriverLaunchResponse,
-    DriverListAppsRequest, DriverListWindowsRequest, DriverObservation, DriverObserveRequest,
-    DriverRejectedPath, DriverTree, DriverWindow,
+    DriverAction, DriverActionRequest, DriverActionResponse, DriverCapture,
+    DriverDesktopDragRequest, DriverDesktopObservation, DriverElementTarget,
+    DriverForegroundResult, DriverGetDisplayRequest, DriverGetWindowRequest,
+    DriverGlobalKeyRequest, DriverLaunchRequest, DriverLaunchResponse, DriverListAppsRequest,
+    DriverListDisplaysRequest, DriverListWindowsRequest, DriverObservation,
+    DriverObserveDesktopRequest, DriverObserveRequest, DriverRejectedPath, DriverTree,
+    DriverWindow,
 };
 pub use element_record::{ElementRef, ElementSummary, SecondaryAction};
 pub use error::ErrorInfo;
@@ -36,8 +39,9 @@ pub use execution::{
     WorkerCellRequest, WorkerChildRequest, WorkerChildResult,
 };
 pub use observation::{
-    AppRef, ArtifactRef, ArtifactType, CoordinateSpace, LaunchResult, Observation, Platform, Point,
-    Rect, ScreenInfo, SessionInfo, SessionStatus, WindowId, WindowRef,
+    AppRef, ArtifactRef, ArtifactType, CoordinateSpace, DesktopObservation, DesktopRegion,
+    DisplayRef, LaunchResult, Observation, Platform, Point, Rect, ScreenInfo, SessionInfo,
+    SessionStatus, WindowId, WindowRef,
 };
 pub use response::ResponseEnvelope;
 pub use session::{

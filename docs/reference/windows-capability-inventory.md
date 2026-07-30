@@ -10,19 +10,25 @@ ADH version: `0.1.0`
 |---|---|
 | `connect` | ready |
 | `list_apps` | ready |
+| `list_displays` | ready |
+| `get_display` | ready |
 | `list_windows` | ready |
 | `get_window` | ready |
 | `launch_app` | ready |
 | `focus_window` | ready |
 | `observe` | ready |
+| `observe_desktop` | ready |
+| `project_to_desktop` | ready |
 | `click` | ready |
 | `double_click` | ready |
 | `perform_secondary` | ready |
 | `type_text` | ready |
 | `set_value` | ready |
 | `press_key` | ready |
+| `press_global_key` | ready |
 | `scroll` | ready |
 | `drag` | ready |
+| `drag_desktop` | ready |
 | `verify` | ready |
 
 ## Unavailable methods
@@ -45,6 +51,8 @@ ADH version: `0.1.0`
 | `press_key.input` | `key`, `keys` |
 | `scroll.target` | `element`, `point`, `window_center` |
 | `drag.target` | `point_pair` |
+| `drag_desktop.target` | `display_point_pair` |
+| `press_global_key.guard` | `current_foreground`, `expected_foreground` |
 | `verify.condition` | `text_visible`, `tree_contains`, `window_title_contains`, `element_exists`, `element_enabled`, `element_focused` |
 
 ## Unavailable options

@@ -641,3 +641,26 @@ public `ScreenInfo.width/height`、元素 bounds 和 point actions 都使用 `im
 - cross-user-session desktop control
 - hidden control of elevated windows from medium-integrity ADH
 - remote control over network
+
+## 9. 全局桌面输入与多显示器增量设计
+
+更新时间：2026-07-30。
+
+为支持 PowerToys Text Extractor 等不暴露稳定顶层 `WindowRef` 的系统覆盖层，Computer SDK 增加以下 first-usable 能力：
+
+- `list_displays()` 与 `get_display(window=...)`：枚举当前显示器拓扑，或解析窗口所在显示器；
+- `observe_desktop(display)`：按单块显示器采集当前桌面 BMP，不采集或伪造 UIA tree；
+- `project_to_desktop(window_observation, rect)`：把窗口截图内区域投影成显示器本地像素区域；
+- `press_global_key(key, expected_foreground=...)`：在不抢回普通窗口前台的情况下发送系统组合键，并可校验发送前前台窗口；
+- `drag_desktop(observation, start, end)`：对当前 input desktop 执行显示器本地坐标拖拽，不经过窗口 foreground guard。
+
+多显示器约束：
+
+- public 桌面坐标统一使用 `display_screenshot` 实际像素，每块显示器左上角均为 `(0, 0)`；
+- `DisplayRef.bounds` 和 `display_origin` 保留 Windows virtual-screen physical pixel 元数据，副屏位于主屏左侧或上方时可以为负数；agent 不直接计算或发送该全局负坐标；
+- driver 保持 per-monitor DPI aware，并负责从显示器本地实际像素转换为 `SetCursorPos`/`SendInput` 所需的 virtual-screen physical pixel；不得再次乘除 `scale`；
+- `topology_generation` 绑定显示器 id、排列、尺寸和 work area，插拔或重新排列显示器后旧引用返回 `stale_display_topology`；
+- first usable 只接受单显示器区域和单显示器拖拽，区域跨屏返回 `cross_display_region`，不裁剪、不默认选择面积最大的显示器；
+- 桌面动作仍执行 input-desktop、secure surface、integrity/UIPI policy gate；全局快捷键提供 `expected_foreground` 防止焦点竞争导致误发。
+
+本次不增加 `wait_desktop()`。等待和重试由 agent-authored Python/Robot RPA 使用 `time.sleep()`、`observe_desktop()` 和有界循环实现；后续只有在重复代码形成稳定公共语义时再提升为 SDK 方法。

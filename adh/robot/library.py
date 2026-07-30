@@ -18,10 +18,14 @@ from adh.sdk.errors import ADHError, ErrorInfo
 from adh.sdk.models import (
     AppRef,
     ArtifactRef,
+    DesktopObservation,
+    DesktopRegion,
+    DisplayRef,
     ElementRef,
     ElementSummary,
     LaunchResult,
     Observation,
+    Rect,
     VerificationResult,
     WindowRef,
 )
@@ -281,6 +285,23 @@ class ADHLibrary:
     def list_apps(self) -> list[AppRef]:
         return self._require_computer().list_apps()
 
+    @keyword("List Displays")
+    def list_displays(self) -> list[DisplayRef]:
+        return self._require_computer().list_displays()
+
+    @keyword("Get Display")
+    def get_display(
+        self,
+        display: DisplayRef | str | None = None,
+        primary: bool | str = False,
+        window: WindowRef | None = None,
+    ) -> DisplayRef:
+        return self._require_computer().get_display(
+            display,
+            primary=_truth(primary),
+            window=window,
+        )
+
     @keyword("List Windows")
     def list_windows(self, app: AppRef | str | None = None) -> list[WindowRef]:
         return self._require_computer().list_windows(app)
@@ -404,6 +425,18 @@ class ADHLibrary:
             include_tree=_truth(include_tree),
             include_actions=_truth(include_actions),
         )
+
+    @keyword("Observe Desktop")
+    def observe_desktop(self, display: DisplayRef) -> DesktopObservation:
+        return self._require_computer().observe_desktop(display)
+
+    @keyword("Project To Desktop")
+    def project_to_desktop(
+        self,
+        observation: Observation,
+        rect: Rect,
+    ) -> DesktopRegion:
+        return self._require_computer().project_to_desktop(observation, rect)
 
     @keyword("Get Element")
     def get_element(self, observation: Observation, index: int | str) -> ElementRef:
@@ -685,6 +718,21 @@ class ADHLibrary:
             lambda: self._require_computer().press_key(window, key=key, delivery=delivery),
         )
 
+    @keyword("Press Global Key")
+    def press_global_key(
+        self,
+        key: str,
+        expected_foreground: WindowRef | None = None,
+    ) -> None:
+        self._run_action(
+            "Press Global Key",
+            expected_foreground,
+            lambda: self._require_computer().press_global_key(
+                key,
+                expected_foreground=expected_foreground,
+            ),
+        )
+
     @keyword("Hotkey")
     def hotkey(self, window: WindowRef, *keys: str, delivery: str = "auto") -> None:
         self._remember_window(window)
@@ -743,6 +791,25 @@ class ADHLibrary:
                 end=(float(end_x), float(end_y)),
                 delivery=delivery,
                 verify=verify,
+            ),
+        )
+
+    @keyword("Drag Desktop")
+    def drag_desktop(
+        self,
+        observation: DesktopObservation,
+        start_x: float | int,
+        start_y: float | int,
+        end_x: float | int,
+        end_y: float | int,
+    ) -> None:
+        self._run_action(
+            "Drag Desktop",
+            None,
+            lambda: self._require_computer().drag_desktop(
+                observation,
+                start=(float(start_x), float(start_y)),
+                end=(float(end_x), float(end_y)),
             ),
         )
 

@@ -16,8 +16,8 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
-    ReleaseDC, SelectObject, BITMAPINFO, BI_RGB, DIB_RGB_COLORS,
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
+    ReleaseDC, SelectObject, BITMAPINFO, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, SRCCOPY,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
@@ -54,6 +54,87 @@ pub fn capture_window_to_bmp(window_id: &str, path: &Path) -> io::Result<Capture
             Ok(with_fallback_reason(result, &primary))
         }
     }
+}
+
+pub fn capture_display_to_bmp(bounds: NativeRect, path: &Path) -> io::Result<CaptureResult> {
+    let width = bounds.width();
+    let height = bounds.height();
+    if width == 0 || height == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "display_empty_bounds",
+        ));
+    }
+    let width_i32 = i32::try_from(width).map_err(io::Error::other)?;
+    let height_i32 = i32::try_from(height).map_err(io::Error::other)?;
+    unsafe {
+        let source_dc = GetDC(HWND::default());
+        if source_dc.is_invalid() {
+            return Err(io::Error::last_os_error());
+        }
+        let memory_dc = CreateCompatibleDC(source_dc);
+        if memory_dc.is_invalid() {
+            let _ = ReleaseDC(HWND::default(), source_dc);
+            return Err(io::Error::last_os_error());
+        }
+        let bitmap = CreateCompatibleBitmap(source_dc, width_i32, height_i32);
+        if bitmap.is_invalid() {
+            let _ = DeleteDC(memory_dc);
+            let _ = ReleaseDC(HWND::default(), source_dc);
+            return Err(io::Error::last_os_error());
+        }
+        let previous = SelectObject(memory_dc, bitmap);
+        let copied = BitBlt(
+            memory_dc,
+            0,
+            0,
+            width_i32,
+            height_i32,
+            source_dc,
+            bounds.left,
+            bounds.top,
+            SRCCOPY | CAPTUREBLT,
+        )
+        .is_ok();
+        let row_bytes = width as usize * 4;
+        let mut pixels = vec![0u8; row_bytes * height as usize];
+        let mut info = BITMAPINFO::default();
+        info.bmiHeader.biSize = std::mem::size_of_val(&info.bmiHeader) as u32;
+        info.bmiHeader.biWidth = width_i32;
+        info.bmiHeader.biHeight = -height_i32;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB.0;
+        let rows = if copied {
+            GetDIBits(
+                memory_dc,
+                bitmap,
+                0,
+                height,
+                Some(pixels.as_mut_ptr().cast()),
+                &mut info,
+                DIB_RGB_COLORS,
+            )
+        } else {
+            0
+        };
+        let _ = SelectObject(memory_dc, previous);
+        let _ = DeleteObject(bitmap);
+        let _ = DeleteDC(memory_dc);
+        let _ = ReleaseDC(HWND::default(), source_dc);
+        if !copied || rows == 0 {
+            return Err(io::Error::other("display_capture_failed"));
+        }
+        validate_pixels(&pixels)?;
+        write_bmp(path, width, height, &pixels)?;
+    }
+    Ok(CaptureResult {
+        width,
+        height,
+        media_type: "image/bmp",
+        backend: "gdi_display",
+        fallback_reason: None,
+    })
 }
 
 fn with_fallback_reason(mut result: CaptureResult, primary: &io::Error) -> CaptureResult {

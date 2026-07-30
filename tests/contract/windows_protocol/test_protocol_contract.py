@@ -244,9 +244,11 @@ def test_computer_completed_actions_and_verify_payloads() -> None:
 
 def test_generated_method_inventory_matches_public_surface() -> None:
     expected = {
-        "connect", "list_apps", "list_windows", "get_window", "launch_app", "focus_window", "observe",
-        "click", "double_click", "perform_secondary", "type_text", "set_value", "press_key", "scroll", "drag", "verify",
+        "connect", "list_apps", "list_displays", "get_display", "list_windows", "get_window",
+        "launch_app", "focus_window", "observe", "observe_desktop", "project_to_desktop",
+        "click", "double_click", "perform_secondary", "type_text", "set_value", "press_key",
+        "press_global_key", "scroll", "drag", "drag_desktop", "verify",
     }
     assert READY_METHODS | set(UNAVAILABLE_METHODS) == expected
-    assert len(READY_METHODS) == 16
+    assert len(READY_METHODS) == 22
     assert all(hasattr(Computer, name) for name in expected)

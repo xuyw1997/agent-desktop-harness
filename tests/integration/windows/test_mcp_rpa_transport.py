@@ -29,6 +29,7 @@ def test_installed_mcp_validates_and_runs_agent_authored_rpa(tmp_path: Path) -> 
     source = workspace / "task.robot"
     variables = workspace / "testdata" / "smoke.json"
     output = tmp_path / "run"
+    initialized_workspace = tmp_path / "initialized"
     requests = [
         {
             "jsonrpc": "2.0",
@@ -45,11 +46,20 @@ def test_installed_mcp_validates_and_runs_agent_authored_rpa(tmp_path: Path) -> 
             "jsonrpc": "2.0",
             "id": 3,
             "method": "tools/call",
-            "params": {"name": "validate_rpa", "arguments": {"path": str(workspace)}},
+            "params": {
+                "name": "init_rpa",
+                "arguments": {"out": str(initialized_workspace), "name": "initialized"},
+            },
         },
         {
             "jsonrpc": "2.0",
             "id": 4,
+            "method": "tools/call",
+            "params": {"name": "validate_rpa", "arguments": {"path": str(workspace)}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 5,
             "method": "tools/call",
             "params": {
                 "name": "run_rpa",
@@ -84,15 +94,24 @@ def test_installed_mcp_validates_and_runs_agent_authored_rpa(tmp_path: Path) -> 
         "run_python",
         "reset_python",
         "close_session",
+        "init_rpa",
         "validate_rpa",
         "run_rpa",
     )
-    validated = responses[3]["result"]
+    initialized = responses[3]["result"]
+    assert initialized["isError"] is False
+    initialized_text = next(item for item in initialized["content"] if item["type"] == "text")
+    initialized_payload = json.loads(initialized_text["text"])
+    assert initialized_payload["ok"] is True
+    assert initialized_payload["business_steps_generated"] is False
+    assert (initialized_workspace / "task.robot").is_file()
+
+    validated = responses[4]["result"]
     assert validated["isError"] is False
     validated_text = next(item for item in validated["content"] if item["type"] == "text")
     assert json.loads(validated_text["text"])["ok"] is True
 
-    executed = responses[4]["result"]
+    executed = responses[5]["result"]
     assert executed["isError"] is False
     executed_text = next(item for item in executed["content"] if item["type"] == "text")
     executed_payload = json.loads(executed_text["text"])

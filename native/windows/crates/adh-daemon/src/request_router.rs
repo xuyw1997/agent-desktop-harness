@@ -5,9 +5,11 @@ use std::time::{Duration, Instant};
 
 use adh_protocol::{
     ActionResult, ArtifactType, AttachSessionRequest, CellRequest, CellResult, CellStatus,
-    CloseSessionRequest, CoordinateSpace, DriverAction, DriverActionRequest, DriverActionResponse,
-    DriverElementTarget, DriverGetWindowRequest, DriverLaunchRequest, DriverLaunchResponse,
-    DriverListAppsRequest, DriverListWindowsRequest, DriverObservation, DriverObserveRequest,
+    CloseSessionRequest, CoordinateSpace, DesktopObservation, DisplayRef, DriverAction,
+    DriverActionRequest, DriverActionResponse, DriverDesktopDragRequest, DriverDesktopObservation,
+    DriverElementTarget, DriverGetDisplayRequest, DriverGetWindowRequest, DriverGlobalKeyRequest,
+    DriverLaunchRequest, DriverLaunchResponse, DriverListAppsRequest, DriverListDisplaysRequest,
+    DriverListWindowsRequest, DriverObservation, DriverObserveDesktopRequest, DriverObserveRequest,
     DriverWindow, ElementRef, ErrorInfo, LaunchResult, LeaseOwner, Observation, Platform, Point,
     ReleaseSessionLeaseRequest, RequestEnvelope, ResponseEnvelope, ScreenInfo, SessionLeaseRequest,
     StartSessionRequest, VerificationResult, VersionIdentity, WindowId, WindowRef,
@@ -60,6 +62,20 @@ struct ListAppsRequest {
 }
 
 #[derive(Deserialize)]
+struct ListDisplaysRequest {
+    session_id: String,
+}
+
+#[derive(Deserialize)]
+struct GetDisplayRequest {
+    session_id: String,
+    display_id: Option<String>,
+    window_id: Option<WindowId>,
+    #[serde(default)]
+    primary: bool,
+}
+
+#[derive(Deserialize)]
 struct GetWindowRequest {
     session_id: String,
     window_id: Option<WindowId>,
@@ -86,6 +102,27 @@ struct ObserveRequest {
     include_tree: bool,
     #[serde(default)]
     include_actions: bool,
+}
+
+#[derive(Deserialize)]
+struct ObserveDesktopRequest {
+    session_id: String,
+    display: DisplayRef,
+}
+
+#[derive(Deserialize)]
+struct GlobalKeyRequest {
+    session_id: String,
+    key: String,
+    expected_foreground: Option<WindowRef>,
+}
+
+#[derive(Deserialize)]
+struct DesktopDragRequest {
+    session_id: String,
+    display: DisplayRef,
+    start: Point,
+    end: Point,
 }
 
 #[derive(Deserialize)]
@@ -243,12 +280,22 @@ pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
             .and_then(|params| list_windows(state, params, true)),
         "computer.list_apps" => decode::<ListAppsRequest>(&request.params)
             .and_then(|params| list_apps(state, params, true)),
+        "computer.list_displays" => decode::<ListDisplaysRequest>(&request.params)
+            .and_then(|params| list_displays(state, params, true)),
+        "computer.get_display" => decode::<GetDisplayRequest>(&request.params)
+            .and_then(|params| get_display(state, params, true)),
         "computer.get_window" => decode::<GetWindowRequest>(&request.params)
             .and_then(|params| get_window(state, params, true)),
         "computer.launch_app" => decode::<LaunchAppRequest>(&request.params)
             .and_then(|params| launch_app(state, params, true)),
         "computer.observe" => decode::<ObserveRequest>(&request.params)
             .and_then(|params| observe(state, params, true)),
+        "computer.observe_desktop" => decode::<ObserveDesktopRequest>(&request.params)
+            .and_then(|params| observe_desktop(state, params, true)),
+        "computer.press_global_key" => decode::<GlobalKeyRequest>(&request.params)
+            .and_then(|params| press_global_key(state, params, true)),
+        "computer.drag_desktop" => decode::<DesktopDragRequest>(&request.params)
+            .and_then(|params| drag_desktop(state, params, true)),
         "computer.focus_window" => decode::<ActionRequest>(&request.params).and_then(|params| {
             action(
                 state,
@@ -624,8 +671,10 @@ fn run_worker_child(state: &DaemonState, request: WorkerChildRequest) -> Result<
             | "computer.type_text"
             | "computer.set_value"
             | "computer.press_key"
+            | "computer.press_global_key"
             | "computer.scroll"
             | "computer.drag"
+            | "computer.drag_desktop"
     );
     let result = dispatch_worker_child(state, &request);
     let event_id = state
@@ -790,6 +839,17 @@ fn dispatch_worker_child(
         "computer.verify" => {
             decode::<VerifyRequest>(&params).and_then(|value| verify_condition(state, value, false))
         }
+        "computer.list_displays" => decode::<ListDisplaysRequest>(&params)
+            .and_then(|value| list_displays(state, value, false)),
+        "computer.get_display" => {
+            decode::<GetDisplayRequest>(&params).and_then(|value| get_display(state, value, false))
+        }
+        "computer.observe_desktop" => decode::<ObserveDesktopRequest>(&params)
+            .and_then(|value| observe_desktop(state, value, false)),
+        "computer.press_global_key" => decode::<GlobalKeyRequest>(&params)
+            .and_then(|value| press_global_key(state, value, false)),
+        "computer.drag_desktop" => decode::<DesktopDragRequest>(&params)
+            .and_then(|value| drag_desktop(state, value, false)),
         _ => Err(invalid_argument(
             "worker child method must be a ready computer.* method",
         )),
@@ -822,6 +882,37 @@ fn list_apps(
     with_optional_sdk_lease(state, &request.session_id, lease, || {
         let params = to_value(DriverListAppsRequest {})?;
         state.driver_request("computer.list_apps", params)
+    })
+}
+
+fn list_displays(
+    state: &DaemonState,
+    request: ListDisplaysRequest,
+    lease: bool,
+) -> Result<Value, ErrorInfo> {
+    with_optional_sdk_lease(state, &request.session_id, lease, || {
+        state.driver_request(
+            "computer.list_displays",
+            to_value(DriverListDisplaysRequest {})?,
+        )
+    })
+}
+
+fn get_display(
+    state: &DaemonState,
+    request: GetDisplayRequest,
+    lease: bool,
+) -> Result<Value, ErrorInfo> {
+    let window_id = request.window_id.map(windows_window_id).transpose()?;
+    with_optional_sdk_lease(state, &request.session_id, lease, || {
+        state.driver_request(
+            "computer.get_display",
+            to_value(DriverGetDisplayRequest {
+                display_id: request.display_id,
+                window_id,
+                primary: request.primary,
+            })?,
+        )
     })
 }
 
@@ -984,6 +1075,205 @@ fn observe(state: &DaemonState, request: ObserveRequest, lease: bool) -> Result<
     })
 }
 
+fn observe_desktop(
+    state: &DaemonState,
+    request: ObserveDesktopRequest,
+    lease: bool,
+) -> Result<Value, ErrorInfo> {
+    with_optional_sdk_lease(state, &request.session_id, lease, || {
+        cleanup_artifacts(state)?;
+        let (id, path) = state.artifacts.allocate("bmp").map_err(artifact_error)?;
+        let params = to_value(DriverObserveDesktopRequest {
+            display: request.display.clone(),
+            screenshot_path: path.to_string_lossy().into_owned(),
+        })?;
+        let result = match state.driver_request("computer.observe_desktop", params) {
+            Ok(result) => result,
+            Err(error) => {
+                let _ = fs::remove_file(&path);
+                return Err(error);
+            }
+        };
+        let observed: DriverDesktopObservation = from_value(result)?;
+        if path.to_string_lossy() != observed.capture.path {
+            return Err(protocol_contract_error(
+                "driver returned a desktop screenshot path other than the daemon allocation",
+            ));
+        }
+        let artifact = state
+            .artifacts
+            .register_existing(
+                id,
+                path,
+                ArtifactType::Image,
+                Some(observed.capture.media_type.clone()),
+                false,
+            )
+            .map_err(artifact_error)?;
+        append_artifact_event(state, "artifact.created", &artifact)?;
+        let display_key = format!("display:{}", observed.display.id);
+        let (snapshot_id, evictions) = state.snapshots.insert(
+            &request.session_id,
+            display_key,
+            Value::Array(Vec::new()),
+            vec![artifact.clone()],
+        )?;
+        append_evictions(state, &evictions)?;
+        let observation = DesktopObservation {
+            session_id: request.session_id.clone(),
+            snapshot_id: snapshot_id.clone(),
+            platform: Platform::Windows,
+            display: observed.display.clone(),
+            screen: ScreenInfo {
+                coordinate_space: CoordinateSpace::DisplayScreenshot,
+                width: observed.capture.width,
+                height: observed.capture.height,
+                scale: observed.display.scale,
+                window_origin: None,
+                display_origin: Some(Point {
+                    x: observed.display.bounds.x,
+                    y: observed.display.bounds.y,
+                }),
+            },
+            artifacts: vec![artifact],
+        };
+        state
+            .event_log
+            .append(&json!({
+                "adh_version": state.identity.adh_version,
+                "runtime_id": state.identity.runtime_id,
+                "event": "observe.desktop",
+                "session_id": request.session_id,
+                "snapshot_id": snapshot_id,
+                "display_id": observed.display.id,
+                "topology_generation": observed.display.topology_generation,
+            }))
+            .map_err(event_error)?;
+        to_value(observation)
+    })
+}
+
+fn press_global_key(
+    state: &DaemonState,
+    request: GlobalKeyRequest,
+    lease: bool,
+) -> Result<Value, ErrorInfo> {
+    let expected_foreground_window_id = request
+        .expected_foreground
+        .map(|window| windows_window_id(window.id))
+        .transpose()?;
+    with_optional_sdk_lease(state, &request.session_id, lease, || {
+        let started = Instant::now();
+        append_action_event(
+            state,
+            "action.start",
+            &request.session_id,
+            "press_global_key",
+            json!({"method": "press_global_key", "input": {"key": request.key.clone()}}),
+        )?;
+        let result = state.driver_request(
+            "computer.press_global_key",
+            to_value(DriverGlobalKeyRequest {
+                key: request.key,
+                expected_foreground_window_id,
+            })?,
+        );
+        finish_desktop_action_event(
+            state,
+            &request.session_id,
+            "press_global_key",
+            started,
+            result,
+        )
+    })
+}
+
+fn drag_desktop(
+    state: &DaemonState,
+    request: DesktopDragRequest,
+    lease: bool,
+) -> Result<Value, ErrorInfo> {
+    with_optional_sdk_lease(state, &request.session_id, lease, || {
+        let started = Instant::now();
+        append_action_event(
+            state,
+            "action.start",
+            &request.session_id,
+            "drag_desktop",
+            json!({
+                "method": "drag_desktop",
+                "input": {
+                    "display_id": request.display.id.clone(),
+                    "topology_generation": request.display.topology_generation.clone(),
+                    "start": request.start,
+                    "end": request.end,
+                }
+            }),
+        )?;
+        let result = state.driver_request(
+            "computer.drag_desktop",
+            to_value(DriverDesktopDragRequest {
+                display: request.display,
+                start: request.start,
+                end: request.end,
+            })?,
+        );
+        finish_desktop_action_event(state, &request.session_id, "drag_desktop", started, result)
+    })
+}
+
+fn finish_desktop_action_event(
+    state: &DaemonState,
+    session_id: &str,
+    method: &str,
+    started: Instant,
+    result: Result<Value, ErrorInfo>,
+) -> Result<Value, ErrorInfo> {
+    match result {
+        Ok(value) => {
+            let response: DriverActionResponse = from_value(value)?;
+            append_action_event(
+                state,
+                "action.end",
+                session_id,
+                method,
+                json!({
+                    "method": method,
+                    "dispatch": {
+                        "attempted_paths": response.attempted_paths,
+                        "rejected_paths": response.rejected_paths,
+                        "action_path": response.action_path,
+                        "fallback_used": response.fallback_used,
+                    },
+                    "outcome": {"ok": true, "verified": response.verified},
+                    "duration_ms": duration_ms(started),
+                }),
+            )?;
+            to_value(ActionResult { ok: true })
+        }
+        Err(error) => {
+            append_action_event(
+                state,
+                "action.error",
+                session_id,
+                method,
+                json!({
+                    "method": method,
+                    "error": {
+                        "code": error.code,
+                        "recovery": error.recovery,
+                        "retryable": error.retryable,
+                        "details": error.details,
+                    },
+                    "outcome": {"ok": false},
+                    "duration_ms": duration_ms(started),
+                }),
+            )?;
+            Err(error)
+        }
+    }
+}
+
 fn persist_observation(
     state: &DaemonState,
     session_id: &str,
@@ -1085,6 +1375,7 @@ fn persist_observation(
             x: observed.window.bounds.x,
             y: observed.window.bounds.y,
         }),
+        display_origin: None,
     });
     let event_window = json!({
         "app": observed.window.window.app,

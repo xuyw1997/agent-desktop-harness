@@ -27,10 +27,20 @@ def test_refresh_targets_only_the_formal_product_payload() -> None:
     assert "payload.backup-" in refresh
     assert "[IO.Path]::" not in refresh
     assert "[StringComparison]::" not in refresh
-    assert "Start-Process" in refresh
-    assert "RedirectStandardError" in refresh
+    assert "& powershell.exe @BuildArguments 1> $BuildStdoutPath 2> $BuildStderrPath" in refresh
     assert "*>> $LogPath" not in refresh
-    assert "$BuildExitCode = $BuildProcess.ExitCode" in refresh
+    assert "function Start-RefreshStep" in refresh
+    assert "function Complete-RefreshStep" in refresh
+    assert "function Show-RefreshFailureLog" in refresh
+    assert '$TotalSteps = 6' in refresh
+    assert '"Build and verify release payload"' in refresh
+    assert '"Start and verify refreshed runtime"' in refresh
+    assert '$ErrorActionPreference = "Continue"' in refresh
+    assert "$BuildExitCode = $LASTEXITCODE" in refresh
+    assert "windows repair-path --json" in refresh
+    assert "path_updated = [bool]$PathRepair.changed" in refresh
+    assert "deprecated_path_entries_removed" in refresh
+    assert "shell_restart_required" in refresh
     assert "$BackupCleanupDeferred = $true" in refresh
     assert "backup cleanup deferred" in refresh
     assert "terminate other active agent tasks" in refresh

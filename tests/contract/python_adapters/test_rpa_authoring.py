@@ -21,7 +21,7 @@ def test_rpa_cli_exposes_agent_authoring_init_not_session_draft() -> None:
     assert args.name == "example"
 
 
-def test_cli_and_mcp_expose_the_same_rpa_validate_and_run_capabilities() -> None:
+def test_cli_and_mcp_expose_the_same_rpa_init_validate_and_run_capabilities() -> None:
     parser = build_parser()
     execution_commands = {
         "start_session",
@@ -31,7 +31,11 @@ def test_cli_and_mcp_expose_the_same_rpa_validate_and_run_capabilities() -> None
     }
 
     assert execution_commands < set(TOOL_NAMES)
-    assert set(TOOL_NAMES) - execution_commands == {"validate_rpa", "run_rpa"}
+    assert set(TOOL_NAMES) - execution_commands == {
+        "init_rpa",
+        "validate_rpa",
+        "run_rpa",
+    }
     for command in execution_commands:
         argv = [command]
         if command == "run_python":

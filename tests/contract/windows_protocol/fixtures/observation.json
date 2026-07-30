@@ -8,7 +8,8 @@
     "width": 900,
     "height": 700,
     "scale": 1.5,
-    "window_origin": {"x": 100.0, "y": 80.0}
+    "window_origin": {"x": 100.0, "y": 80.0},
+    "display_origin": null
   },
   "tree": "Window: Untitled - Notepad\n[1] text Text editor",
   "elements": [

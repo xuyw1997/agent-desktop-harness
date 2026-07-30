@@ -166,7 +166,7 @@ adh rpa run tasks/invoice/task.robot --vars input.json --output-root . --output-
 
 Agent 随后读取源码和证据，观察当前真实状态，修改代码，再运行相关 case。Agent 不得假定 Robot task 是事务，也不得在存在 partial effects 时从第一步盲目重跑。
 
-当前实现（2026-07-29）已经落地以下合同：Robot dry-run 负责 syntax、library/resource import 和 keyword signature 校验；输入 JSON 按 workspace 的 Draft 2020-12 `variables.schema.json` 校验；`output_dir` 必须位于显式 `output_root`（默认当前目录）内，`Save Artifact` 只能写入 `ADH_RPA_OUTPUT_DIR`。listener 输出可解析的 keyword/action `event_id`、`parent_event_id`，并在 `adh-rpa-evidence.json` 中记录 completed actions、`partial_effects`、failure tree/screenshot 和 RPA 创建窗口的 cleanup result。
+当前实现（2026-07-30）已经落地以下合同：CLI `adh rpa init` 与 MCP `init_rpa` 复用同一 neutral scaffold 实现；Robot dry-run 负责 syntax、library/resource import 和 keyword signature 校验；输入 JSON 按 workspace 的 Draft 2020-12 `variables.schema.json` 校验；`output_dir` 必须位于显式 `output_root`（默认当前目录）内，`Save Artifact` 只能写入 `ADH_RPA_OUTPUT_DIR`。listener 输出可解析的 keyword/action `event_id`、`parent_event_id`，并在 `adh-rpa-evidence.json` 中记录 completed actions、`partial_effects`、failure tree/screenshot 和 RPA 创建窗口的 cleanup result。
 
 本轮按产品决策不扩展 secret detection/redaction；已有的源码 secret 启发式检查保持不变，完整的输入、日志、tree、screenshot redaction 仍是后续 gate，不能宣称已经完成。
 
@@ -271,7 +271,7 @@ adh rpa validate   # static validation; never rewrites source
 adh rpa run        # fixed Robot runner
 ```
 
-Host-managed MCP 提供同一能力：`validate_rpa` 和 `run_rpa`。不提供
+Host-managed MCP 提供同一能力：`init_rpa`、`validate_rpa` 和 `run_rpa`。不提供
 RPA `package` 工具；当前没有可直接执行的 RPA archive contract。
 
 不提供：

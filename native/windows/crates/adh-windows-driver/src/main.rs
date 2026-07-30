@@ -7,20 +7,24 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use adh_protocol::{
-    AppRef, DriverAction, DriverActionRequest, DriverActionResponse, DriverCapture,
-    DriverElementTarget, DriverForegroundResult, DriverGetWindowRequest, DriverLaunchRequest,
-    DriverLaunchResponse, DriverListAppsRequest, DriverListWindowsRequest, DriverObservation,
-    DriverObserveRequest, DriverRejectedPath, DriverTree, DriverWindow, ElementSummary, ErrorInfo,
-    Platform, Point, Rect, RequestEnvelope, ResponseEnvelope, SecondaryAction, WindowId, WindowRef,
+    AppRef, DisplayRef, DriverAction, DriverActionRequest, DriverActionResponse, DriverCapture,
+    DriverDesktopDragRequest, DriverDesktopObservation, DriverElementTarget,
+    DriverForegroundResult, DriverGetDisplayRequest, DriverGetWindowRequest,
+    DriverGlobalKeyRequest, DriverLaunchRequest, DriverLaunchResponse, DriverListAppsRequest,
+    DriverListDisplaysRequest, DriverListWindowsRequest, DriverObservation,
+    DriverObserveDesktopRequest, DriverObserveRequest, DriverRejectedPath, DriverTree,
+    DriverWindow, ElementSummary, ErrorInfo, Platform, Point, Rect, RequestEnvelope,
+    ResponseEnvelope, SecondaryAction, WindowId, WindowRef,
 };
 use adh_windows_bindings::{
-    activate_application, capture_window_to_bmp, current_process_security,
-    current_session_identity, discover_installed_apps, ensure_foreground, enumerate_windows,
-    initialize_per_monitor_dpi_awareness, input_desktop_available, install_crash_handler,
-    perform_uia_action, process_is_running, process_security, read_control_tree, resolve_window,
-    search_path_executable, send_key_tokens, send_mouse_click, send_mouse_double_click,
-    send_mouse_drag, send_text_input, send_wheel_input, AppLaunchKind, ForegroundState,
-    InstalledApp, NamedPipeServer, UiActionError, UiActionKind, UiActionTarget, WindowInfo,
+    activate_application, capture_display_to_bmp, capture_window_to_bmp, current_process_security,
+    current_session_identity, discover_installed_apps, display_for_window, ensure_foreground,
+    enumerate_displays, enumerate_windows, foreground_window, initialize_per_monitor_dpi_awareness,
+    input_desktop_available, install_crash_handler, perform_uia_action, process_is_running,
+    process_security, read_control_tree, resolve_display, resolve_window, search_path_executable,
+    send_key_tokens, send_mouse_click, send_mouse_double_click, send_mouse_drag, send_text_input,
+    send_wheel_input, AppLaunchKind, DisplayInfo, ForegroundState, InstalledApp, NamedPipeServer,
+    UiActionError, UiActionKind, UiActionTarget, WindowInfo,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -189,6 +193,12 @@ fn route(state: &DriverState, request: RequestEnvelope) -> ResponseEnvelope {
             "computer.list_apps" => decode::<DriverListAppsRequest>(&request.params)
                 .and_then(list_apps)
                 .and_then(to_value),
+            "computer.list_displays" => decode::<DriverListDisplaysRequest>(&request.params)
+                .and_then(list_displays)
+                .and_then(to_value),
+            "computer.get_display" => decode::<DriverGetDisplayRequest>(&request.params)
+                .and_then(get_display)
+                .and_then(to_value),
             "computer.get_window" => decode::<DriverGetWindowRequest>(&request.params)
                 .and_then(get_window)
                 .and_then(to_value),
@@ -197,6 +207,15 @@ fn route(state: &DriverState, request: RequestEnvelope) -> ResponseEnvelope {
                 .and_then(to_value),
             "computer.observe" => decode::<DriverObserveRequest>(&request.params)
                 .and_then(observe)
+                .and_then(to_value),
+            "computer.observe_desktop" => decode::<DriverObserveDesktopRequest>(&request.params)
+                .and_then(observe_desktop)
+                .and_then(to_value),
+            "computer.press_global_key" => decode::<DriverGlobalKeyRequest>(&request.params)
+                .and_then(press_global_key)
+                .and_then(to_value),
+            "computer.drag_desktop" => decode::<DriverDesktopDragRequest>(&request.params)
+                .and_then(drag_desktop)
                 .and_then(to_value),
             "computer.focus_window"
             | "computer.click"
@@ -283,6 +302,236 @@ fn list_apps(_request: DriverListAppsRequest) -> Result<Vec<AppRef>, ErrorInfo> 
     let installed = discover_installed_apps()
         .map_err(|error| platform_error("driver_unavailable", error, "restart_driver"))?;
     Ok(public_app_inventory(installed, &windows))
+}
+
+fn list_displays(_request: DriverListDisplaysRequest) -> Result<Vec<DisplayRef>, ErrorInfo> {
+    enumerate_displays()
+        .map_err(|error| platform_error("driver_unavailable", error, "restart_driver"))
+        .map(|displays| displays.into_iter().map(public_display).collect())
+}
+
+fn get_display(request: DriverGetDisplayRequest) -> Result<DisplayRef, ErrorInfo> {
+    let selectors = usize::from(request.display_id.is_some())
+        + usize::from(request.window_id.is_some())
+        + usize::from(request.primary);
+    if selectors != 1 {
+        return Err(driver_error(
+            "invalid_argument",
+            "exactly one display selector is required",
+            None,
+            false,
+        ));
+    }
+    let display = if let Some(id) = request.display_id {
+        resolve_display(&id)
+    } else if let Some(window_id) = request.window_id {
+        display_for_window(&window_id)
+    } else {
+        enumerate_displays().and_then(|displays| {
+            displays
+                .into_iter()
+                .find(|display| display.primary)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "primary display not found"))
+        })
+    }
+    .map_err(|error| platform_error("display_not_found", error, "list_displays"))?;
+    Ok(public_display(display))
+}
+
+fn observe_desktop(
+    request: DriverObserveDesktopRequest,
+) -> Result<DriverDesktopObservation, ErrorInfo> {
+    let display = validate_display_ref(&request.display)?;
+    let result = capture_display_to_bmp(display.bounds, Path::new(&request.screenshot_path))
+        .map_err(|error| platform_error("capture_unavailable", error, "observe_desktop"))?;
+    Ok(DriverDesktopObservation {
+        display: public_display(display),
+        capture: DriverCapture {
+            path: request.screenshot_path,
+            width: result.width,
+            height: result.height,
+            media_type: result.media_type.into(),
+            backend: result.backend.into(),
+            fallback_reason: result.fallback_reason,
+        },
+    })
+}
+
+fn press_global_key(request: DriverGlobalKeyRequest) -> Result<DriverActionResponse, ErrorInfo> {
+    if request.key.trim().is_empty() {
+        return Err(driver_error(
+            "invalid_argument",
+            "key cannot be empty",
+            None,
+            false,
+        ));
+    }
+    global_policy_gate()?;
+    let foreground = foreground_window()
+        .map_err(|error| platform_error("foreground_swap_failed", error, "observe_desktop"))?;
+    if request
+        .expected_foreground_window_id
+        .as_deref()
+        .is_some_and(|expected| expected != foreground.id)
+    {
+        return Err(ErrorInfo {
+            code: "foreground_mismatch".into(),
+            message: "The foreground window changed before the global shortcut was sent.".into(),
+            recovery: Some("focus_expected_window".into()),
+            retryable: true,
+            details: [
+                (
+                    "expected_window_id".into(),
+                    json!(request.expected_foreground_window_id),
+                ),
+                ("actual_window_id".into(), json!(foreground.id)),
+            ]
+            .into_iter()
+            .collect(),
+        });
+    }
+    policy_gate(&foreground)?;
+    send_key_tokens(&[request.key]).map_err(|error| {
+        action_error(
+            "action_failed",
+            &error.to_string(),
+            "observe_desktop",
+            &["windows.send_input.global_keyboard".into()],
+            &[],
+        )
+    })?;
+    Ok(DriverActionResponse {
+        attempted_paths: vec!["windows.send_input.global_keyboard".into()],
+        rejected_paths: Vec::new(),
+        action_path: "windows.send_input.global_keyboard".into(),
+        fallback_used: false,
+        relocated: false,
+        foreground: None,
+        verified: true,
+    })
+}
+
+fn drag_desktop(request: DriverDesktopDragRequest) -> Result<DriverActionResponse, ErrorInfo> {
+    global_policy_gate()?;
+    let display = validate_display_ref(&request.display)?;
+    validate_display_point(&display, &request.start)?;
+    validate_display_point(&display, &request.end)?;
+    let foreground = foreground_window()
+        .map_err(|error| platform_error("foreground_swap_failed", error, "observe_desktop"))?;
+    policy_gate(&foreground)?;
+    let start = display_point(&display, &request.start);
+    let end = display_point(&display, &request.end);
+    send_mouse_drag(start, end).map_err(|error| {
+        action_error(
+            "action_failed",
+            &error.to_string(),
+            "observe_desktop",
+            &["windows.send_input.desktop_drag".into()],
+            &[],
+        )
+    })?;
+    Ok(DriverActionResponse {
+        attempted_paths: vec!["windows.send_input.desktop_drag".into()],
+        rejected_paths: Vec::new(),
+        action_path: "windows.send_input.desktop_drag".into(),
+        fallback_used: false,
+        relocated: false,
+        foreground: None,
+        verified: true,
+    })
+}
+
+fn public_display(display: DisplayInfo) -> DisplayRef {
+    DisplayRef {
+        id: display.id,
+        name: display.name,
+        primary: display.primary,
+        bounds: native_rect(display.bounds),
+        work_area: native_rect(display.work_area),
+        scale: f64::from(display.dpi) / 96.0,
+        topology_generation: display.topology_generation,
+    }
+}
+
+fn native_rect(rect: adh_windows_bindings::NativeRect) -> Rect {
+    Rect {
+        x: f64::from(rect.left),
+        y: f64::from(rect.top),
+        width: f64::from(rect.right.saturating_sub(rect.left)),
+        height: f64::from(rect.bottom.saturating_sub(rect.top)),
+    }
+}
+
+fn validate_display_ref(display: &DisplayRef) -> Result<DisplayInfo, ErrorInfo> {
+    let current = resolve_display(&display.id)
+        .map_err(|error| platform_error("display_not_found", error, "list_displays"))?;
+    if current.topology_generation != display.topology_generation {
+        return Err(ErrorInfo {
+            code: "stale_display_topology".into(),
+            message: "The display topology changed after this DisplayRef was created.".into(),
+            recovery: Some("list_displays_and_observe_again".into()),
+            retryable: true,
+            details: [
+                ("display_id".into(), display.id.clone().into()),
+                (
+                    "expected_topology_generation".into(),
+                    display.topology_generation.clone().into(),
+                ),
+                (
+                    "actual_topology_generation".into(),
+                    current.topology_generation.clone().into(),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        });
+    }
+    Ok(current)
+}
+
+fn validate_display_point(display: &DisplayInfo, point: &Point) -> Result<(), ErrorInfo> {
+    let width = i32::try_from(display.bounds.width()).unwrap_or(i32::MAX);
+    let height = i32::try_from(display.bounds.height()).unwrap_or(i32::MAX);
+    let x = round_i32(point.x);
+    let y = round_i32(point.y);
+    if x < 0 || y < 0 || x >= width || y >= height {
+        return Err(ErrorInfo {
+            code: "desktop_point_out_of_bounds".into(),
+            message: "The desktop point lies outside the selected display.".into(),
+            recovery: Some("observe_desktop".into()),
+            retryable: true,
+            details: [
+                ("display_id".into(), display.id.clone().into()),
+                ("point".into(), json!(point)),
+                ("width".into(), width.into()),
+                ("height".into(), height.into()),
+            ]
+            .into_iter()
+            .collect(),
+        });
+    }
+    Ok(())
+}
+
+fn display_point(display: &DisplayInfo, point: &Point) -> (i32, i32) {
+    (
+        display.bounds.left.saturating_add(round_i32(point.x)),
+        display.bounds.top.saturating_add(round_i32(point.y)),
+    )
+}
+
+fn global_policy_gate() -> Result<(), ErrorInfo> {
+    if !input_desktop_available()
+        .map_err(|error| platform_error("desktop_locked", error, "unlock_desktop"))?
+    {
+        return Err(driver_error(
+            "desktop_locked",
+            "The interactive input desktop is unavailable.",
+            Some("unlock_desktop"),
+            true,
+        ));
+    }
+    Ok(())
 }
 
 fn launch_app(request: DriverLaunchRequest) -> Result<DriverLaunchResponse, ErrorInfo> {
@@ -1541,11 +1790,14 @@ fn write_status(path: &Path, status: &DriverStatus<'_>) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use adh_protocol::DriverGetWindowRequest;
+    use adh_protocol::{DriverGetWindowRequest, Point};
     use serde_json::json;
 
-    use super::{app_matches, app_resolution_error, integrity_rank, unique_window};
-    use adh_windows_bindings::{AppLaunchKind, InstalledApp, NativeRect, WindowInfo};
+    use super::{
+        app_matches, app_resolution_error, display_point, integrity_rank, public_display,
+        unique_window, validate_display_point,
+    };
+    use adh_windows_bindings::{AppLaunchKind, DisplayInfo, InstalledApp, NativeRect, WindowInfo};
 
     fn window(id: &str, title: &str) -> WindowInfo {
         WindowInfo {
@@ -1601,6 +1853,39 @@ mod tests {
                 < 200
         );
         let _ = DriverGetWindowRequest::default();
+    }
+
+    #[test]
+    fn desktop_points_are_display_local_and_support_negative_virtual_origins() {
+        let display = DisplayInfo {
+            id: "display:left".into(),
+            name: r"\\.\DISPLAY2".into(),
+            primary: false,
+            bounds: NativeRect {
+                left: -1920,
+                top: 0,
+                right: 0,
+                bottom: 1080,
+            },
+            work_area: NativeRect {
+                left: -1920,
+                top: 0,
+                right: 0,
+                bottom: 1040,
+            },
+            dpi: 144,
+            topology_generation: "topology:test".into(),
+        };
+        let point = Point { x: 170.0, y: 150.0 };
+        assert!(validate_display_point(&display, &point).is_ok());
+        assert_eq!(display_point(&display, &point), (-1750, 150));
+        assert_eq!(public_display(display.clone()).scale, 1.5);
+        assert_eq!(
+            validate_display_point(&display, &Point { x: 1920.0, y: 0.0 })
+                .unwrap_err()
+                .code,
+            "desktop_point_out_of_bounds"
+        );
     }
 
     #[test]

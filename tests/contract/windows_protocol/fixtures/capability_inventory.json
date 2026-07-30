@@ -4,19 +4,25 @@
   "ready_methods": [
     "connect",
     "list_apps",
+    "list_displays",
+    "get_display",
     "list_windows",
     "get_window",
     "launch_app",
     "focus_window",
     "observe",
+    "observe_desktop",
+    "project_to_desktop",
     "click",
     "double_click",
     "perform_secondary",
     "type_text",
     "set_value",
     "press_key",
+    "press_global_key",
     "scroll",
     "drag",
+    "drag_desktop",
     "verify"
   ],
   "unavailable_methods": {},
@@ -62,6 +68,13 @@
     ],
     "drag.target": [
       "point_pair"
+    ],
+    "drag_desktop.target": [
+      "display_point_pair"
+    ],
+    "press_global_key.guard": [
+      "current_foreground",
+      "expected_foreground"
     ],
     "verify.condition": [
       "text_visible",

@@ -1,10 +1,23 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{AppRef, ElementSummary, Point, Rect, SecondaryAction, WindowId, WindowRef};
+use crate::{
+    AppRef, DisplayRef, ElementSummary, Point, Rect, SecondaryAction, WindowId, WindowRef,
+};
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DriverListAppsRequest {}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DriverListDisplaysRequest {}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DriverGetDisplayRequest {
+    pub display_id: Option<String>,
+    pub window_id: Option<String>,
+    #[serde(default)]
+    pub primary: bool,
+}
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct DriverWindow {
@@ -84,6 +97,31 @@ pub struct DriverObservation {
     pub window: DriverWindow,
     pub tree: Option<DriverTree>,
     pub capture: Option<DriverCapture>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct DriverObserveDesktopRequest {
+    pub display: DisplayRef,
+    pub screenshot_path: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct DriverDesktopObservation {
+    pub display: DisplayRef,
+    pub capture: DriverCapture,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct DriverGlobalKeyRequest {
+    pub key: String,
+    pub expected_foreground_window_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct DriverDesktopDragRequest {
+    pub display: DisplayRef,
+    pub start: Point,
+    pub end: Point,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

@@ -9,9 +9,10 @@ Use this loop:
 1. Explore the real app or web surface through ADH and collect stable target,
    state-transition, success, and failure evidence.
 2. Create or edit the Robot task, resources, variables schema, Python helpers,
-   and test data directly. Use
-   `adh rpa init --out <workspace> --name <name>` for a neutral workspace;
-   it must not infer workflow steps.
+   and test data directly. Use MCP `init_rpa` with `out` and `name` for a
+   neutral workspace; it must not infer workflow steps or overwrite a non-empty
+   destination. Use `adh rpa init --out <workspace> --name <name>` only in a
+   CLI-only host.
 3. Run `validate_rpa` through host-managed MCP before every execution, passing
    the same `variables` JSON file that will be used for the run when one exists.
    Use `adh rpa validate <workspace> --vars <input.json>` only in a CLI-only host.
