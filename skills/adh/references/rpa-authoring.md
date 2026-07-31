@@ -55,6 +55,14 @@ position, Tab counts, or an unexplained absolute screen coordinate. Canvas or
 other inherently geometric operations may use target-relative coordinates only
 when the source declares the coordinate contract and verification strategy.
 
+For a transient control fallback, a reusable task may call `Click Observed
+Point` only with a screenshot captured in the current run. The point must be
+recomputed from current observation bounds, a declared target-relative geometry
+contract, or an agent-authored pure-computation helper. Do not persist a point
+from exploration or expect Robot itself to visually interpret a screenshot.
+After the guarded click, assert an independent postcondition; a disappearing
+button is not sufficient evidence of success.
+
 Robot owns readable business orchestration. Python helpers may parse local
 files and perform pure computation, but all desktop or visible-web UI side
 effects must go through `ADHLibrary` or the Computer SDK. Do not use another UI

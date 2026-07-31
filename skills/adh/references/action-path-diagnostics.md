@@ -9,7 +9,10 @@ Use these responses:
 |---|---|
 | `selector_not_found` | Inspect the current tree and elements; correct the selector. |
 | `ambiguous_selector` | Add role, name, value, enabled, visible, or title constraints. |
-| `stale_element` / `missing_snapshot` | Observe again and create a new `ElementRef`. |
+| `missing_snapshot` | Observe again and create a new `ElementRef`. |
+| `stale_element` on stable UI | Observe once and create a new `ElementRef`. |
+| `stale_element` on a transient control | Do not loop semantic retries. Focus the target window, take one fresh screenshot, and use `computer.click(..., at=point, observation=state, max_age_ms=5000, verify="none")`, then verify the postcondition separately. |
+| `stale_observation` | The guarded screenshot became unsafe; take a new screenshot and recalculate the point. |
 | `window_not_found` / `window_ambiguous` | List windows and refine app, title, or PID. |
 | `background_unavailable` | Use the default `delivery="auto"`; use foreground only when required. |
 | `foreground_swap_failed` | Re-observe and verify the intended window can receive foreground input. |

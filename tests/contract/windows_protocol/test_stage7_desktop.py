@@ -192,3 +192,55 @@ def test_display_selector_validation_is_local() -> None:
         computer.get_display("display:left", primary=True)
     with pytest.raises(ValueError, match="non-empty"):
         computer.press_global_key("")
+
+
+def test_click_can_bind_a_point_to_a_fresh_window_observation() -> None:
+    calls: list[dict[str, Any]] = []
+
+    def handler(raw: bytes, timeout_ms: int) -> bytes:
+        del timeout_ms
+        request = decode_request(raw)
+        assert request.method == "computer.click"
+        calls.append(dict(request.params))
+        return response(request, {"ok": True})
+
+    computer = Computer(
+        WindowsPipeClient(FakeTransport(handler), IDENTITY),
+        "session-stage7",
+    )
+    state = window_observation()
+
+    assert computer.click(
+        EDGE,
+        at=(320, 240),
+        observation=state,
+        max_age_ms=750,
+        verify="none",
+    ).ok
+    assert calls[0]["point_guard"] == {
+        "snapshot_id": "snapshot-window",
+        "max_age_ms": 750,
+    }
+    assert calls[0]["at"] == {"x": 320.0, "y": 240.0}
+
+
+def test_observed_point_validation_rejects_unsafe_local_inputs() -> None:
+    def unexpected(raw: bytes, timeout_ms: int) -> bytes:
+        del raw, timeout_ms
+        raise AssertionError("invalid requests must not reach the daemon")
+
+    computer = Computer(
+        WindowsPipeClient(FakeTransport(unexpected), IDENTITY),
+        "session-stage7",
+    )
+    state = window_observation()
+    with pytest.raises(ValueError, match="outside"):
+        computer.click(EDGE, at=(1200, 100), observation=state)
+    with pytest.raises(ValueError, match="between 1 and 5000"):
+        computer.click(EDGE, at=(100, 100), observation=state, max_age_ms=0)
+    with pytest.raises(ValueError, match="different window"):
+        computer.click(
+            WindowRef("msedge.exe", "hwnd:other", "Other", 1234),
+            at=(100, 100),
+            observation=state,
+        )

@@ -86,12 +86,15 @@ Click Element  ${window}         ${editor}
 | Keyword | Arguments | Returns |
 |---|---|---|
 | `Click Element` | `window, element, delivery=auto, verify=auto` | none |
+| `Click Observed Point` | `window, observation, x, y, max_age=5s, delivery=auto, verify=none` | none |
 | `Type Text` | `window, text, element=None, delivery=auto, verify=auto` | none |
 | `Set Field Value` | `window, value, element, delivery=auto, verify=auto` | none |
 | `Press Key` | `window, key, delivery=auto` | none |
 | `Hotkey` | `window, keys, delivery=auto` | none |
 
 `verify` 的类型、默认值和语义与 `computer-sdk-api.md` 完全一致。API 不接受 `path_hint`。
+
+`Click Observed Point` 只用于瞬态控件在第一次 `stale_element` 后的坐标 fallback。`${observation}` 必须由当前运行刚刚截取，坐标必须从该观察的窗口截图边界、明确声明的目标相对几何规则或 agent 编写的纯计算 helper 重新计算。Robot 本身不会理解截图；不得把探索阶段的绝对坐标写入 task。关键字执行前检查观察年龄、窗口几何/DPI、显示器拓扑、前台窗口和截图边界，失败时以 `stale_observation` 终止且不点击。点击后必须验证独立业务后置条件。
 
 ### Assertions
 

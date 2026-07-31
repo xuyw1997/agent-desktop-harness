@@ -287,6 +287,39 @@ def test_library_exposes_remaining_computer_action_and_verify_keywords() -> None
     ]
 
 
+def test_robot_observed_point_passes_snapshot_guard_to_computer() -> None:
+    computer = FakeComputer()
+    library = library_with(computer)
+    state = Observation(
+        session_id="session-1",
+        snapshot_id="snapshot-guarded",
+        platform="windows",
+        window=WINDOW,
+        screen=ScreenInfo("window_screenshot", 1280, 720, 1.0, Point(10, 20)),
+        tree=None,
+        elements=(),
+        element_count=0,
+        raw_node_count=0,
+        text_truncated=False,
+        artifacts=(),
+    )
+
+    library.click_observed_point(WINDOW, state, 300, 200, max_age="750ms")
+
+    assert computer.action_calls == [
+        (
+            "click",
+            {
+                "at": (300.0, 200.0),
+                "observation": state,
+                "max_age_ms": 750,
+                "delivery": "auto",
+                "verify": "none",
+            },
+        )
+    ]
+
+
 def test_library_exposes_global_desktop_keywords() -> None:
     computer = FakeComputer()
     library = library_with(computer)

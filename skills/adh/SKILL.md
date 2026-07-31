@@ -79,6 +79,13 @@ If the UI may have changed, observe its actual state. Otherwise reuse the
 current evidence. Read `references/action-path-diagnostics.md`, and continue
 only the unfinished work.
 
+For a transient control that returns `stale_element`, do not repeatedly retry
+the same semantic action. Focus the target window, re-observe once with a screenshot, choose the point
+from that fresh window-screenshot coordinate space, and use an
+observation-guarded point click with a short maximum age and `verify="none"`.
+Verify the resulting state separately. Never reuse a point after the window,
+display, foreground app, or overlay may have changed.
+
 ## Boundaries
 
 Treat every `computer.*` action as a real desktop side effect. ADH does not wait

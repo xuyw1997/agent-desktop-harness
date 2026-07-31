@@ -664,3 +664,13 @@ public `ScreenInfo.width/height`、元素 bounds 和 point actions 都使用 `im
 - 桌面动作仍执行 input-desktop、secure surface、integrity/UIPI policy gate；全局快捷键提供 `expected_foreground` 防止焦点竞争导致误发。
 
 本次不增加 `wait_desktop()`。等待和重试由 agent-authored Python/Robot RPA 使用 `time.sleep()`、`observe_desktop()` 和有界循环实现；后续只有在重复代码形成稳定公共语义时再提升为 SDK 方法。
+
+## 10. Observation 绑定的瞬态坐标点击
+
+更新时间：2026-07-31。
+
+瞬态控件可能在 UIA 枚举与动作执行之间销毁并重建。Windows first-usable 不新增公共 `click_live(role/name)`，因为 role/name 仍可能产生多候选，而且会把 selector resolver 的歧义隐藏到点击动作中。稳定控件继续使用 fresh observation 上的 semantic selector；瞬态控件第一次返回 `stale_element` 后，agent 可以退化为 observation-guarded point click。
+
+调用方必须同时提供窗口截图坐标、产生该坐标的 `Observation` 和最长观察年龄。daemon pin 对应 snapshot 并校验 session/window ownership、截图存在和年龄；driver 在发送输入前再次校验坐标位于截图内、窗口 bounds/DPI 未变、窗口仍在同一 display、`topology_generation` 未变且目标仍是前台窗口。任何不一致返回 `stale_observation`（前台竞争可返回 `foreground_mismatch`），不得发送鼠标输入。
+
+该能力只绑定“当前观察”与“一次点击”，不保存坐标，也不尝试从 role/name 自动选择候选。可复用 Robot RPA 每次运行都必须从当次 observation bounds、声明的 target-relative geometry 或 agent-authored pure helper 重新计算点；探索阶段坐标不能进入源码。点击完成后以独立后置条件验证结果。

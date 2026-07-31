@@ -95,6 +95,7 @@ pub struct DriverCapture {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct DriverObservation {
     pub window: DriverWindow,
+    pub display: DisplayRef,
     pub tree: Option<DriverTree>,
     pub capture: Option<DriverCapture>,
 }
@@ -172,8 +173,19 @@ pub struct DriverActionRequest {
     pub action: DriverAction,
     pub element: Option<DriverElementTarget>,
     pub at: Option<Point>,
+    pub point_guard: Option<DriverPointGuard>,
     pub delivery: String,
     pub verify: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct DriverPointGuard {
+    pub snapshot_id: String,
+    pub window_bounds: Rect,
+    pub window_dpi: u32,
+    pub screenshot_width: u32,
+    pub screenshot_height: u32,
+    pub display: DisplayRef,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

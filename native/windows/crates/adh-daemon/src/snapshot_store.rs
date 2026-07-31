@@ -3,7 +3,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use adh_protocol::{ArtifactRef, DriverElementTarget, ElementRef, ErrorInfo};
+use adh_protocol::{
+    ArtifactRef, DisplayRef, DriverElementTarget, DriverPointGuard, ElementRef, ErrorInfo, Rect,
+};
 use serde_json::Value;
 
 const SNAPSHOT_TTL_SECONDS: u64 = 30 * 60;
@@ -16,9 +18,20 @@ pub struct SnapshotRecord {
     pub window_id: String,
     pub full_elements: Value,
     pub artifacts: Vec<ArtifactRef>,
+    point_geometry: Option<SnapshotPointGeometry>,
     created_at: u64,
+    created_at_ms: u64,
     last_accessed_at: u64,
     pin_count: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct SnapshotPointGeometry {
+    pub window_bounds: Rect,
+    pub window_dpi: u32,
+    pub screenshot_width: u32,
+    pub screenshot_height: u32,
+    pub display: DisplayRef,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -40,6 +53,13 @@ pub struct SnapshotPin<'a> {
     session_id: String,
     snapshot_id: String,
     pub target: DriverElementTarget,
+}
+
+pub struct SnapshotPointPin<'a> {
+    store: &'a SnapshotStore,
+    session_id: String,
+    snapshot_id: String,
+    pub guard: DriverPointGuard,
 }
 
 impl SnapshotStore {
@@ -65,15 +85,28 @@ impl SnapshotStore {
         full_elements: Value,
         artifacts: Vec<ArtifactRef>,
     ) -> Result<(String, Vec<SnapshotEviction>), ErrorInfo> {
-        self.insert_at(
+        self.insert_with_point_geometry(session_id, window_id, full_elements, artifacts, None)
+    }
+
+    pub fn insert_with_point_geometry(
+        &self,
+        session_id: &str,
+        window_id: String,
+        full_elements: Value,
+        artifacts: Vec<ArtifactRef>,
+        point_geometry: Option<SnapshotPointGeometry>,
+    ) -> Result<(String, Vec<SnapshotEviction>), ErrorInfo> {
+        self.insert_at_with_point_geometry(
             session_id,
             window_id,
             full_elements,
             artifacts,
-            epoch_seconds(),
+            point_geometry,
+            (epoch_seconds(), epoch_millis()),
         )
     }
 
+    #[cfg(test)]
     fn insert_at(
         &self,
         session_id: &str,
@@ -82,8 +115,28 @@ impl SnapshotStore {
         artifacts: Vec<ArtifactRef>,
         now: u64,
     ) -> Result<(String, Vec<SnapshotEviction>), ErrorInfo> {
+        self.insert_at_with_point_geometry(
+            session_id,
+            window_id,
+            full_elements,
+            artifacts,
+            None,
+            (now, now.saturating_mul(1000)),
+        )
+    }
+
+    fn insert_at_with_point_geometry(
+        &self,
+        session_id: &str,
+        window_id: String,
+        full_elements: Value,
+        artifacts: Vec<ArtifactRef>,
+        point_geometry: Option<SnapshotPointGeometry>,
+        now: (u64, u64),
+    ) -> Result<(String, Vec<SnapshotEviction>), ErrorInfo> {
+        let (now_seconds, now_ms) = now;
         let mut sessions = self.sessions.lock().map_err(lock_error)?;
-        let mut evictions = expire_locked(&mut sessions, now, self.ttl_seconds);
+        let mut evictions = expire_locked(&mut sessions, now_seconds, self.ttl_seconds);
         let session = sessions.entry(session_id.to_owned()).or_default();
         while session.len() >= self.max_per_session {
             let candidate = session
@@ -115,8 +168,10 @@ impl SnapshotStore {
                 window_id,
                 full_elements,
                 artifacts,
-                created_at: now,
-                last_accessed_at: now,
+                point_geometry,
+                created_at: now_seconds,
+                created_at_ms: now_ms,
+                last_accessed_at: now_seconds,
                 pin_count: 0,
             },
         );
@@ -211,6 +266,68 @@ impl SnapshotStore {
         })
     }
 
+    pub fn pin_point(
+        &self,
+        session_id: &str,
+        window_id: &str,
+        snapshot_id: &str,
+        max_age_ms: u64,
+    ) -> Result<SnapshotPointPin<'_>, ErrorInfo> {
+        self.pin_point_at(
+            session_id,
+            window_id,
+            snapshot_id,
+            max_age_ms,
+            epoch_millis(),
+        )
+    }
+
+    fn pin_point_at(
+        &self,
+        session_id: &str,
+        window_id: &str,
+        snapshot_id: &str,
+        max_age_ms: u64,
+        now_ms: u64,
+    ) -> Result<SnapshotPointPin<'_>, ErrorInfo> {
+        let mut sessions = self.sessions.lock().map_err(lock_error)?;
+        let record = sessions
+            .get_mut(session_id)
+            .and_then(|records| records.get_mut(snapshot_id))
+            .ok_or_else(|| missing_snapshot(snapshot_id))?;
+        if record.window_id != window_id {
+            return Err(stale_observation(
+                snapshot_id,
+                "snapshot_belongs_to_different_window",
+            ));
+        }
+        let age_ms = now_ms.saturating_sub(record.created_at_ms);
+        if age_ms > max_age_ms {
+            let mut error = stale_observation(snapshot_id, "observation_too_old");
+            error.details.insert("age_ms".into(), age_ms.into());
+            error.details.insert("max_age_ms".into(), max_age_ms.into());
+            return Err(error);
+        }
+        let geometry = record.point_geometry.clone().ok_or_else(|| {
+            stale_observation(snapshot_id, "observation_has_no_window_screenshot")
+        })?;
+        record.pin_count = record.pin_count.saturating_add(1);
+        record.last_accessed_at = epoch_seconds();
+        Ok(SnapshotPointPin {
+            store: self,
+            session_id: session_id.to_owned(),
+            snapshot_id: snapshot_id.to_owned(),
+            guard: DriverPointGuard {
+                snapshot_id: snapshot_id.to_owned(),
+                window_bounds: geometry.window_bounds,
+                window_dpi: geometry.window_dpi,
+                screenshot_width: geometry.screenshot_width,
+                screenshot_height: geometry.screenshot_height,
+                display: geometry.display,
+            },
+        })
+    }
+
     #[cfg(test)]
     fn pin_at(&self, session_id: &str, snapshot_id: &str, now: u64) -> Result<(), ErrorInfo> {
         let mut sessions = self.sessions.lock().map_err(lock_error)?;
@@ -238,6 +355,19 @@ impl SnapshotStore {
 }
 
 impl Drop for SnapshotPin<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut sessions) = self.store.sessions.lock() {
+            if let Some(record) = sessions
+                .get_mut(&self.session_id)
+                .and_then(|records| records.get_mut(&self.snapshot_id))
+            {
+                record.pin_count = record.pin_count.saturating_sub(1);
+            }
+        }
+    }
+}
+
+impl Drop for SnapshotPointPin<'_> {
     fn drop(&mut self) {
         if let Ok(mut sessions) = self.store.sessions.lock() {
             if let Some(record) = sessions
@@ -333,6 +463,21 @@ fn stale_element(element: &ElementRef, reason: &str) -> ErrorInfo {
     }
 }
 
+fn stale_observation(snapshot_id: &str, reason: &str) -> ErrorInfo {
+    ErrorInfo {
+        code: "stale_observation".into(),
+        message: format!("Observation {snapshot_id} is stale for a guarded point action."),
+        recovery: Some("observe".into()),
+        retryable: true,
+        details: [
+            ("snapshot_id".into(), snapshot_id.into()),
+            ("reason".into(), reason.into()),
+        ]
+        .into_iter()
+        .collect(),
+    }
+}
+
 fn string_field(value: &Value, name: &str) -> Option<String> {
     value.get(name).and_then(Value::as_str).map(str::to_owned)
 }
@@ -354,12 +499,57 @@ fn epoch_seconds() -> u64 {
         .as_secs()
 }
 
+fn epoch_millis() -> u64 {
+    u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX)
+}
+
 #[cfg(test)]
 mod tests {
-    use adh_protocol::ElementRef;
+    use adh_protocol::{DisplayRef, ElementRef, Rect};
     use serde_json::json;
 
-    use super::{SnapshotStore, MAX_SNAPSHOTS_PER_SESSION, SNAPSHOT_TTL_SECONDS};
+    use super::{
+        SnapshotPointGeometry, SnapshotStore, MAX_SNAPSHOTS_PER_SESSION, SNAPSHOT_TTL_SECONDS,
+    };
+
+    fn point_geometry() -> SnapshotPointGeometry {
+        SnapshotPointGeometry {
+            window_bounds: Rect {
+                x: 100.0,
+                y: 200.0,
+                width: 800.0,
+                height: 600.0,
+            },
+            window_dpi: 144,
+            screenshot_width: 800,
+            screenshot_height: 600,
+            display: DisplayRef {
+                id: "display:one".into(),
+                name: "One".into(),
+                primary: true,
+                bounds: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1920.0,
+                    height: 1080.0,
+                },
+                work_area: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1920.0,
+                    height: 1040.0,
+                },
+                scale: 1.5,
+                topology_generation: "topology:one".into(),
+            },
+        }
+    }
 
     #[test]
     fn production_limits_are_thirty_minutes_and_128_per_session() {
@@ -489,6 +679,54 @@ mod tests {
                 .unwrap()
                 .code,
             "stale_element"
+        );
+    }
+
+    #[test]
+    fn guarded_point_pins_fresh_screenshot_geometry_and_rejects_stale_inputs() {
+        let store = SnapshotStore::new();
+        let (snapshot, _) = store
+            .insert_at_with_point_geometry(
+                "a",
+                "window-a".into(),
+                json!([]),
+                Vec::new(),
+                Some(point_geometry()),
+                (1, 1000),
+            )
+            .unwrap();
+        let pin = store
+            .pin_point_at("a", "window-a", &snapshot, 500, 1400)
+            .unwrap();
+        assert_eq!(pin.guard.snapshot_id, snapshot);
+        assert_eq!(pin.guard.screenshot_width, 800);
+        assert_eq!(pin.guard.display.topology_generation, "topology:one");
+        drop(pin);
+
+        let old = store
+            .pin_point_at("a", "window-a", &snapshot, 500, 1501)
+            .err()
+            .unwrap();
+        assert_eq!(old.code, "stale_observation");
+        assert_eq!(old.details["reason"], "observation_too_old");
+
+        let wrong_window = store
+            .pin_point_at("a", "window-b", &snapshot, 500, 1200)
+            .err()
+            .unwrap();
+        assert_eq!(wrong_window.code, "stale_observation");
+
+        let (without_screenshot, _) = store
+            .insert_at("b", "window-b".into(), json!([]), Vec::new(), 2)
+            .unwrap();
+        let missing_capture = store
+            .pin_point_at("b", "window-b", &without_screenshot, 500, 2200)
+            .err()
+            .unwrap();
+        assert_eq!(missing_capture.code, "stale_observation");
+        assert_eq!(
+            missing_capture.details["reason"],
+            "observation_has_no_window_screenshot"
         );
     }
 }

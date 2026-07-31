@@ -12,8 +12,8 @@ use adh_protocol::{
     DriverForegroundResult, DriverGetDisplayRequest, DriverGetWindowRequest,
     DriverGlobalKeyRequest, DriverLaunchRequest, DriverLaunchResponse, DriverListAppsRequest,
     DriverListDisplaysRequest, DriverListWindowsRequest, DriverObservation,
-    DriverObserveDesktopRequest, DriverObserveRequest, DriverRejectedPath, DriverTree,
-    DriverWindow, ElementSummary, ErrorInfo, Platform, Point, Rect, RequestEnvelope,
+    DriverObserveDesktopRequest, DriverObserveRequest, DriverPointGuard, DriverRejectedPath,
+    DriverTree, DriverWindow, ElementSummary, ErrorInfo, Platform, Point, Rect, RequestEnvelope,
     ResponseEnvelope, SecondaryAction, WindowId, WindowRef,
 };
 use adh_windows_bindings::{
@@ -599,6 +599,9 @@ fn launch_app(request: DriverLaunchRequest) -> Result<DriverLaunchResponse, Erro
 fn observe(request: DriverObserveRequest) -> Result<DriverObservation, ErrorInfo> {
     let window = resolve_window(&request.window_id)
         .map_err(|error| platform_error("window_not_found", error, "get_window"))?;
+    let display = display_for_window(&request.window_id)
+        .map(public_display)
+        .map_err(|error| platform_error("display_not_found", error, "list_displays"))?;
     let driver_window = driver_window(window.clone());
     let tree = if request.include_tree {
         let hwnd = window.hwnd().ok_or_else(|| {
@@ -710,6 +713,7 @@ fn observe(request: DriverObserveRequest) -> Result<DriverObservation, ErrorInfo
     };
     Ok(DriverObservation {
         window: driver_window,
+        display,
         tree,
         capture,
     })
@@ -743,6 +747,9 @@ fn dispatch_action(request: DriverActionRequest) -> Result<DriverActionResponse,
             true,
         )
     })?;
+    if let Some(guard) = request.point_guard.as_ref() {
+        validate_point_guard(&window, request.at.as_ref(), guard)?;
+    }
     let mut attempted_paths = Vec::new();
     let mut rejected_paths = Vec::new();
     let mut relocated = false;
@@ -952,6 +959,122 @@ fn dispatch_action(request: DriverActionRequest) -> Result<DriverActionResponse,
         foreground: Some(foreground_result(foreground)),
         verified: true,
     })
+}
+
+fn validate_point_guard(
+    window: &WindowInfo,
+    point: Option<&Point>,
+    guard: &DriverPointGuard,
+) -> Result<(), ErrorInfo> {
+    let point = point.ok_or_else(|| {
+        driver_error(
+            "invalid_argument",
+            "point_guard requires a point target",
+            None,
+            false,
+        )
+    })?;
+    validate_point_guard_geometry(window, point, guard)?;
+
+    let current_display = display_for_window(&window.id)
+        .map_err(|error| platform_error("display_not_found", error, "observe"))?;
+    if current_display.id != guard.display.id
+        || current_display.topology_generation != guard.display.topology_generation
+    {
+        return Err(stale_observation_error(
+            guard,
+            "display_topology_changed",
+            [
+                ("actual_display_id".into(), current_display.id.into()),
+                (
+                    "actual_topology_generation".into(),
+                    current_display.topology_generation.into(),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        ));
+    }
+
+    let foreground = foreground_window()
+        .map_err(|error| platform_error("foreground_swap_failed", error, "observe"))?;
+    if foreground.id != window.id {
+        return Err(ErrorInfo {
+            code: "foreground_mismatch".into(),
+            message: "The foreground window changed after the guarded observation.".into(),
+            recovery: Some("focus_expected_window_and_observe_again".into()),
+            retryable: true,
+            details: [
+                ("snapshot_id".into(), guard.snapshot_id.clone().into()),
+                ("expected_window_id".into(), window.id.clone().into()),
+                ("actual_window_id".into(), foreground.id.into()),
+            ]
+            .into_iter()
+            .collect(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_point_guard_geometry(
+    window: &WindowInfo,
+    point: &Point,
+    guard: &DriverPointGuard,
+) -> Result<(), ErrorInfo> {
+    if point.x < 0.0
+        || point.y < 0.0
+        || point.x >= f64::from(guard.screenshot_width)
+        || point.y >= f64::from(guard.screenshot_height)
+    {
+        return Err(driver_error(
+            "invalid_argument",
+            "The guarded point lies outside the observation screenshot.",
+            Some("observe"),
+            false,
+        ));
+    }
+
+    let current_bounds = native_rect(window.bounds);
+    if current_bounds != guard.window_bounds || window.dpi != guard.window_dpi {
+        return Err(stale_observation_error(
+            guard,
+            "window_geometry_changed",
+            [
+                ("actual_window_bounds".into(), json!(current_bounds)),
+                ("actual_window_dpi".into(), window.dpi.into()),
+            ]
+            .into_iter()
+            .collect(),
+        ));
+    }
+
+    Ok(())
+}
+
+fn stale_observation_error(
+    guard: &DriverPointGuard,
+    reason: &str,
+    mut details: BTreeMap<String, Value>,
+) -> ErrorInfo {
+    details.insert("snapshot_id".into(), guard.snapshot_id.clone().into());
+    details.insert("reason".into(), reason.into());
+    details.insert("expected_window_bounds".into(), json!(guard.window_bounds));
+    details.insert("expected_window_dpi".into(), guard.window_dpi.into());
+    details.insert(
+        "expected_display_id".into(),
+        guard.display.id.clone().into(),
+    );
+    details.insert(
+        "expected_topology_generation".into(),
+        guard.display.topology_generation.clone().into(),
+    );
+    ErrorInfo {
+        code: "stale_observation".into(),
+        message: "The window or display changed after the point observation.".into(),
+        recovery: Some("observe".into()),
+        retryable: true,
+        details,
+    }
 }
 
 fn semantic_action(action: &DriverAction, verify: bool) -> Option<(&'static str, UiActionKind)> {
@@ -1790,12 +1913,12 @@ fn write_status(path: &Path, status: &DriverStatus<'_>) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use adh_protocol::{DriverGetWindowRequest, Point};
+    use adh_protocol::{DisplayRef, DriverGetWindowRequest, DriverPointGuard, Point, Rect};
     use serde_json::json;
 
     use super::{
         app_matches, app_resolution_error, display_point, integrity_rank, public_display,
-        unique_window, validate_display_point,
+        unique_window, validate_display_point, validate_point_guard_geometry,
     };
     use adh_windows_bindings::{AppLaunchKind, DisplayInfo, InstalledApp, NativeRect, WindowInfo};
 
@@ -1886,6 +2009,58 @@ mod tests {
                 .code,
             "desktop_point_out_of_bounds"
         );
+    }
+
+    #[test]
+    fn guarded_point_geometry_rejects_moved_windows_and_out_of_bounds_points() {
+        let window = window("hwnd:1", "Downloads");
+        let guard = DriverPointGuard {
+            snapshot_id: "snapshot:one".into(),
+            window_bounds: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 800.0,
+                height: 600.0,
+            },
+            window_dpi: 96,
+            screenshot_width: 800,
+            screenshot_height: 600,
+            display: DisplayRef {
+                id: "display:one".into(),
+                name: "One".into(),
+                primary: true,
+                bounds: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1920.0,
+                    height: 1080.0,
+                },
+                work_area: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1920.0,
+                    height: 1040.0,
+                },
+                scale: 1.0,
+                topology_generation: "topology:one".into(),
+            },
+        };
+        assert!(
+            validate_point_guard_geometry(&window, &Point { x: 400.0, y: 300.0 }, &guard,).is_ok()
+        );
+        assert_eq!(
+            validate_point_guard_geometry(&window, &Point { x: 800.0, y: 300.0 }, &guard,)
+                .unwrap_err()
+                .code,
+            "invalid_argument"
+        );
+
+        let mut moved = window;
+        moved.bounds.left = 10;
+        let stale = validate_point_guard_geometry(&moved, &Point { x: 400.0, y: 300.0 }, &guard)
+            .unwrap_err();
+        assert_eq!(stale.code, "stale_observation");
+        assert_eq!(stale.details["reason"], "window_geometry_changed");
     }
 
     #[test]

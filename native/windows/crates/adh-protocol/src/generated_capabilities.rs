@@ -25,7 +25,7 @@ pub const READY_METHODS: &[&str] = &[
     "verify",
 ];
 pub const UNAVAILABLE_METHODS: &[(&str, &str)] = &[];
-pub const READY_OPTIONS_JSON: &str = r#"{"action.delivery":["auto","foreground"],"action.verify":["auto","none"],"click.target":["element","point"],"double_click.target":["element","point"],"drag.target":["point_pair"],"drag_desktop.target":["display_point_pair"],"observe.include_actions":["false","true"],"perform_secondary.target":["element_action"],"press_global_key.guard":["current_foreground","expected_foreground"],"press_key.input":["key","keys"],"scroll.target":["element","point","window_center"],"set_value.target":["element"],"type_text.target":["element","window"],"verify.condition":["text_visible","tree_contains","window_title_contains","element_exists","element_enabled","element_focused"]}"#;
+pub const READY_OPTIONS_JSON: &str = r#"{"action.delivery":["auto","foreground"],"action.verify":["auto","none"],"click.target":["element","point","observed_point"],"double_click.target":["element","point"],"drag.target":["point_pair"],"drag_desktop.target":["display_point_pair"],"observe.include_actions":["false","true"],"perform_secondary.target":["element_action"],"press_global_key.guard":["current_foreground","expected_foreground"],"press_key.input":["key","keys"],"scroll.target":["element","point","window_center"],"set_value.target":["element"],"type_text.target":["element","window"],"verify.condition":["text_visible","tree_contains","window_title_contains","element_exists","element_enabled","element_focused"]}"#;
 pub const UNAVAILABLE_OPTIONS: &[(&str, &str)] = &[
     ("action.delivery.background", "not_in_windows_first_usable"),
     ("action.verify.tree", "not_in_windows_first_usable"),

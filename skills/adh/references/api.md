@@ -16,7 +16,7 @@ computer.focus_window(window) -> ActionResult
 computer.observe(window, *, include_screenshot=True, include_tree=True, include_actions=False) -> Observation
 computer.observe_desktop(display) -> DesktopObservation
 computer.project_to_desktop(window_observation, rect) -> DesktopRegion
-computer.click(window, *, element=None, at=None, delivery="auto", verify="auto") -> ActionResult
+computer.click(window, *, element=None, at=None, observation=None, max_age_ms=5000, delivery="auto", verify="auto") -> ActionResult
 computer.double_click(window, *, element=None, at=None, delivery="auto", verify="auto") -> ActionResult
 computer.perform_secondary(window, *, element, action, delivery="auto", verify="auto") -> ActionResult
 computer.type_text(window, text, *, element=None, delivery="auto", verify="auto") -> ActionResult
@@ -43,7 +43,9 @@ Ready option values are:
 
 - `delivery`: `"auto"` or `"foreground"`.
 - action `verify`: `"auto"` or `"none"`.
-- click/double-click target: exactly one of `element` or `at`.
+- click/double-click target: exactly one of `element` or `at`. For a transient
+  point click, bind `at` to the screenshot-bearing `Observation` that produced
+  it with `observation=state`; the observation must be at most 5000 ms old.
 - secondary action target: an `element` and an action id/label disclosed by an
   `observe(include_actions=True)` snapshot.
 - set-value target: an `element`; this replaces through UIA ValuePattern and
@@ -82,6 +84,29 @@ fresh desktop observations when an overlay may still be loading.
 `observe(include_actions=True)` requires `include_tree=True`. Background
 delivery, explicit tree verification, and screenshot verification remain
 unavailable in this release.
+
+After the first `stale_element` from a transient control, take one fresh
+screenshot and switch to an observation-guarded point instead of looping the
+same semantic action:
+
+```python
+computer.focus_window(window)
+state = computer.observe(window, include_screenshot=True)
+# Derive this screenshot-relative point from state.screen/state artifacts now.
+point = (420, 315)
+computer.click(
+    window,
+    at=point,
+    observation=state,
+    max_age_ms=5000,
+    verify="none",
+)
+```
+
+The guard rejects the click with `stale_observation` if the observation is too
+old, belongs to another window/session, lacks a window screenshot, or no longer
+matches the current window geometry, DPI, display topology, or foreground
+window. Re-observe and recalculate the point; never reuse the old coordinate.
 
 `verify` performs one observation and supports a single condition key:
 `text_visible`, `tree_contains`, `window_title_contains`, `element_exists`,

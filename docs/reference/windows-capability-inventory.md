@@ -43,7 +43,7 @@ ADH version: `0.1.0`
 | `action.delivery` | `auto`, `foreground` |
 | `action.verify` | `auto`, `none` |
 | `observe.include_actions` | `false`, `true` |
-| `click.target` | `element`, `point` |
+| `click.target` | `element`, `point`, `observed_point` |
 | `double_click.target` | `element`, `point` |
 | `perform_secondary.target` | `element_action` |
 | `type_text.target` | `element`, `window` |

@@ -667,6 +667,13 @@ Exit gate 记录（2026-07-22 21:50:37 +08:00）：Rust workspace test 通过（
 - visible Edge accessibility backend 通过 role/name/document ancestor selector conformance；百度搜索 smoke 完成导航、参数化关键词输入、提交、结果页验证和最终截图导出。
 - RPA Challenge Input Forms 作为后续挑战目标，不阻塞 Stage 13；规范见 [`agent-computer-use-rpa-challenge-input-forms-design.md`](agent-computer-use-rpa-challenge-input-forms-design.md)。
 
+### 2026-07-31 Observation 绑定瞬态坐标点击进度
+
+- 已扩展现有 `click(at=...)`，以可选 `Observation` 和最长年龄绑定一次坐标动作；未新增公共 `click_live(role/name)`。
+- daemon 已实现 snapshot pin、session/window ownership、截图存在和年龄检查；Windows driver 已实现截图边界、窗口 bounds/DPI、display id/topology 与 foreground 的执行前检查。
+- 已增加稳定错误码 `stale_observation`、Robot `Click Observed Point` 关键字、agent skill 的首次 stale fallback 规则，以及 SDK/Robot/Rust unit/contract 覆盖。
+- 可复用 RPA 的坐标必须在每次运行中从当次观察几何或纯计算 helper 生成；探索阶段坐标禁止持久化，动作后仍需独立验证。
+
 ## 12. Canonical Smoke 映射
 
 [`tests/smoke/cases.yaml`](../../tests/smoke/cases.yaml) 是唯一 case inventory；本表只映射首次具备执行条件的 stage，不重新定义 case 内容。

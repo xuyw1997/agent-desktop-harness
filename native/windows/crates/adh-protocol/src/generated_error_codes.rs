@@ -18,6 +18,7 @@ pub const STANDARD_ERROR_CODES: &[&str] = &[
     "missing_snapshot",
     "unknown_element_index",
     "stale_element",
+    "stale_observation",
     "element_not_found",
     "selector_not_found",
     "ambiguous_selector",

@@ -356,6 +356,8 @@ class Computer(Protocol):
         *,
         element: ElementRef | None = None,
         at: PointLike | None = None,
+        observation: Observation | None = None,
+        max_age_ms: int = 5000,
         delivery: DeliveryMode = "auto",
         verify: VerifyMode = "auto",
     ) -> ActionResult: ...
@@ -487,6 +489,13 @@ verify
 - `project_to_desktop` projects a window-observation rectangle onto one display. A region spanning displays fails with `cross_display_region`; cross-display drag is intentionally deferred.
 - No fixed wait method is added. Agent-authored RPA uses `time.sleep()` plus repeated `observe_desktop()` for bounded polling and verification.
 
+#### 2026-07-31 observation-guarded transient point update
+
+- No public `click_live(role/name)` selector is added. Stable controls continue to use fresh semantic selectors and `ElementRef` actions.
+- A transient control that first fails with `stale_element` may use `click(at=..., observation=...)`. The point is bound to the screenshot-bearing observation that produced it.
+- The observation is valid for at most `max_age_ms` (default and maximum 5000 ms). The daemon and driver recheck session/window ownership, screenshot bounds, window geometry and DPI, display identity/topology, and the current foreground window immediately before dispatch.
+- A failed guard returns `stale_observation` and performs no click. The caller must observe again and recalculate the point; exploration-time coordinates must never be persisted into reusable RPA source.
+
 首版 Windows 语义：
 
 - `list_apps` 和 `launch_app` 共享 native installed-app inventory；`launch_app` 支持显示名、executable name、绝对路径、canonical app id、Windows `aumid` 和不经 shell 解释的 `args`。
@@ -617,8 +626,10 @@ Python facade 不接受裸 `element_index`。`ElementRef.snapshot_id` 必须存�
 - `element` 与 `at` 必须且只能提供一个。
 - 元素优先使用 Invoke/Press/Toggle/SelectionItem 等 semantic action。
 - 坐标先做 hit-test，再选择 background 或 foreground path。
+- `observation` 只能与 `at` 一起使用，并且必须是同一 session、同一窗口、包含窗口截图的当前 `Observation`；`max_age_ms` 必须在 1 到 5000 之间。
+- 受保护坐标在 dispatch 前重新检查观察年龄、截图边界、窗口位置/尺寸/DPI、显示器 id/拓扑和前台窗口。任何检查失败均不发送输入，抛出 `stale_observation` 或 `foreground_mismatch`。
 - 成功返回 `ActionResult(ok=True)`。
-- 主要失败：`missing_snapshot`、`unknown_element_index`、`stale_element`、`background_unavailable`、`foreground_swap_failed`、`verification_failed`。
+- 主要失败：`missing_snapshot`、`unknown_element_index`、`stale_element`、`stale_observation`、`foreground_mismatch`、`background_unavailable`、`foreground_swap_failed`、`verification_failed`。
 
 ### 6.3 `double_click(...)`
 
@@ -798,6 +809,7 @@ DTO 不得包含 live native handle、Python object repr、未声明二进制数
 | `missing_snapshot` | ElementRef 的 snapshot 不存在 | `observe` |
 | `unknown_element_index` | snapshot 中无该 index | `observe` |
 | `stale_element` | 元素变化且不能安全 relocation | `observe` |
+| `stale_observation` | 受保护坐标所绑定的截图已过期、越界或与当前窗口/显示器状态不一致 | 重新 `observe` 并计算坐标 |
 | `element_not_found` | 目标或焦点元素不存在 | `observe` / 聚焦 |
 | `selector_not_found` | find/relocation 无候选 | 修改条件 |
 | `ambiguous_selector` | 多个近似候选 | 增强条件 |
@@ -1035,7 +1047,7 @@ dispatch path、fallback 和 foreground 细节只进入 event log/expert diagnos
 | `launch_app` | CLI `run_python` cell | `Open Target App` | `run_python` |
 | `focus_window` | CLI `run_python` cell | `Focus Window` | `run_python` |
 | `observe` | CLI `run_python` cell | `Observe Window` | `run_python` |
-| `click` | CLI `run_python` cell | `Click Element` / `Click Point` | `run_python` |
+| `click` | CLI `run_python` cell | `Click Element` / `Click Point` / `Click Observed Point` | `run_python` |
 | `double_click` | CLI `run_python` cell | `Double Click Element` / `Double Click Point` | `run_python` |
 | `perform_secondary` | CLI `run_python` cell | `Perform Secondary Action` | `run_python` |
 | `type_text` | CLI `run_python` cell | `Type Text` | `run_python` |

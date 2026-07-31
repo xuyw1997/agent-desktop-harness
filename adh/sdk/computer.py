@@ -309,13 +309,55 @@ class Computer:
             raise ADHError(ErrorInfo("protocol_error", "Successful action response must contain ok=true.", "restart_daemon", True, {}))
         return ActionResult(ok=True)
 
-    def click(self, window: WindowRef, *, element: ElementRef | None = None, at: PointLike | None = None,
-              delivery: str = "auto", verify: str = "auto") -> ActionResult:
+    def click(
+        self,
+        window: WindowRef,
+        *,
+        element: ElementRef | None = None,
+        at: PointLike | None = None,
+        observation: Observation | None = None,
+        max_age_ms: int = 5000,
+        delivery: str = "auto",
+        verify: str = "auto",
+    ) -> ActionResult:
         if (element is None) == (at is None):
             raise ValueError("exactly one of element or at is required")
+        point = self._point(at)
+        point_guard: dict[str, JSONValue] | None = None
+        if observation is not None:
+            if not isinstance(observation, Observation):
+                raise TypeError("observation must be an Observation")
+            if element is not None or point is None:
+                raise ValueError("observation guard requires a point target")
+            if observation.window.id != window.id:
+                raise ValueError("observation belongs to a different window")
+            if self.session_id is not None and observation.session_id != self.session_id:
+                raise ValueError("observation belongs to a different session")
+            screen = observation.screen
+            if screen is None or screen.coordinate_space != "window_screenshot":
+                raise ValueError("observation guard requires a window screenshot")
+            if isinstance(max_age_ms, bool) or not isinstance(max_age_ms, int):
+                raise TypeError("max_age_ms must be an integer")
+            if not 1 <= max_age_ms <= 5000:
+                raise ValueError("max_age_ms must be between 1 and 5000")
+            if not (
+                0 <= float(point["x"]) < screen.width
+                and 0 <= float(point["y"]) < screen.height
+            ):
+                raise ValueError("point lies outside the observation screenshot")
+            point_guard = {
+                "snapshot_id": observation.snapshot_id,
+                "max_age_ms": max_age_ms,
+            }
         self._action_options(delivery, verify)
-        return self._action("click", {"window": window.model_dump(), "element": self._element(element),
-                                      "at": self._point(at), "delivery": delivery, "verify": verify})
+        return self._action("click", {
+            "window": window.model_dump(),
+            "element": self._element(element),
+            "at": point,
+            "point_guard": point_guard,
+            "delivery": delivery,
+            "verify": verify,
+        })
 
     def double_click(
         self,

@@ -41,7 +41,8 @@
     ],
     "click.target": [
       "element",
-      "point"
+      "point",
+      "observed_point"
     ],
     "double_click.target": [
       "element",

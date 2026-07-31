@@ -28,8 +28,8 @@ pub use driver::{
     DriverForegroundResult, DriverGetDisplayRequest, DriverGetWindowRequest,
     DriverGlobalKeyRequest, DriverLaunchRequest, DriverLaunchResponse, DriverListAppsRequest,
     DriverListDisplaysRequest, DriverListWindowsRequest, DriverObservation,
-    DriverObserveDesktopRequest, DriverObserveRequest, DriverRejectedPath, DriverTree,
-    DriverWindow,
+    DriverObserveDesktopRequest, DriverObserveRequest, DriverPointGuard, DriverRejectedPath,
+    DriverTree, DriverWindow,
 };
 pub use element_record::{ElementRef, ElementSummary, SecondaryAction};
 pub use error::ErrorInfo;

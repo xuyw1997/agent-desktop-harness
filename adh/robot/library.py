@@ -620,6 +620,32 @@ class ADHLibrary:
             ),
         )
 
+    @keyword("Click Observed Point")
+    def click_observed_point(
+        self,
+        window: WindowRef,
+        observation: Observation,
+        x: float | int,
+        y: float | int,
+        max_age: str | int | float = "5s",
+        delivery: str = "auto",
+        verify: str = "none",
+    ) -> None:
+        self._remember_window(window)
+        max_age_ms = round(_seconds(max_age, 5.0) * 1000)
+        self._run_action(
+            "Click Observed Point",
+            window,
+            lambda: self._require_computer().click(
+                window,
+                at=(float(x), float(y)),
+                observation=observation,
+                max_age_ms=max_age_ms,
+                delivery=delivery,
+                verify=verify,
+            ),
+        )
+
     @keyword("Double Click Element")
     def double_click_element(
         self,

@@ -24,7 +24,7 @@ use crate::doctor_command::build_doctor_report;
 use crate::driver_supervisor::{DriverStatus, DriverSupervisor};
 use crate::event_log_writer::EventLogWriter;
 use crate::python_worker_supervisor::PythonWorkerSupervisor;
-use crate::snapshot_store::{SnapshotEviction, SnapshotStore};
+use crate::snapshot_store::{SnapshotEviction, SnapshotPointGeometry, SnapshotStore};
 use crate::{DataRoot, InstallLayout, RuntimeManifest, SessionRegistry};
 
 const DRIVER_TIMEOUT: Duration = Duration::from_secs(15);
@@ -136,6 +136,7 @@ struct ActionRequest {
     window: WindowRef,
     element: Option<ElementRef>,
     at: Option<Point>,
+    point_guard: Option<PointGuardRequest>,
     delivery: String,
     #[serde(default = "default_verify")]
     verify: String,
@@ -150,6 +151,12 @@ struct ActionRequest {
     dy: f64,
     start: Option<Point>,
     end: Option<Point>,
+}
+
+#[derive(Deserialize)]
+struct PointGuardRequest {
+    snapshot_id: String,
+    max_age_ms: u64,
 }
 
 #[derive(Deserialize)]
@@ -1361,10 +1368,20 @@ fn persist_observation(
         )
     };
     let element_count = u64::try_from(elements.len()).unwrap_or(u64::MAX);
-    let (snapshot_id, evictions) =
-        state
-            .snapshots
-            .insert(session_id, window_id, full_elements, artifacts.clone())?;
+    let point_geometry = capture.as_ref().map(|capture| SnapshotPointGeometry {
+        window_bounds: observed.window.bounds,
+        window_dpi: observed.window.dpi,
+        screenshot_width: capture.width,
+        screenshot_height: capture.height,
+        display: observed.display.clone(),
+    });
+    let (snapshot_id, evictions) = state.snapshots.insert_with_point_geometry(
+        session_id,
+        window_id,
+        full_elements,
+        artifacts.clone(),
+        point_geometry,
+    )?;
     append_evictions(state, &evictions)?;
     let screen = capture.as_ref().map(|capture| ScreenInfo {
         coordinate_space: CoordinateSpace::WindowScreenshot,
@@ -1570,6 +1587,18 @@ fn action(
                     })
                     .transpose()?;
                 let resolved_target = pin.as_ref().map(|pin| pin.target.clone());
+                let point_pin = request
+                    .point_guard
+                    .as_ref()
+                    .map(|guard| {
+                        state.snapshots.pin_point(
+                            &request.session_id,
+                            &window_id,
+                            &guard.snapshot_id,
+                            guard.max_age_ms,
+                        )
+                    })
+                    .transpose()?;
                 let resolved_action =
                     resolve_driver_action(&action_value, resolved_target.as_ref())?;
                 let params = to_value(DriverActionRequest {
@@ -1577,6 +1606,7 @@ fn action(
                     action: resolved_action,
                     element: resolved_target.clone(),
                     at: request.at,
+                    point_guard: point_pin.as_ref().map(|pin| pin.guard.clone()),
                     delivery: request.delivery.clone(),
                     verify: request.verify.clone(),
                 })?;
@@ -1678,6 +1708,15 @@ fn validate_action(method: &str, request: &ActionRequest) -> Result<(), ErrorInf
         "click" | "double_click" if request.element.is_some() == request.at.is_some() => Err(
             invalid_argument("click and double_click require exactly one of element or at"),
         ),
+        _ if request.point_guard.as_ref().is_some_and(|guard| {
+            method != "click"
+                || request.at.is_none()
+                || request.element.is_some()
+                || guard.snapshot_id.is_empty()
+                || !(1..=5000).contains(&guard.max_age_ms)
+        }) => Err(invalid_argument(
+            "point_guard requires click with a point, a snapshot id, and max_age_ms from 1 to 5000",
+        )),
         "perform_secondary"
             if request.element.is_none()
                 || request.action.as_deref().is_none_or(str::is_empty)
@@ -1767,6 +1806,10 @@ fn action_input(request: &ActionRequest, action: &DriverAction) -> Value {
             "verify": request.verify,
             "target": target,
             "at": request.at,
+            "point_guard": request.point_guard.as_ref().map(|guard| json!({
+                "snapshot_id": guard.snapshot_id,
+                "max_age_ms": guard.max_age_ms,
+            })),
         }),
         DriverAction::DoubleClick => json!({
             "delivery": request.delivery,
