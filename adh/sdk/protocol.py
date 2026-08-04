@@ -217,8 +217,17 @@ def artifact_ref(value: Mapping[str, Any]) -> ArtifactRef:
 def element_summary(value: Mapping[str, Any]) -> ElementSummary:
     raw_bounds = value.get("bounds")
     return ElementSummary(
-        element_index=int(value["element_index"]), role=str(value["role"]),
+        element_index=int(value["element_index"]),
+        parent_index=(
+            None if value.get("parent_index") is None else int(value["parent_index"])
+        ),
+        depth=int(value.get("depth", 0)),
+        role=str(value["role"]),
         name=None if value.get("name") is None else str(value["name"]), value=value.get("value"),
+        automation_id=(
+            None if value.get("automation_id") is None else str(value["automation_id"])
+        ),
+        class_name=None if value.get("class_name") is None else str(value["class_name"]),
         bounds=rect(_object(raw_bounds, "element.bounds")) if raw_bounds is not None else None,
         states=tuple(str(item) for item in value.get("states", [])),
         actions=tuple(SecondaryAction(id=str(item["id"]), label=str(item["label"])) for item in value.get("actions", [])),

@@ -55,7 +55,13 @@ def test_installed_mcp_validates_and_runs_agent_authored_rpa(tmp_path: Path) -> 
             "jsonrpc": "2.0",
             "id": 4,
             "method": "tools/call",
-            "params": {"name": "validate_rpa", "arguments": {"path": str(workspace)}},
+            "params": {
+                "name": "validate_rpa",
+                "arguments": {
+                    "path": str(workspace),
+                    "task": "Search Baidu With A Parameterized Query",
+                },
+            },
         },
         {
             "jsonrpc": "2.0",
@@ -68,6 +74,7 @@ def test_installed_mcp_validates_and_runs_agent_authored_rpa(tmp_path: Path) -> 
                     "variables": str(variables),
                     "output_dir": str(output),
                     "output_root": str(tmp_path),
+                    "task": "Search Baidu With A Parameterized Query",
                 },
             },
         },
@@ -109,20 +116,26 @@ def test_installed_mcp_validates_and_runs_agent_authored_rpa(tmp_path: Path) -> 
     validated = responses[4]["result"]
     assert validated["isError"] is False
     validated_text = next(item for item in validated["content"] if item["type"] == "text")
-    assert json.loads(validated_text["text"])["ok"] is True
+    validated_payload = json.loads(validated_text["text"])
+    assert validated_payload["ok"] is True
+    assert validated_payload["selection"] == {
+        "task": "Search Baidu With A Parameterized Query",
+        "include_tags": [],
+        "exclude_tags": [],
+    }
 
     executed = responses[5]["result"]
     assert executed["isError"] is False
     executed_text = next(item for item in executed["content"] if item["type"] == "text")
     executed_payload = json.loads(executed_text["text"])
     assert executed_payload["status"] == "passed"
+    assert executed_payload["selection"] == validated_payload["selection"]
     assert set(executed_payload["artifacts"]) == {
         "output.xml",
         "log.html",
         "report.html",
         "adh-rpa-events.jsonl",
         "adh-rpa-run.json",
-        "adh-rpa-evidence.json",
         "final-screenshot.bmp",
     }
     images = [item for item in executed["content"] if item["type"] == "image"]

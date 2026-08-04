@@ -35,6 +35,12 @@ def test_mcp_inventory_includes_python_session_and_rpa_tools() -> None:
         "validate_rpa",
         "run_rpa",
     )
+    tools_by_name = {tool["name"]: tool for tool in response["result"]["tools"]}
+    for name in ("validate_rpa", "run_rpa"):
+        properties = tools_by_name[name]["inputSchema"]["properties"]
+        assert properties["task"]["type"] == ["string", "null"]
+        assert properties["include_tags"]["type"] == ["array", "null"]
+        assert properties["exclude_tags"]["type"] == ["array", "null"]
 
 
 class _ReconfigurableStringIO(io.StringIO):
@@ -100,13 +106,45 @@ def test_mcp_validate_rpa_returns_structured_validation(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    call = MCPExecutionServer(service()).call_tool("validate_rpa", {"path": str(source)})
+    call = MCPExecutionServer(service()).call_tool(
+        "validate_rpa", {"path": str(source), "task": "Agent Authored"}
+    )
 
     assert call["isError"] is False
     payload = _json_content(call)
     assert payload["ok"] is True
     assert payload["source_author"] == "agent"
     assert payload["robot_files"] == [str(source.resolve())]
+    assert payload["selection"] == {
+        "task": "Agent Authored",
+        "include_tags": [],
+        "exclude_tags": [],
+    }
+
+
+def test_mcp_validate_rpa_preserves_nonblocking_source_health_warnings(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "task.robot"
+    source.write_text(
+        "*** Settings ***\n"
+        "Library    adh.robot.ADHLibrary\n\n"
+        "*** Tasks ***\n"
+        "Agent Warning\n"
+        "    ${window}=    Evaluate    None\n"
+        "    ${observation}=    Observe Window    ${window}\n"
+        "    ${unused}=    Find Element    ${observation}    role=button\n"
+        "    Log    done\n",
+        encoding="utf-8",
+    )
+
+    call = MCPExecutionServer(service()).call_tool("validate_rpa", {"path": str(source)})
+
+    assert call["isError"] is False
+    payload = _json_content(call)
+    assert payload["ok"] is True
+    assert payload["issues"] == []
+    assert payload["warnings"] == ["unused_ui_selector:task.robot:8"]
 
 
 def test_mcp_init_rpa_matches_cli_scaffold_and_refuses_overwrite(tmp_path: Path) -> None:
@@ -148,27 +186,44 @@ def test_mcp_init_rpa_matches_cli_scaffold_and_refuses_overwrite(tmp_path: Path)
 def test_mcp_run_rpa_executes_robot_and_returns_reports(tmp_path: Path) -> None:
     source = tmp_path / "task.robot"
     source.write_text(
-        "*** Tasks ***\nAgent Authored\n    Log    executed through MCP\n",
+        "*** Tasks ***\n"
+        "Agent Smoke\n"
+        "    [Tags]    smoke\n"
+        "    Log    executed through MCP\n\n"
+        "Full Failure\n"
+        "    [Tags]    slow\n"
+        "    Fail    must be filtered\n",
         encoding="utf-8",
     )
     output = tmp_path / "run"
 
     call = MCPExecutionServer(service()).call_tool(
         "run_rpa",
-        {"path": str(source), "output_dir": str(output), "output_root": str(tmp_path)},
+        {
+            "path": str(source),
+            "output_dir": str(output),
+            "output_root": str(tmp_path),
+            "task": "Agent Smoke",
+            "include_tags": ["smoke"],
+            "exclude_tags": ["slow"],
+        },
     )
 
     assert call["isError"] is False
     payload = _json_content(call)
     assert payload["ok"] is True
     assert payload["status"] == "passed"
+    assert payload["selection"] == {
+        "task": "Agent Smoke",
+        "include_tags": ["smoke"],
+        "exclude_tags": ["slow"],
+    }
     assert set(payload["artifacts"]) == {
         "output.xml",
         "log.html",
         "report.html",
         "adh-rpa-events.jsonl",
         "adh-rpa-run.json",
-        "adh-rpa-evidence.json",
     }
 
 
@@ -312,7 +367,12 @@ def test_mcp_run_python_only_returns_non_default_execution_metadata() -> None:
     }
     call = MCPExecutionServer(_ImageService(structured)).call_tool("run_python", {"code": "raise Exception()"})
     assert call["isError"] is True
-    assert _json_content(call) == {
+    payload = _json_content(call)
+    diagnostics = payload.pop("diagnostics")
+    assert diagnostics["execution_id"] == "cell-test"
+    assert diagnostics["cell_id"] == "cell-test"
+    assert diagnostics["session_id"] == "session-test"
+    assert payload == {
         "status": "error",
         "emitted": [],
         "completed_action_count": 2,

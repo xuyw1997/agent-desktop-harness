@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass, fields, is_dataclass
 from typing import Any, Literal, Mapping, TypeAlias
 
@@ -210,10 +211,18 @@ class ElementSummary(ModelMixin):
     bounds: Rect | None
     states: tuple[str, ...]
     actions: tuple[SecondaryAction, ...]
+    parent_index: int | None = None
+    depth: int = 0
+    automation_id: str | None = None
+    class_name: str | None = None
 
     def __post_init__(self) -> None:
         if self.element_index < 0:
             raise ValueError("element_index cannot be negative")
+        if self.parent_index is not None and self.parent_index < 0:
+            raise ValueError("parent_index cannot be negative")
+        if self.depth < 0:
+            raise ValueError("depth cannot be negative")
 
 
 @dataclass(frozen=True)
@@ -259,6 +268,16 @@ class Observation(ModelMixin):
             raise ValueError("tree consistency metadata requires a captured tree")
         if self.tree is not None and (self.structure_stable is None or self.capture_attempts <= 0):
             raise ValueError("captured tree requires consistency metadata")
+        indexes = {item.element_index for item in self.elements}
+        if len(indexes) != len(self.elements):
+            raise ValueError("element indexes must be unique within an observation")
+        for item in self.elements:
+            if item.parent_index is not None and item.parent_index not in indexes:
+                raise ValueError(
+                    "parent_index must reference an element in the same observation"
+                )
+            if item.parent_index == item.element_index:
+                raise ValueError("an element cannot be its own parent")
 
     def model_dump_for_emit(self) -> dict[str, JSONValue]:
         """Return the tree-first agent projection without the full element array."""
@@ -274,6 +293,176 @@ class Observation(ModelMixin):
 
     def element(self, index: int) -> ElementRef:
         return ElementRef(snapshot_id=self.snapshot_id, element_index=index)
+
+    def _element_index(self, element: ElementRef | int) -> int:
+        from .errors import ADHError, ErrorInfo
+
+        if isinstance(element, ElementRef):
+            if element.snapshot_id != self.snapshot_id:
+                raise ADHError(ErrorInfo(
+                    code="stale_element",
+                    message="The element belongs to a different observation snapshot.",
+                    recovery="observe_again",
+                    retryable=True,
+                    details={
+                        "element_snapshot_id": element.snapshot_id,
+                        "observation_snapshot_id": self.snapshot_id,
+                    },
+                ))
+            return element.element_index
+        if isinstance(element, bool) or not isinstance(element, int) or element < 0:
+            raise TypeError("element must be an ElementRef or non-negative integer index")
+        return element
+
+    def element_summary(self, element: ElementRef | int) -> ElementSummary:
+        from .errors import ADHError, ErrorInfo
+
+        index = self._element_index(element)
+        for item in self.elements:
+            if item.element_index == index:
+                return item
+        raise ADHError(ErrorInfo(
+            code="element_not_found",
+            message="The element index is not present in this observation.",
+            recovery="observe_again",
+            retryable=True,
+            details={"snapshot_id": self.snapshot_id, "element_index": index},
+        ))
+
+    def parent(self, element: ElementRef | int) -> ElementSummary | None:
+        item = self.element_summary(element)
+        return None if item.parent_index is None else self.element_summary(item.parent_index)
+
+    def ancestors(self, element: ElementRef | int) -> tuple[ElementSummary, ...]:
+        result: list[ElementSummary] = []
+        seen: set[int] = set()
+        current = self.parent(element)
+        while current is not None:
+            if current.element_index in seen:
+                raise ValueError("element parent hierarchy contains a cycle")
+            seen.add(current.element_index)
+            result.append(current)
+            current = self.parent(current.element_index)
+        return tuple(result)
+
+    def descendants(
+        self,
+        element: ElementRef | int,
+        *,
+        role: str | None = None,
+        name: str | None = None,
+        value: str | None = None,
+        enabled: bool | None = None,
+        visible: bool | None = None,
+        exact: bool = True,
+    ) -> tuple[ElementSummary, ...]:
+        root_index = self._element_index(element)
+        self.element_summary(root_index)
+
+        def equal(actual: str | None, expected: str) -> bool:
+            actual = actual or ""
+            return (
+                actual.casefold() == expected.casefold()
+                if exact
+                else expected.casefold() in actual.casefold()
+            )
+
+        result: list[ElementSummary] = []
+        for item in self.elements:
+            if item.element_index == root_index:
+                continue
+            if not any(
+                ancestor.element_index == root_index
+                for ancestor in self.ancestors(item.element_index)
+            ):
+                continue
+            if role is not None and not equal(item.role, role):
+                continue
+            if name is not None and not equal(item.name, name):
+                continue
+            if value is not None and not equal(
+                None if item.value is None else str(item.value), value
+            ):
+                continue
+            if enabled is not None and (("enabled" in item.states) != enabled):
+                continue
+            if visible is not None and (("visible" in item.states) != visible):
+                continue
+            result.append(item)
+        return tuple(result)
+
+    def _bounds_error(
+        self,
+        element: ElementRef | int,
+        reason: str,
+        message: str,
+    ) -> "ADHError":
+        from .errors import ADHError, ErrorInfo
+
+        index = element.element_index if isinstance(element, ElementRef) else element
+        return ADHError(ErrorInfo(
+            code="element_bounds_unavailable",
+            message=message,
+            recovery="observe_with_screenshot",
+            retryable=True,
+            details={
+                "reason": reason,
+                "snapshot_id": self.snapshot_id,
+                "element_index": index,
+            },
+        ))
+
+    def element_bounds(self, element: ElementRef | int) -> Rect:
+        try:
+            item = self.element_summary(element)
+        except Exception as error:
+            reason = "snapshot_mismatch" if getattr(error, "info", None) and error.info.code == "stale_element" else "element_not_found"
+            raise self._bounds_error(element, reason, str(error)) from error
+        bounds = item.bounds
+        if bounds is None:
+            raise self._bounds_error(
+                element, "provider_missing", "The element does not expose bounds."
+            )
+        values = (bounds.x, bounds.y, bounds.width, bounds.height)
+        if not all(math.isfinite(value) for value in values) or bounds.width <= 0 or bounds.height <= 0:
+            raise self._bounds_error(
+                element, "invalid", "The element bounds are empty or invalid."
+            )
+        screen = self.screen
+        if screen is None or screen.coordinate_space != "window_screenshot":
+            raise self._bounds_error(
+                element,
+                "screenshot_unavailable",
+                "A window screenshot is required to validate element bounds.",
+            )
+        if (
+            bounds.x < 0
+            or bounds.y < 0
+            or bounds.x + bounds.width > screen.width
+            or bounds.y + bounds.height > screen.height
+        ):
+            raise self._bounds_error(
+                element,
+                "outside_screenshot",
+                "The element bounds are outside the observation screenshot.",
+            )
+        return bounds
+
+    def element_center(self, element: ElementRef | int) -> Point:
+        bounds = self.element_bounds(element)
+        center = Point(
+            x=bounds.x + bounds.width / 2,
+            y=bounds.y + bounds.height / 2,
+        )
+        screen = self.screen
+        assert screen is not None
+        if not (0 <= center.x < screen.width and 0 <= center.y < screen.height):
+            raise self._bounds_error(
+                element,
+                "center_outside_screenshot",
+                "The element center is outside the observation screenshot.",
+            )
+        return center
 
     def find(
         self,

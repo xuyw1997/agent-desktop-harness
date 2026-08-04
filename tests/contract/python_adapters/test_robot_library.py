@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
 
 from adh.robot import ADHLibrary
+from adh.robot.listener import RpaListener
+from adh.sdk.errors import ADHError
 from adh.sdk.models import (
     ActionResult,
     AppRef,
+    ArtifactRef,
     DesktopObservation,
     DesktopRegion,
     DisplayRef,
@@ -46,22 +53,37 @@ DESKTOP = DesktopObservation(
 def observation(*, ready: bool = True) -> Observation:
     page_elements = (
         ElementSummary(
+            element_index=5,
+            role="document",
+            name="百度一下，你就知道",
+            value=None,
+            bounds=Rect(0, 80, 1200, 620),
+            states=("enabled", "visible"),
+            actions=(),
+            parent_index=None,
+            depth=0,
+        ),
+        ElementSummary(
             element_index=8,
             role="textbox",
             name=None,
             value="",
-            bounds=None,
+            bounds=Rect(100, 120, 400, 40),
             states=("enabled", "visible"),
             actions=(),
+            parent_index=5,
+            depth=1,
         ),
         ElementSummary(
             element_index=9,
             role="button",
             name="百度一下",
             value=None,
-            bounds=None,
+            bounds=Rect(510, 120, 80, 40),
             states=("enabled", "visible"),
             actions=(),
+            parent_index=5,
+            depth=1,
         ),
     ) if ready else ()
     return Observation(
@@ -69,7 +91,7 @@ def observation(*, ready: bool = True) -> Observation:
         snapshot_id="snapshot-1" if ready else "snapshot-0",
         platform="windows",
         window=WINDOW,
-        screen=None,
+        screen=ScreenInfo("window_screenshot", 1280, 720, 1.0, Point(10, 20)),
         tree=(
             "[0] window 百度一下\n"
             "  [1] textbox 地址和搜索栏 https://www.baidu.com/\n"
@@ -88,6 +110,8 @@ def observation(*, ready: bool = True) -> Observation:
                 bounds=None,
                 states=("enabled", "visible"),
                 actions=(),
+                parent_index=None,
+                depth=0,
             ),
         ) + page_elements,
         element_count=1 + len(page_elements),
@@ -96,6 +120,99 @@ def observation(*, ready: bool = True) -> Observation:
         artifacts=(),
         structure_stable=True,
         capture_attempts=1,
+    )
+
+
+def dynamic_table_observation(snapshot_id: str, offset: int) -> Observation:
+    root_index = offset
+    elements = [
+        ElementSummary(
+            element_index=root_index,
+            role="grid",
+            name="Invoices",
+            value=None,
+            bounds=Rect(20, 80, 1000, 500),
+            states=("enabled", "visible"),
+            actions=(),
+            parent_index=None,
+            depth=0,
+        )
+    ]
+    invoices = ("INV-001", "INV-002", "INV-003", "INV-004")
+    for row_number, invoice_id in enumerate(invoices, start=1):
+        row_index = offset + row_number * 10
+        y = 80 + row_number * 80
+        elements.extend((
+            ElementSummary(
+                element_index=row_index,
+                role="gridcell",
+                name=f"Invoice row {row_number}",
+                value=None,
+                bounds=Rect(20, y, 1000, 60),
+                states=("enabled", "visible"),
+                actions=(),
+                parent_index=root_index,
+                depth=1,
+            ),
+            ElementSummary(
+                element_index=row_index + 1,
+                role="gridcell",
+                name="Invoice ID",
+                value=invoice_id,
+                bounds=Rect(40, y, 220, 60),
+                states=("enabled", "visible"),
+                actions=(),
+                parent_index=row_index,
+                depth=2,
+            ),
+            ElementSummary(
+                element_index=row_index + 2,
+                role="gridcell",
+                name="Due date",
+                value=f"2026-08-{row_number + 10:02d}",
+                bounds=Rect(280, y, 220, 60),
+                states=("enabled", "visible"),
+                actions=(),
+                parent_index=row_index,
+                depth=2,
+            ),
+            ElementSummary(
+                element_index=row_index + 3,
+                role="gridcell",
+                name="Download",
+                value=None,
+                bounds=Rect(800, y, 120, 60),
+                states=("enabled", "visible"),
+                actions=(),
+                parent_index=row_index,
+                depth=2,
+            ),
+            ElementSummary(
+                element_index=row_index + 4,
+                role="link",
+                name="Download",
+                value=None,
+                bounds=Rect(840, y + 10, 32, 32),
+                states=("enabled", "visible", "keyboard_focusable"),
+                actions=(),
+                parent_index=row_index + 3,
+                depth=3,
+            ),
+        ))
+    return Observation(
+        session_id="session-1",
+        snapshot_id=snapshot_id,
+        platform="windows",
+        window=WINDOW,
+        screen=ScreenInfo("window_screenshot", 1280, 720, 1.0, Point(10, 20)),
+        tree="[0] grid Invoices\n",
+        elements=tuple(elements),
+        element_count=len(elements),
+        raw_node_count=len(elements),
+        text_truncated=False,
+        artifacts=(),
+        structure_stable=True,
+        capture_attempts=2,
     )
 
 
@@ -214,6 +331,62 @@ def test_find_element_scopes_page_textbox_by_semantic_document_ancestor() -> Non
     assert element.element_index == 8
 
 
+def test_find_descendant_uses_structured_parent_hierarchy() -> None:
+    library = library_with(FakeComputer())
+    state = observation()
+    document = state.element(5)
+
+    element = library.find_descendant(
+        state, document, role="button", name="百度一下"
+    )
+
+    assert element == state.element(9)
+    assert state.parent(element) == state.element_summary(5)
+    assert state.ancestors(element) == (state.element_summary(5),)
+
+
+def test_dynamic_table_reobserves_hierarchy_before_selecting_one_of_four_links() -> None:
+    library = library_with(FakeComputer())
+    first = dynamic_table_observation("table-snapshot-1", 0)
+    second = dynamic_table_observation("table-snapshot-2", 100)
+
+    assert len(first.descendants(first.element(0), role="link", name="Download")) == 4
+    first_id_cell = next(item for item in first.elements if item.value == "INV-003")
+    first_row = first.parent(first_id_cell.element_index)
+    assert first_row is not None
+    first_link = library.find_descendant(
+        first,
+        first.element(first_row.element_index),
+        role="link",
+        name="Download",
+    )
+    assert first_link.element_index == 34
+
+    with pytest.raises(ADHError) as stale:
+        second.descendants(first.element(first_row.element_index), role="link")
+    assert stale.value.info.code == "stale_element"
+
+    second_id_cell = next(item for item in second.elements if item.value == "INV-003")
+    second_row = second.parent(second_id_cell.element_index)
+    assert second_row is not None
+    second_link = library.find_descendant(
+        second,
+        second.element(second_row.element_index),
+        role="link",
+        name="Download",
+    )
+    assert second_link.element_index == 134
+
+
+def test_robot_get_element_bounds_and_center_are_observation_bound() -> None:
+    library = library_with(FakeComputer())
+    state = observation()
+    element = state.element(9)
+
+    assert library.get_element_bounds(state, element) == Rect(510, 120, 80, 40)
+    assert library.get_element_center(state, element) == Point(550, 140)
+
+
 def test_wait_for_element_polls_without_screenshots_and_with_interval() -> None:
     computer = FakeComputer([observation(ready=False), observation(ready=True)])
     library = library_with(computer)
@@ -232,10 +405,19 @@ def test_wait_for_element_polls_without_screenshots_and_with_interval() -> None:
     assert all(call["include_screenshot"] is False for call in computer.observe_calls)
 
 
-def test_open_web_page_resolves_edge_by_canonical_app_inventory() -> None:
-    library = library_with(FakeComputer())
+def test_open_app_accepts_agent_selected_canonical_app_and_arguments() -> None:
+    computer = FakeComputer()
+    library = library_with(computer)
+    app = computer.list_apps()[0]
 
-    assert library.open_web_page("https://www.baidu.com/") == WINDOW
+    launched = library.open_app(
+        app,
+        args=["--new-window", "https://www.baidu.com/"],
+        wait_for_window="15s",
+    )
+
+    assert launched.windows == (WINDOW,)
+    assert not hasattr(library, "open_web_page")
 
 
 def test_stop_session_is_idempotent() -> None:
@@ -252,7 +434,11 @@ def test_stop_session_closes_only_window_created_by_rpa() -> None:
     computer = FakeComputer()
     library = library_with(computer)
 
-    library.open_web_page("https://www.baidu.com/")
+    library.open_app(
+        computer.list_apps()[0],
+        args=["--new-window", "https://www.baidu.com/"],
+        wait_for_window="15s",
+    )
     library.stop_adh_session()
 
     assert computer.windows == []
@@ -285,6 +471,20 @@ def test_library_exposes_remaining_computer_action_and_verify_keywords() -> None
         "drag",
         "verify",
     ]
+
+
+def test_robot_hotkey_builds_one_chord_and_uses_named_plus() -> None:
+    computer = FakeComputer()
+    library = library_with(computer)
+
+    library.hotkey(WINDOW, "CTRL", "PLUS")
+
+    assert computer.action_calls == [
+        ("press_key", {"key": "CTRL+PLUS", "delivery": "auto"})
+    ]
+
+    with pytest.raises(ValueError, match="at least one"):
+        library.hotkey(WINDOW)
 
 
 def test_robot_observed_point_passes_snapshot_guard_to_computer() -> None:
@@ -356,10 +556,116 @@ def test_action_events_are_children_of_robot_keyword_and_report_partial_effects(
         robot_runtime._RECORDER = old
 
     events = [json.loads(line) for line in (tmp_path / "events.jsonl").read_text(encoding="utf-8").splitlines()]
-    action_start = next(item for item in events if item["event"] == "robot.action.start")
-    action_end = next(item for item in events if item["event"] == "robot.action.end")
+    action_start = next(item for item in events if item["kind"] == "action.start")
+    action_end = next(item for item in events if item["kind"] == "action.end")
     assert action_start["parent_event_id"] == keyword_id
     assert action_end["parent_event_id"] == action_start["event_id"]
-    evidence = json.loads((tmp_path / "adh-rpa-evidence.json").read_text(encoding="utf-8"))
-    assert evidence["completed_action_count"] == 1
-    assert evidence["partial_effects"] is True
+    summary = next(item for item in events if item["kind"] == "robot.run.summary")
+    assert summary["payload"]["completed_action_count"] == 1
+    assert summary["payload"]["partial_effects"] is True
+    assert not (tmp_path / "adh-rpa-evidence.json").exists()
+
+
+def test_rpa_action_event_projects_daemon_dispatch_evidence(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("ADH_DATA_ROOT", str(tmp_path / "data"))
+    daemon_log = tmp_path / "data" / "logs" / "events-stage2.jsonl"
+
+    class LoggingComputer(FakeComputer):
+        def click(self, window: WindowRef, **values: object) -> ActionResult:
+            daemon_log.parent.mkdir(parents=True, exist_ok=True)
+            daemon_log.write_text(
+                json.dumps({
+                    "event_id": "daemon-action-end",
+                    "kind": "action.end",
+                    "session_id": self.session_id,
+                    "payload": {
+                        "method": "click",
+                        "dispatch": {"action_path": "windows.uia.invoke"},
+                        "outcome": {"ok": True, "verified": True},
+                    },
+                })
+                + "\n",
+                encoding="utf-8",
+            )
+            return super().click(window, **values)
+
+    run = RpaRunRecorder(tmp_path / "events.jsonl", "run-1", tmp_path)
+    old = robot_runtime._RECORDER
+    robot_runtime._RECORDER = run
+    try:
+        library = library_with(LoggingComputer())
+        run.start_keyword("Click Element")
+        library.click_element(WINDOW, ElementRef("snapshot-1", 8))
+        run.end_keyword("Click Element", False)
+    finally:
+        robot_runtime._RECORDER = old
+
+    events = [
+        json.loads(line)
+        for line in (tmp_path / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    action_end = next(item for item in events if item["kind"] == "action.end")
+    assert action_end["payload"]["daemon_event_id"] == "daemon-action-end"
+    assert action_end["payload"]["dispatch"]["action_path"] == "windows.uia.invoke"
+
+
+def test_listener_captures_last_observation_for_arbitrary_helper_failure(tmp_path) -> None:
+    screenshot = tmp_path / "source.bmp"
+    screenshot.write_bytes(b"BM-test")
+    state = replace(
+        observation(),
+        artifacts=(
+            ArtifactRef(
+                id="image-1",
+                kind="image",
+                media_type="image/bmp",
+                path=str(screenshot),
+            ),
+        ),
+    )
+    run = RpaRunRecorder(tmp_path / "events.jsonl", "run-1", tmp_path)
+    old = robot_runtime._RECORDER
+    robot_runtime._RECORDER = run
+    try:
+        library = library_with(FakeComputer([state]))
+        assert library.observe_window(WINDOW) == state
+        listener = RpaListener()
+        task = SimpleNamespace(name="OCR Task", source="task.robot", lineno=10)
+        keyword = SimpleNamespace(name="Python Helper", source="helper.py", lineno=42)
+        running = SimpleNamespace(status=None, message=None)
+        failed = SimpleNamespace(status="FAIL", message="row parsing failed")
+
+        listener.start_test(task, running)
+        listener.start_keyword(keyword, running)
+        listener.end_keyword(keyword, failed)
+        listener.end_test(task, failed)
+        run.finalize("failed")
+    finally:
+        robot_runtime._RECORDER = old
+
+    evidence_dirs = list((tmp_path / "failure-evidence").iterdir())
+    assert len(evidence_dirs) == 1
+    failure_dir = evidence_dirs[0]
+    saved_observation = json.loads(
+        (failure_dir / "observation.json").read_text(encoding="utf-8")
+    )
+    events = [
+        json.loads(line)
+        for line in (tmp_path / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    failure_event = next(item for item in events if item["kind"] == "robot.failure.evidence")
+    metadata = failure_event["payload"]
+    assert metadata["task"] == "OCR Task"
+    assert metadata["keyword"] == "Python Helper"
+    assert metadata["source"] == "helper.py"
+    assert metadata["line"] == 42
+    assert metadata["keyword_stack"] == ["Python Helper"]
+    assert metadata["snapshot_id"] == state.snapshot_id
+    assert saved_observation["snapshot_id"] == state.snapshot_id
+    assert (failure_dir / "tree.txt").is_file()
+    assert (failure_dir / "screenshot.bmp").read_bytes() == b"BM-test"
+    assert len(failure_event["artifacts"]) == 3
+    assert not (failure_dir / "failure.json").exists()
+    assert not (tmp_path / "adh-rpa-evidence.json").exists()

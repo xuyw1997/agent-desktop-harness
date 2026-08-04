@@ -200,6 +200,10 @@ class ElementSummary:
     bounds: Rect | None
     states: tuple[str, ...]
     actions: tuple[SecondaryAction, ...]
+    parent_index: int | None = None
+    depth: int = 0
+    automation_id: str | None = None
+    class_name: str | None = None
 
 @dataclass(frozen=True)
 class ArtifactRef:
@@ -227,6 +231,22 @@ class Observation:
     artifacts: tuple[ArtifactRef, ...]
 
     def element(self, index: int) -> ElementRef: ...
+    def element_summary(self, element: ElementRef | int) -> ElementSummary: ...
+    def parent(self, element: ElementRef | int) -> ElementSummary | None: ...
+    def ancestors(self, element: ElementRef | int) -> tuple[ElementSummary, ...]: ...
+    def descendants(
+        self,
+        element: ElementRef | int,
+        *,
+        role: str | None = None,
+        name: str | None = None,
+        value: str | None = None,
+        enabled: bool | None = None,
+        visible: bool | None = None,
+        exact: bool = True,
+    ) -> tuple[ElementSummary, ...]: ...
+    def element_bounds(self, element: ElementRef | int) -> Rect: ...
+    def element_center(self, element: ElementRef | int) -> Point: ...
     def find(
         self,
         *,
@@ -239,6 +259,28 @@ class Observation:
         exact: bool = True,
     ) -> ElementRef: ...
 ```
+
+`parent_index` 仅引用同一个 Observation 内的 `element_index`，`depth` 是结构化层级，
+调用方不得再解析展示用 `tree` 的缩进来恢复父子关系。`parent()` 返回直接父元素；
+`ancestors()` 按从直接父元素到根的顺序返回；`descendants()` 只查询当前 Observation，
+不会重新读取 live UIA。
+
+`element_bounds()` 和 `element_center()` 只使用传入 Observation 已保存的截图像素坐标。
+它们会校验 snapshot 绑定、element index、非空正尺寸 bounds 以及截图边界，不进行
+role/name relocation。无法安全计算时抛出 `ADHError`，稳定错误码为
+`element_bounds_unavailable`，具体原因位于 `details.reason`。
+
+`ElementSummary.states` 只包含值为 true 的 UIA provider 状态，固定映射如下：
+
+- `enabled`：`UIA_IsEnabled=true`，表示 provider 认为元素当前启用；
+- `visible`：`UIA_IsOffscreen=false`，只表示 provider 没有把元素标记为 offscreen；
+- `keyboard_focusable`：`UIA_IsKeyboardFocusable=true`；
+- `focused`：`UIA_HasKeyboardFocus=true`。
+
+状态缺失表示对应 provider 值为 false 或无法读取。特别是 `visible` 不是截图几何结论，
+不能证明 bounds 与截图相交、完整位于截图内或适合坐标点击。截图几何安全性只由
+`element_bounds()`、`element_center()` 和 Observation 绑定动作校验。请求截图与否不得
+改变同一次 tree capture 的元素层级、states、bounds 或结构稳定性协议。
 
 `Observation.elements` 只包含 compact summaries。完整 tree、element store、selector 和 native handle 保存在 session snapshot store 中，不默认进入模型上下文。
 
@@ -589,6 +631,19 @@ Windows resolver 按 canonical id/target、executable filename、stem、显示�
 
 每次调用仍生成新的 metadata `snapshot_id`，但 snapshot store 只保存本次 flags 明确要求采集的数据。tree 被截断时，`text_truncated=True`，`raw_node_count` 保留原始数量，`artifacts` 必须包含完整 tree 或 elements JSONL。截断不得改变 element index，也不阻止通过 `state.element(index)` 创建延迟引用。
 
+### 5.7 Observation fixture 导出与加载
+
+```python
+from adh.sdk import export_observation_fixture, load_observation_fixture
+
+manifest_path = export_observation_fixture(state, "fixtures/smoke", output_root=authorized_root)
+fixture = load_observation_fixture(manifest_path)
+```
+
+`export_observation_fixture(observation, destination, *, output_root)` 是纯文件操作，只使用传入 Observation 及其已有 artifact，不重新 observe、不重新遍历 UIA、不重新截图。相对 destination 以 output_root 为基准；destination 必须位于显式授权的 output_root 下且不能已存在。导出目录包含 `observation.fixture.json` 和复制后的 `artifacts/`，完整 tree artifact 中的 elements 会写入 manifest，所有 artifact 使用相对路径、实际大小和 SHA-256，因此不再依赖 daemon 的 30 天 retention。
+
+fixture schema v1 固定包含 `$schema=https://adh.local/schemas/observation-fixture-v1.schema.json`、`schema_version=1`、`fixture_type=adh.observation` 和 `actionable=false`。`load_observation_fixture(path)` 校验 schema、相对路径、文件大小和 SHA-256，只返回普通历史 JSON 数据，不创建 `Observation` 或 `ElementRef`；fixture 中的 session、snapshot、element index 和坐标不得用于 Computer action。
+
 ## 6. 动作 API
 
 ### 6.1 公共规则
@@ -664,6 +719,10 @@ Python facade 不接受裸 `element_index`。`ElementRef.snapshot_id` 必须存�
 - `key` 与 `keys` 必须且只能提供一个。
 - `key="Control_L+s"` 表示一个 chord。
 - `keys=["Alt", "h", "f", "s", "12", "Return"]` 表示依次发送的键/文本 token。
+- chord 中的加号是 token 分隔符；要发送加号键，使用 `PLUS`、`EQUALS` 或
+  `NUMPAD_ADD`，例如 `key="CTRL+PLUS"`。减号键使用 `MINUS` 或
+  `NUMPAD_SUBTRACT`。`key="CTRL++"` 含空 token，属于非法输入。
+- 单独的 `key="+"` 或 `keys=["+", "12"]` 保持为字面加号/顺序输入。
 - key name 使用稳定 keysym vocabulary；平台 alias 在进入 daemon 前归一化。
 - 成功返回 `ActionResult(ok=True)`。
 - 主要失败：`invalid_argument`、`background_unavailable`、`foreground_swap_failed`、`verification_failed`。

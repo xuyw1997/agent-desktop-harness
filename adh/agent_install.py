@@ -15,7 +15,9 @@ from .mcp.install import (
 )
 
 
-_REFERENCE = re.compile(r"`(references/[A-Za-z0-9._/-]+\.md)`")
+_SKILL_RESOURCE = re.compile(
+    r"`((?:references/[A-Za-z0-9._/-]+\.md)|(?:subskills/[a-z0-9-]+/SKILL\.md))`"
+)
 
 
 def install_agent_integration(
@@ -124,7 +126,7 @@ def validate_agent_skill(source: Path) -> list[str]:
     if not skill.is_file():
         raise OSError(f"the packaged ADH skill is missing SKILL.md: {source}")
     text = skill.read_text(encoding="utf-8")
-    required = ["SKILL.md", *sorted(set(_REFERENCE.findall(text)))]
+    required = ["SKILL.md", *sorted(set(_SKILL_RESOURCE.findall(text)))]
     missing: list[str] = []
     for relative in required:
         if ".." in Path(relative).parts:

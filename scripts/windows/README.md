@@ -29,10 +29,14 @@ the stable payload, removes obsolete pre-single-runtime entries, and broadcasts
 the environment change. Existing shells and agent hosts must restart when the
 reported `shell_restart_required` value is true. Use `-Online` when the locked
 Python runtime is not yet cached. Use `-SkipBuild` only when
-`dist\release\windows\x64` has already passed the release verifier. MCP remains
-registered to the stable product path; pass `-RegisterAgent` only for first
-installation or when intentionally refreshing the installed skill/host
-integration.
+`dist\release\windows\x64` has already passed the release verifier. After
+runtime verification, refresh runs
+`adh install agent --client codex --scope user` by default so the installed
+skill and host MCP configuration stay aligned with the activated payload.
+Existing `-RegisterAgent` invocations remain
+accepted but no longer need the flag. Use `-SkipAgentRegistration` only for a
+deliberate payload-only refresh that must leave the installed agent integration
+unchanged.
 
 The installed CLI execution surface matches MCP exactly:
 

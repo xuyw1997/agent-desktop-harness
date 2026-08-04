@@ -1,7 +1,12 @@
 # Action and cell diagnostics
 
-Start recovery with a fresh observation. An element reference belongs to one
-snapshot and may become stale after any UI change.
+Start recovery from the failed tool result's `diagnostics.event_excerpt`. It is
+the bounded causal slice of the canonical event log and identifies the failed
+event, completed side effects, and relevant artifact references. Do not inspect
+every report, artifact, or raw process log. Open only artifacts referenced by
+the causal slice. Take a fresh observation only when those events show that an
+action or external event may have changed the UI. An element reference belongs
+to one snapshot and may become stale after any UI change.
 
 Use these responses:
 
@@ -16,12 +21,14 @@ Use these responses:
 | `window_not_found` / `window_ambiguous` | List windows and refine app, title, or PID. |
 | `background_unavailable` | Use the default `delivery="auto"`; use foreground only when required. |
 | `foreground_swap_failed` | Re-observe and verify the intended window can receive foreground input. |
+| Overlay is visible but the next desktop action is unclear | Call `list_windows()` again. If the overlay now exposes a stable window, observe it and use a unique semantic control. |
+| A shortcut types one character or does nothing | Use `key="CTRL+V"` for a chord; `keys=["CTRL", "V"]` is a sequence. Use the named token `PLUS` inside a chord. |
 | `verification_failed` | Observe the actual result; do not assume the action had no effect. |
 | `session_busy` | Wait for the current cell to finish; cells are not queued. |
 | `timeout` / `worker_crashed` | Inspect partial effects, reset if needed, then observe before continuing. |
 | `policy_denied` / `permission_denied` | Stop and follow the reported recovery; do not bypass policy. |
 
-For runtime evidence, run:
+Only for a runtime, driver, worker, installation, or crash-class failure, run:
 
 ```powershell
 adh doctor --json
@@ -34,6 +41,7 @@ fallback, focus, cursor, and verification details as diagnostics only. There is
 no public `path_hint`, and agents must not force a native path or call the driver
 protocol directly.
 
-When `partial_effects=true`, completed child actions remain real and logged.
+When `partial_effects=true`, completed child actions remain real and logged in
+the same causal event chain.
 Never convert the cell to success, and never retry the full cell without first
 reconciling the visible desktop state.

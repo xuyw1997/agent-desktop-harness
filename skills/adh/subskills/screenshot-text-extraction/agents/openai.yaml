@@ -1,0 +1,4 @@
+interface:
+  display_name: "截图提取文字"
+  short_description: "用 Windows 文本提取器完成截图 OCR 或编写可复用 RPA"
+  default_prompt: "Use $screenshot-text-extraction to extract text from Windows screen pixels or author a reusable ADH Robot RPA for that workflow."

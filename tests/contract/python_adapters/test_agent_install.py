@@ -99,6 +99,24 @@ def test_validate_agent_skill_uses_entry_references_as_the_contract(tmp_path: Pa
     assert validate_agent_skill(source) == ["SKILL.md", "references/api.md"]
 
 
+def test_validate_agent_skill_routes_nested_subskill(tmp_path: Path) -> None:
+    source = _skill(tmp_path)
+    subskill = source / "subskills" / "screenshot-text-extraction" / "SKILL.md"
+    subskill.parent.mkdir(parents=True)
+    subskill.write_text(
+        "---\nname: screenshot-text-extraction\ndescription: test\n---\n",
+        encoding="utf-8",
+    )
+    with (source / "SKILL.md").open("a", encoding="utf-8") as handle:
+        handle.write("Read `subskills/screenshot-text-extraction/SKILL.md`.\n")
+
+    assert validate_agent_skill(source) == [
+        "SKILL.md",
+        "references/api.md",
+        "subskills/screenshot-text-extraction/SKILL.md",
+    ]
+
+
 def test_validate_agent_skill_rejects_parent_reference(tmp_path: Path) -> None:
     source = _skill(tmp_path)
     (source / "SKILL.md").write_text(

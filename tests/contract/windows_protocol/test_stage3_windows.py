@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from adh.ipc.windows_client import FakeTransport, WindowsPipeClient
-from adh.sdk import Computer, WindowRef
+from adh.sdk import Computer, Observation, WindowRef
 from adh.sdk.protocol import VersionIdentity, decode_request, encode_json
 
 
@@ -69,11 +69,15 @@ def observation(include_screenshot: bool, include_tree: bool) -> dict[str, objec
         "tree": "[0] window Stage 3 - Notepad\n" if include_tree else None,
         "elements": [{
             "element_index": 0,
+            "parent_index": None,
+            "depth": 0,
             "role": "window",
             "name": "Stage 3 - Notepad",
             "value": None,
+            "automation_id": "Stage3Window",
+            "class_name": "Notepad",
             "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0},
-            "states": ["enabled", "visible"],
+            "states": ["enabled", "visible", "keyboard_focusable", "focused"],
             "actions": [],
         }] if include_tree else [],
         "element_count": 1 if include_tree else 0,
@@ -133,6 +137,7 @@ def test_stage3_sdk_routes_session_and_normalized_dtos() -> None:
 
 def test_stage3_observe_supports_all_four_artifact_flag_combinations() -> None:
     requested: list[tuple[bool, bool]] = []
+    observations: dict[tuple[bool, bool], Observation] = {}
 
     def handler(raw: bytes, timeout_ms: int) -> bytes:
         del timeout_ms
@@ -155,6 +160,7 @@ def test_stage3_observe_supports_all_four_artifact_flag_combinations() -> None:
             include_screenshot=screenshot,
             include_tree=tree,
         )
+        observations[(screenshot, tree)] = observed
         assert (observed.screen is not None) is screenshot
         assert (observed.tree is not None) is tree
         assert any(item.kind == "image" for item in observed.artifacts) is screenshot
@@ -166,4 +172,20 @@ def test_stage3_observe_supports_all_four_artifact_flag_combinations() -> None:
             assert observed.screen.height == 600
         if tree:
             assert observed.element(0).snapshot_id == observed.snapshot_id
+            element = observed.element_summary(0)
+            assert element.states == (
+                "enabled",
+                "visible",
+                "keyboard_focusable",
+                "focused",
+            )
+            assert element.automation_id == "Stage3Window"
+            assert element.class_name == "Notepad"
     assert requested == [(False, False), (False, True), (True, False), (True, True)]
+
+    tree_only = observations[(False, True)]
+    screenshot_and_tree = observations[(True, True)]
+    assert tree_only.tree == screenshot_and_tree.tree
+    assert tree_only.elements == screenshot_and_tree.elements
+    assert tree_only.structure_stable == screenshot_and_tree.structure_stable
+    assert tree_only.capture_attempts == screenshot_and_tree.capture_attempts

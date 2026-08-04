@@ -65,8 +65,13 @@ scripts\windows\repl.cmd
 Doctor；失败时恢复旧 payload。所有可删除或移动路径必须先验证位于
 `%LOCALAPPDATA%\Programs\ADH` 内。
 
-refresh 默认不修改 agent host 配置。首次安装或明确要求刷新 skill/MCP 注册时，
-才使用 `-RegisterAgent` 调用原子 `adh install agent`。
+refresh 默认调用原子 `adh install agent`，确保正式 payload、用户目录中的 skill 和
+Codex MCP 注册始终同步。现有 `-RegisterAgent` 参数继续兼容但不再必需；只有明确执行
+payload-only 刷新且要求保留现有 agent host 配置时，才使用
+`-SkipAgentRegistration`。
+
+修改记录（2026-08-03）：将 agent integration 注册改为 refresh 默认步骤，修复
+payload 已更新但用户目录中的 skill 仍为旧版本的问题。
 
 ## 4. Smoke 与 clean VM
 

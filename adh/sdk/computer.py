@@ -40,6 +40,27 @@ def _object(value: JSONValue, context: str) -> dict[str, Any]:
     return value
 
 
+def _key_token(value: str, context: str) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{context} must be a string")
+    if not value.strip():
+        raise ValueError(f"{context} must be a non-empty string")
+    if value != "+" and "+" in value and any(not part.strip() for part in value.split("+")):
+        raise ValueError(
+            f"{context} contains an empty chord token; use PLUS for a plus key inside a chord"
+        )
+    return value
+
+
+def _key_sequence(values: Sequence[str]) -> list[str]:
+    if isinstance(values, (str, bytes)):
+        raise TypeError("keys must be a sequence of string tokens, not a string")
+    result = list(values)
+    if not result:
+        raise ValueError("keys must contain at least one token")
+    return [_key_token(value, f"keys[{index}]") for index, value in enumerate(result)]
+
+
 class Computer:
     """Transport-neutral synchronous Computer SDK client."""
 
@@ -420,9 +441,11 @@ class Computer:
                   delivery: str = "auto", verify: str = "auto") -> ActionResult:
         if (key is None) == (keys is None):
             raise ValueError("exactly one of key or keys is required")
+        key_value = _key_token(key, "key") if key is not None else None
+        key_values = _key_sequence(keys) if keys is not None else None
         self._action_options(delivery, verify)
-        return self._action("press_key", {"window": window.model_dump(), "key": key,
-                                          "keys": list(keys) if keys is not None else None,
+        return self._action("press_key", {"window": window.model_dump(), "key": key_value,
+                                          "keys": key_values,
                                           "delivery": delivery, "verify": verify})
 
     def press_global_key(
@@ -431,8 +454,7 @@ class Computer:
         *,
         expected_foreground: WindowRef | None = None,
     ) -> ActionResult:
-        if not isinstance(key, str) or not key.strip():
-            raise ValueError("key must be a non-empty string")
+        key = _key_token(key, "key")
         if expected_foreground is not None and not isinstance(expected_foreground, WindowRef):
             raise TypeError("expected_foreground must be a WindowRef")
         return self._action("press_global_key", {

@@ -1,74 +1,40 @@
 # Agent-authored RPA
 
-Write and debug reusable Robot Framework RPA source the same way a coding
-agent writes and debugs application code. ADH does not generate business source
-from a completed session.
+Write and debug reusable Robot Framework RPA source the same way a coding agent writes and debugs application code. ADH does not generate business source from a completed session.
+
+Before discovery, app launch, dependency selection, or `init_rpa`, route any task that extracts text from a visible image or screen pixels through `../subskills/screenshot-text-extraction/SKILL.md`. That subskill applies to reusable Robot source as well as interactive exploration. Do not install an OCR package or replace the requested Windows Text Extractor flow with an OCR API unless the user explicitly changes the approach.
 
 Use this loop:
 
-1. Explore the real app or web surface through ADH and collect stable target,
-   state-transition, success, and failure evidence.
-2. Create or edit the Robot task, resources, variables schema, Python helpers,
-   and test data directly. Use MCP `init_rpa` with `out` and `name` for a
-   neutral workspace; it must not infer workflow steps or overwrite a non-empty
-   destination. Use `adh rpa init --out <workspace> --name <name>` only in a
-   CLI-only host.
-3. Run `validate_rpa` through host-managed MCP before every execution, passing
-   the same `variables` JSON file that will be used for the run when one exists.
-   Use `adh rpa validate <workspace> --vars <input.json>` only in a CLI-only host.
-   Fix every syntax, schema, selector,
-   secret, permission, coordinate, or output-scope issue yourself; the validator
-   does not rewrite source.
-4. Run the smallest relevant case with MCP `run_rpa`. Set `output_root` to an
-   explicitly authorized workspace/artifact root and keep `output_dir` inside
-   it. Use `adh rpa run --output-root <root>` only as the CLI fallback. Inspect Robot output,
-   canonical keyword/action events, partial-effects fields, screenshots, tree
-   artifacts, verification, and cleanup results.
+1. Establish an execution-environment contract covering canonical application identity, account/profile/session, opened resource or target, relevant configuration, and display/window context.
+2. Explore that exact environment through ADH and collect stable target, state-transition, success, and failure evidence. Do not substitute a similar app or environment when authoring the Robot source.
+3. Create or edit the Robot task, resources, variables schema, Python helpers, and test data directly. Use MCP `init_rpa` with `out` and `name` for a neutral workspace; it must not infer workflow steps or overwrite a non-empty destination. Use `adh rpa init --out <workspace> --name <name>` only in a CLI-only host.
+4. Run `validate_rpa` through host-managed MCP before every execution, passing the same `variables` JSON file and the same optional `task`, `include_tags`, and `exclude_tags` selection that will be used for the run. Use `adh rpa validate <workspace> --vars <input.json> --task <name> --include-tag <expression> --exclude-tag <expression>` only in a CLI-only host. Fix every syntax, schema, selector, secret, permission, coordinate, or output-scope issue yourself; the validator does not rewrite source.
+5. Run the smallest relevant case with MCP `run_rpa`, selecting one task and/or a narrow tag expression while debugging instead of executing the whole suite. Set `output_root` to an explicitly authorized workspace/artifact root and keep `output_dir` inside it. Use `adh rpa run --output-root <root> --task <name> --include-tag <expression> --exclude-tag <expression>` only as the CLI fallback. Confirm the returned `selection` matches the intended filters. On failure, inspect `diagnostics.event_excerpt` first and open only the artifacts referenced by that canonical event chain. Robot XML/HTML reports and process logs are secondary evidence, not parallel execution fact sources.
 
-The runner validates Robot syntax, imports, keyword signatures, and variables
-against `variables.schema.json` before execution. Every event has an `event_id`;
-an action start is a child of its Robot keyword, and the action outcome is a
-child of that start event. `adh-rpa-evidence.json` reports completed actions,
-partial effects, failure artifacts, and cleanup of windows created by the RPA.
-`Save Artifact` cannot write outside `ADH_RPA_OUTPUT_DIR`.
+The runner validates Robot syntax, imports, keyword signatures, and variables against `variables.schema.json` before execution. Every event uses the canonical envelope and has an `execution_id`, `event_id`, and `parent_event_id`; an action start is a child of its Robot keyword, and the action outcome is a child of that start event. `adh-rpa-events.jsonl` is the portable per-run export of that canonical log contract, while `adh-rpa-run.json` is only a derived convenience summary. ADH does not create a parallel `adh-rpa-evidence.json`. A failure in an ADH action, Robot BuiltIn, Python helper, or third-party keyword records `robot.failure.evidence` and references the last successful `Observe Window` as `observation.json` plus any requested tree/screenshot artifacts. Diagnose that exact failed observation rather than substituting another exploration window. `Save Artifact` cannot write outside `ADH_RPA_OUTPUT_DIR`.
 
-5. Observe the current UI when it may have changed, edit the source, and rerun
-   the relevant case. Do not restart the whole task blindly after partial
-   effects.
-6. Run happy-path and recovery regressions before delivery.
+When repeated runs are only debugging selector, hierarchy, or parsing logic, use Robot `Export Observation Fixture` on an already captured Observation and test the pure-computation helper with `adh.sdk.load_observation_fixture`. The export destination must be new and remain inside `ADH_RPA_OUTPUT_DIR`; export does not observe or capture again. Loaded fixture data is inert historical JSON marked `actionable=false`; never turn its snapshot identity, element index, bounds, or coordinates into a desktop action.
 
-For visible web tasks, wait on explicit semantic ready conditions with bounded
-polling. Keep screenshots disabled while polling; capture them only after a
-ready state, for final success evidence, or once for timeout diagnosis. The
-minimal shipped web pattern uses `Open Web Page`, `Wait For Element` with a
-document ancestor selector, `Set Field Value`, `Click Element`, and explicit
-title/text assertions. Launching a page must not attach ambiguously to one of
-the user's existing browser windows.
+Treat every `validate_rpa` source-health issue as blocking and inspect `diagnostics.source_health.findings` for its path and line. ADH scans Robot, Python, YAML, and JSON source for invalid UTF-8, U+FFFD, likely `???` encoding corruption, persisted snapshot/index literals, and untraceable observed-point clicks. A `Click Observed Point` must use the current Observation and coordinates derived from its `Get Element Bounds/Center`; when an agent-authored pure-computation helper derives the point, annotate that Robot assignment with `# adh: pure-coordinate-helper`. This annotation does not allow literal or historical coordinates and does not bypass runtime guards. Resolve `unused_ui_selector` warnings when they indicate dead discovery work, but warnings do not block validation or execution.
 
-If the fixed runner is unavailable, do not substitute PATH `robot`, another
-desktop driver, or a shell automation library. Report that the installed
-runtime is incomplete after completing source authoring and available validation.
+6. Observe the current UI when it may have changed, edit the source, and rerun the relevant case. Do not restart the whole task blindly after partial effects.
+7. Run happy-path and recovery regressions before delivery.
 
-Reusable source must use stable semantic selectors. Never retain
-`element_index`, `snapshot_id`, an ephemeral element token, current-list
-position, Tab counts, or an unexplained absolute screen coordinate. Canvas or
-other inherently geometric operations may use target-relative coordinates only
-when the source declares the coordinate contract and verification strategy.
+Before every debug or final run, compare the actual environment to the recorded contract. If the application, identity/session, resource, configuration, display, or window context changed, invalidate prior selectors, geometry, timing, and probe results. Repeat the smallest end-to-end vertical slice in the new environment before restoring loops or broad workflow logic.
 
-For a transient control fallback, a reusable task may call `Click Observed
-Point` only with a screenshot captured in the current run. The point must be
-recomputed from current observation bounds, a declared target-relative geometry
-contract, or an agent-authored pure-computation helper. Do not persist a point
-from exploration or expect Robot itself to visually interpret a screenshot.
-After the guarded click, assert an independent postcondition; a disappearing
-button is not sufficient evidence of success.
+For visible web tasks, wait on explicit semantic ready conditions with bounded polling. Keep screenshots disabled while polling; capture them only after a ready state, for final success evidence, or once for timeout diagnosis. The minimal shipped web pattern uses `List Apps`, `List Windows`, `Open App`, `Focus Window`, `Observe Window`, `Wait For Element` with a document ancestor selector, `Set Field Value`, `Click Element`, and explicit title/text assertions. The agent must select the canonical application and author its launch arguments; the library does not choose a default application or provide `Open Web Page`. Launching a page must not attach ambiguously to an existing window.
 
-Robot owns readable business orchestration. Python helpers may parse local
-files and perform pure computation, but all desktop or visible-web UI side
-effects must go through `ADHLibrary` or the Computer SDK. Do not use another UI
-automation library, raw input, `ctypes`, or subprocesses to bypass ADH policy,
-logging, recovery, or host confirmation.
+Every GUI target in an RPA must pass the same foreground and identity gate. Whether the source uses `Open App` or an existing window, enumerate with `List Windows`, select using expected app, title/content marker, pid, and new-window evidence, and treat any returned window as a candidate only. Run `Focus Window`, then `Observe Window` with screenshot and tree and assert the expected content marker before clicking, typing, sending global shortcuts, or starting waits. If a modal, dialog, overlay, popup, or first-run surface obscures the target, dismiss the authorized surface, list windows again, refocus the target, and take a fresh observation. Never use list position such as the first returned window as the reusable selector. Browsers follow this general rule and may additionally require page/title checks after tab reuse.
 
-Do not place secrets in Robot source, defaults, test data, logs, or reports.
-Apply the host agent's confirmation policy immediately before consequential
-steps, and keep the approved target and values scoped to that step.
+For an OCR RPA, prove one complete image as the first vertical slice: foreground the verified source application, reveal one image, invoke Windows Text Extractor, select the current screenshot-derived region, rediscover the overlay, click its semantic `Copy all text` control, and verify the pasted or parsed result. Only after this slice succeeds should the agent add loops or broad recovery logic. The final Robot source must reproduce the foreground and overlay-rediscovery gates; an exploration-only success is not sufficient.
+
+If the fixed runner is unavailable, do not substitute PATH `robot`, another desktop driver, or a shell automation library. Report that the installed runtime is incomplete after completing source authoring and available validation.
+
+Reusable source must use stable semantic selectors. Never retain `element_index`, `snapshot_id`, an ephemeral element token, current-list position, Tab counts, or an unexplained absolute screen coordinate. Canvas or other inherently geometric operations may use target-relative coordinates only when the source declares the coordinate contract and verification strategy.
+
+For a transient control fallback, a reusable task may call `Click Observed Point` only with a screenshot captured in the current run. Re-observe, locate the target in that same Observation, call `Get Element Bounds` or `Get Element Center`, and pass the resulting point to `Click Observed Point`. For a target inside a structured container, use `Find Descendant` with the current ancestor `ElementRef`; do not parse `Observation.tree` indentation. The point may also come from a declared target-relative geometry contract or an agent-authored pure-computation helper. Do not persist a point from exploration or expect Robot itself to visually interpret a screenshot. After the guarded click, assert an independent postcondition; a disappearing button is not sufficient evidence of success. ADH does not provide `Click Observed Element`.
+
+Robot owns readable business orchestration. Python helpers may parse local files and perform pure computation, but all desktop or visible-web UI side effects must go through `ADHLibrary` or the Computer SDK. Do not use another UI automation library, raw input, `ctypes`, or subprocesses to bypass ADH policy, logging, recovery, or host confirmation.
+
+Do not place secrets in Robot source, defaults, test data, logs, or reports. Apply the host agent's confirmation policy immediately before consequential steps, and keep the approved target and values scoped to that step.

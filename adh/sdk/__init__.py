@@ -28,6 +28,7 @@ from .models import (
     VerificationResult,
     WindowRef,
 )
+from .observation_fixture import export_observation_fixture, load_observation_fixture
 from .readiness import doctor_public_api_details
 
 
@@ -52,4 +53,5 @@ __all__ = [
     "PythonSession", "StartSessionRequest", "VerificationResult", "WindowRef",
     "start_session",
     "doctor_public_api_details",
+    "export_observation_fixture", "load_observation_fixture",
 ]

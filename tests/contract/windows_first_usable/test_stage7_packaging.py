@@ -193,7 +193,72 @@ def test_agent_skill_is_release_ready() -> None:
     skill = (skill_root / "SKILL.md").read_text(encoding="utf-8")
     assert skill.startswith("---\nname: adh\ndescription: ")
     assert "[TODO" not in skill
+    assert "before app discovery, app launch, dependency selection" in skill
+    assert "do not wait until the source image is already visible" in skill
+    assert "`launched.windows[0]` by position alone" in skill
+    assert "This is a general rule for every desktop application" in skill
+    assert "establish one execution-environment contract" in skill
+    assert "Do not silently substitute an equivalent application" in skill
+    assert (
+        "one execution-environment contract before exploration and keep it unchanged "
+        "through debugging and final execution"
+    ) in skill
     assert not (skill_root / "agents/openai.yaml").exists()
+    basic_workflows = (skill_root / "references/basic-workflows.md").read_text(
+        encoding="utf-8"
+    )
+    assert "candidate evidence, not as proof of target identity" in basic_workflows
+    assert "### Application foreground gate" in basic_workflows
+    assert "Apply this gate to every GUI application" in basic_workflows
+    assert 'window = launched.windows[0]' not in basic_workflows
+    rpa_authoring = (skill_root / "references/rpa-authoring.md").read_text(
+        encoding="utf-8"
+    )
+    assert "Before discovery, app launch, dependency selection" in rpa_authoring
+    assert "Every GUI target in an RPA must pass" in rpa_authoring
+    assert "Explore that exact environment" in rpa_authoring
+    assert "the library does not choose a default application" in rpa_authoring
+    assert "If the application, identity/session, resource" in rpa_authoring
+    assert "prove one complete image as the first vertical slice" in rpa_authoring
+    assert "use Robot `Export Observation Fixture`" in rpa_authoring
+    assert "Loaded fixture data is inert historical JSON" in rpa_authoring
+    assert "diagnostics.source_health.findings" in rpa_authoring
+    assert "# adh: pure-coordinate-helper" in rpa_authoring
+    assert "unused_ui_selector" in rpa_authoring
+    assert (
+        "Whether the source uses `Open App` or an existing window, enumerate with "
+        "`List Windows`"
+    ) in rpa_authoring
+    subskill = skill_root / "subskills/screenshot-text-extraction/SKILL.md"
+    subskill_text = subskill.read_text(encoding="utf-8")
+    assert subskill_text.startswith(
+        "---\nname: screenshot-text-extraction\ndescription: "
+    )
+    assert "[TODO" not in subskill_text
+    assert "whenever a task requires reading text from an image" in subskill_text
+    assert "Load this subskill before app discovery, app launch" in subskill_text
+    assert "## Reusable Robot RPA" in subskill_text
+    assert "`list_windows` -> `List Windows`" in subskill_text
+    assert "复制所有文本" in subskill_text
+    assert 'key="CTRL+V"' in subskill_text
+    subskill_agent = (
+        skill_root / "subskills/screenshot-text-extraction/agents/openai.yaml"
+    ).read_text(encoding="utf-8")
+    assert "Use $screenshot-text-extraction" in subskill_agent
+    assert "reusable ADH Robot RPA" in subskill_agent
+
+    for markdown in skill_root.rglob("*.md"):
+        in_fence = False
+        for line_number, line in enumerate(
+            markdown.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            if line.lstrip().startswith("```"):
+                in_fence = not in_fence
+                continue
+            if not in_fence:
+                assert line.count("`") % 2 == 0, (
+                    f"inline code span crosses a physical line: {markdown}:{line_number}"
+                )
 
 
 def test_unsigned_alpha_is_default_and_future_signing_stays_strict() -> None:

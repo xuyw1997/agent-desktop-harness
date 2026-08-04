@@ -1,8 +1,10 @@
 # ADH Agent-Authored RPA 设计
 
-状态：规范性设计，实施待开始
+状态：规范性设计，实施中
 
 日期：2026-07-29
+
+最近修改：2026-08-04（统一主流程与 RPA 的失败证据合同）
 
 本文定义 ADH 的 RPA 开发模型。核心决策是：**RPA 代码由 agent 像 coding agent 一样编写、运行、调试和维护；ADH 不从操作日志自动生成业务流程代码。**
 
@@ -15,13 +17,13 @@ agent 探索真实应用
   → agent 编写 Robot/Python 源码
   → ADH 静态校验
   → ADH 固定 runner 执行
-  → canonical event/artifact/Robot report
+  → canonical event log + referenced artifacts
   → agent 阅读失败证据并修改源码
   → 重复 validate/run，直到通过
-  → package
+  → 交付源码与验证结果
 ```
 
-这与普通 coding agent 的职责划分一致：agent 是代码作者和调试者；工具链负责脚手架、编译/解析、执行、诊断、测试和打包。
+这与普通 coding agent 的职责划分一致：agent 是代码作者和调试者；工具链负责脚手架、编译/解析、执行、诊断和测试。
 
 明确不做：
 
@@ -166,7 +168,41 @@ adh rpa run tasks/invoice/task.robot --vars input.json --output-root . --output-
 
 Agent 随后读取源码和证据，观察当前真实状态，修改代码，再运行相关 case。Agent 不得假定 Robot task 是事务，也不得在存在 partial effects 时从第一步盲目重跑。
 
-当前实现（2026-07-30）已经落地以下合同：CLI `adh rpa init` 与 MCP `init_rpa` 复用同一 neutral scaffold 实现；Robot dry-run 负责 syntax、library/resource import 和 keyword signature 校验；输入 JSON 按 workspace 的 Draft 2020-12 `variables.schema.json` 校验；`output_dir` 必须位于显式 `output_root`（默认当前目录）内，`Save Artifact` 只能写入 `ADH_RPA_OUTPUT_DIR`。listener 输出可解析的 keyword/action `event_id`、`parent_event_id`，并在 `adh-rpa-evidence.json` 中记录 completed actions、`partial_effects`、failure tree/screenshot 和 RPA 创建窗口的 cleanup result。
+当前实现（2026-08-04）已经落地以下合同：CLI `adh rpa init` 与 MCP `init_rpa` 复用同一 neutral scaffold 实现；Robot dry-run 负责 syntax、library/resource import 和 keyword signature 校验；输入 JSON 按 workspace 的 Draft 2020-12 `variables.schema.json` 校验；`output_dir` 必须位于显式 `output_root`（默认当前目录）内，`Save Artifact` 只能写入 `ADH_RPA_OUTPUT_DIR`。主流程和 RPA 使用同一个 diagnostics 结构和 canonical event envelope。RPA 的 `adh-rpa-events.jsonl` 是该次 `execution_id` 的 portable event stream；`adh-rpa-run.json` 只是从事件生成的方便摘要，不是第二个事实来源。completed actions、`partial_effects`、failure Observation、cleanup 和 artifact 引用都从事件链解析，不再生成 `adh-rpa-evidence.json`。
+
+### 4.4 统一失败证据合同
+
+主流程 `run_python` 和 RPA `run_rpa` 的失败返回统一包含：
+
+```json
+{
+  "status": "error",
+  "error": {},
+  "partial_effects": true,
+  "diagnostics": {
+    "execution_id": "...",
+    "session_id": "...",
+    "cell_id": "...",
+    "failure_event_id": "...",
+    "event_excerpt": [],
+    "artifacts": [],
+    "log_ref": {}
+  }
+}
+```
+
+`event_excerpt` 是围绕失败事件生成的有界因果切片，只包含失败事件、父链、已经完成且可能产生副作用的动作、cleanup 和相关 Artifact。MCP 不把全量 JSONL 内联到模型上下文。主流程通过 `session_id + cell_id` 定位全局 daemon event log；RPA 通过 `execution_id/run_id` 定位运行目录内使用相同 schema 的 portable log。
+
+证据分为四类，优先级固定：
+
+1. MCP 返回中的错误摘要用于决定是否进入诊断，但不单独充当执行事实。
+2. canonical event log 是唯一执行事实来源。
+3. Observation、Tree、截图、stdout/stderr、Robot `output.xml` 和 crash dump 是事件引用的 Artifact。
+4. Doctor、driver/worker stdout/stderr 和 crash evidence 只用于 runtime、driver、worker、installation 或 crash 类错误。
+
+失败时 Agent 必须先阅读 `diagnostics.event_excerpt`，再按事件引用打开必要 Artifact。只有事件表明 UI 可能已变化时才重新 Observation。不得默认同时读取 Robot HTML/XML、全量 JSONL、driver log 和所有截图。
+
+RPA 失败不再写 `failure.json`。task、keyword、source、line、keyword stack、session/window/snapshot identity 和证据采集错误写入 `robot.failure.evidence` 事件；`observation.json`、`tree.txt` 和截图继续作为该事件引用的 Artifact。`adh-rpa-evidence.json` 已删除，避免它与事件链、`adh-rpa-run.json` 产生重复或漂移。
 
 本轮按产品决策不扩展 secret detection/redaction；已有的源码 secret 启发式检查保持不变，完整的输入、日志、tree、screenshot redaction 仍是后续 gate，不能宣称已经完成。
 

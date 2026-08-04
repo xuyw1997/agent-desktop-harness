@@ -20,6 +20,7 @@ Agent 和 RPA diagnostics 只能把本文定义的 canonical JSONL 作为动作�
 {
   "adh_version": "0.1.0",
   "runtime_id": "adh-python-cp312-win-x64-0.1.0",
+  "execution_id": "cell_42",
   "event_id": "evt_000042",
   "session_id": "s_001",
   "timestamp": "2026-07-14T08:20:33.123Z",
@@ -37,6 +38,7 @@ Agent 和 RPA diagnostics 只能把本文定义的 canonical JSONL 作为动作�
 |---|---|---|
 | `adh_version` | string | exact ADH release version |
 | `runtime_id` | string | exact installed runtime identity |
+| `execution_id` | string/null | 一次 Python cell 或 RPA run 的统一诊断 identity |
 | `event_id` | string | session 内唯一、不可复用 |
 | `session_id` | string | unified desktop/Python execution session identity |
 | `timestamp` | RFC 3339 string | UTC、毫秒精度 |
@@ -177,20 +179,56 @@ payload 包含 action method、resolved target summary、deny code 和 recovery�
 
 ```text
 robot.run.start
+robot.run.summary
+robot.suite.start
+robot.suite.end
+robot.task.start
+robot.task.end
 robot.keyword.start
 robot.keyword.end
 robot.keyword.error
 robot.run.end
+robot.failure.evidence
+robot.cleanup.window
 rpa.workspace.init
 rpa.validate
-rpa.package
 ```
 
-Robot keyword event 使用 `actor=robot`、`entry_adapter=robot`、`cell_id=null`。调用 Computer SDK 的 keyword 将 action events 作为 child events，并通过 `parent_event_id` 关联 keyword event。
+Robot keyword event 使用 `actor=robot`、`entry_adapter=robot`、`cell_id=null`。同一次运行共享 `execution_id=run_id`。调用 Computer SDK 的 keyword 将 `action.start/end/error` 作为 child events，并通过 `parent_event_id` 关联 keyword event。
 
-`rpa.workspace.init` 只记录 neutral scaffold metadata，不能包含从 session 推断的业务步骤。`rpa.validate` 和 `rpa.package` 记录 source manifest/hash、结果与问题摘要，不记录 secret 或完整 source。不存在 session-to-source generation event。
+`robot.failure.evidence` payload 保存 task、keyword、source、line、keyword stack、session/window/snapshot identity 和证据采集错误；Observation、Tree 和截图通过 `artifacts` 引用，不再重复写 `failure.json`。`robot.run.summary` 是同一事件流内的派生终结事件，保存 completed action、partial effects 和 cleanup 摘要。
 
-## 9. Ordering and durability
+`rpa.workspace.init` 只记录 neutral scaffold metadata，不能包含从 session 推断的业务步骤。`rpa.validate` 记录 source manifest/hash、结果与问题摘要，不记录 secret 或完整 source。不存在 package event，也不存在 session-to-source generation event。
+
+### 8.1 Physical streams and derived outputs
+
+主流程的 daemon-owned canonical stream 位于 `<ADH_DATA_ROOT>/logs/events-stage2.jsonl`。RPA output 目录中的 `adh-rpa-events.jsonl` 使用完全相同的 envelope、event kind、identity、parent-child 和 ArtifactRef 合同，并按单个 `execution_id` 提供 portable stream。物理位置不同不构成两套证据语义。
+
+`adh-rpa-run.json`、Robot `output.xml`、`log.html` 和 `report.html` 是从执行结果生成的摘要或表现层，不是 canonical execution fact。不得生成 `adh-rpa-evidence.json`，也不得把 `failure.json` 作为并行元数据来源。
+
+## 9. Failure diagnostics projection
+
+`run_python` 和 `run_rpa` 在失败、超时或 `partial_effects=true` 时返回同形 `diagnostics`：
+
+```json
+{
+  "execution_id": "cell_42",
+  "session_id": "s_001",
+  "cell_id": "cell_42",
+  "failure_event_id": "evt_000042",
+  "event_excerpt": [],
+  "artifacts": [],
+  "log_ref": {
+    "kind": "jsonl",
+    "media_type": "application/x-ndjson",
+    "path": "..."
+  }
+}
+```
+
+`event_excerpt` 最多返回 12 条事件，默认只投影失败事件及其父链、已完成 action、cleanup、failure evidence 和相关 artifact events。大对象不进入 excerpt，只通过 ArtifactRef 返回。Agent 不应直接读取全量 JSONL；只有 bounded projection 不足以定位基础设施故障时，才使用 `log_ref` 或 runtime diagnostics。
+
+## 10. Ordering and durability
 
 - 同一 session 内 event append 顺序是 canonical order。
 - parent start 必须先于 child；parent end/error 必须晚于全部 child。
@@ -198,7 +236,7 @@ Robot keyword event 使用 `actor=robot`、`entry_adapter=robot`、`cell_id=null
 - event id 单调性只用于排序辅助，不作为 wall-clock 时间。
 - secret source/value 默认 redacted；完整 source 如保存，必须作为受控 artifact reference。
 
-## 10. Conformance
+## 11. Conformance
 
 Conformance 按 milestone profile 执行，不得用尚未进入该 milestone 的 consumer 阻塞前置交付：
 

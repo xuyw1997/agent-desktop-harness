@@ -34,7 +34,7 @@ def test_refresh_targets_only_the_formal_product_payload() -> None:
     assert "function Show-RefreshFailureLog" in refresh
     assert '$TotalSteps = 6' in refresh
     assert '"Build and verify release payload"' in refresh
-    assert '"Start and verify refreshed runtime"' in refresh
+    assert '"Start, verify, and register refreshed runtime"' in refresh
     assert '$ErrorActionPreference = "Continue"' in refresh
     assert "$BuildExitCode = $LASTEXITCODE" in refresh
     assert "windows repair-path --json" in refresh
@@ -46,11 +46,15 @@ def test_refresh_targets_only_the_formal_product_payload() -> None:
     assert "terminate other active agent tasks" in refresh
 
 
-def test_refresh_does_not_mutate_agent_registration_unless_requested() -> None:
+def test_refresh_registers_agent_integration_by_default_with_explicit_opt_out() -> None:
     refresh = (ROOT / "scripts/windows/refresh.ps1").read_text(encoding="utf-8")
 
     assert "[switch]$RegisterAgent" in refresh
-    assert "if ($RegisterAgent)" in refresh
+    assert "[switch]$SkipAgentRegistration" in refresh
+    assert "$ShouldRegisterAgent = -not $SkipAgentRegistration" in refresh
+    assert "if ($ShouldRegisterAgent)" in refresh
+    assert "if ($RegisterAgent)" not in refresh
+    assert "-RegisterAgent and -SkipAgentRegistration cannot be used together" in refresh
     assert "install agent --client codex --scope user" in refresh
     assert "install mcp --client codex --scope user" not in refresh
 

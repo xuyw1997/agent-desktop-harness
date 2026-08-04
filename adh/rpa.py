@@ -6,13 +6,25 @@ import re
 import subprocess
 import sys
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
+from typing import TypedDict
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
+from .execution_diagnostics import diagnostics_for_rpa, event_kind, read_events
+from .ipc.windows_locator import resolve_endpoint
+from .rpa_source_health import scan_rpa_source_health
+
 
 _WORKSPACE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+
+class _RpaSelection(TypedDict):
+    task: str | None
+    include_tags: list[str]
+    exclude_tags: list[str]
 
 
 def init_rpa_workspace(out: Path, name: str) -> dict:
@@ -146,12 +158,69 @@ def _resolve_output_scope(
     return resolved_output, allowed_root, True
 
 
+def _normalize_selection(
+    task: str | None,
+    include_tags: Sequence[str] | None,
+    exclude_tags: Sequence[str] | None,
+) -> tuple[_RpaSelection, list[str]]:
+    issues: list[str] = []
+    normalized_task: str | None = None
+    if task is not None:
+        if not isinstance(task, str) or not task.strip():
+            issues.append("invalid_task_selector")
+        else:
+            normalized_task = task.strip()
+
+    def normalize_tags(values: Sequence[str] | None, issue: str) -> list[str]:
+        if values is None:
+            return []
+        if isinstance(values, (str, bytes)):
+            issues.append(issue)
+            return []
+        try:
+            candidates = list(values)
+        except TypeError:
+            issues.append(issue)
+            return []
+        result: list[str] = []
+        for value in candidates:
+            if not isinstance(value, str) or not value.strip():
+                issues.append(issue)
+                return []
+            normalized = value.strip()
+            if normalized not in result:
+                result.append(normalized)
+        return result
+
+    selection: _RpaSelection = {
+        "task": normalized_task,
+        "include_tags": normalize_tags(include_tags, "invalid_include_tags"),
+        "exclude_tags": normalize_tags(exclude_tags, "invalid_exclude_tags"),
+    }
+    return selection, issues
+
+
+def _selection_arguments(selection: _RpaSelection) -> list[str]:
+    arguments: list[str] = []
+    task = selection["task"]
+    if isinstance(task, str):
+        arguments.extend(["--task", task])
+    for tag in selection["include_tags"]:
+        arguments.extend(["--include", str(tag)])
+    for tag in selection["exclude_tags"]:
+        arguments.extend(["--exclude", str(tag)])
+    return arguments
+
+
 def validate_robot(
     path: Path,
     *,
     variables: Path | None = None,
     output_dir: Path | None = None,
     output_root: Path | None = None,
+    task: str | None = None,
+    include_tags: Sequence[str] | None = None,
+    exclude_tags: Sequence[str] | None = None,
 ) -> dict:
     if not path.exists():
         return {"ok": False, "error": "file_not_found", "path": str(path)}
@@ -159,24 +228,41 @@ def validate_robot(
     if not robot_files:
         return {"ok": False, "error": "robot_source_not_found", "path": str(path.resolve())}
 
-    issues = []
+    selection, selection_issues = _normalize_selection(task, include_tags, exclude_tags)
+    issues = list(selection_issues)
+    warnings: list[str] = []
+    root = path if path.is_dir() else path.parent
+    excluded_roots: tuple[Path, ...] = ()
+    if output_dir is not None:
+        resolved_output, _, _ = _resolve_output_scope(output_dir, output_root)
+        excluded_roots = (resolved_output,)
+    source_health = scan_rpa_source_health(
+        path,
+        variables=variables,
+        excluded_roots=excluded_roots,
+    )
+    issues.extend(source_health.issues)
+    warnings.extend(source_health.warnings)
     has_tasks = False
     for robot_file in robot_files:
-        text = robot_file.read_text(encoding="utf-8")
+        try:
+            text = robot_file.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
         has_tasks = has_tasks or "*** Tasks ***" in text
-        normalized = text.casefold()
-        if "element_index" in normalized or "snapshot_id" in normalized or "snap_" in normalized:
-            issues.append(f"ephemeral_element_reference:{robot_file.name}")
-        if "click point" in normalized and "# adh: allow-coordinate" not in normalized:
-            issues.append(f"undeclared_coordinate:{robot_file.name}")
-        if re.search(r"(?i)(password|secret|api[_-]?key|token)\s*[:=]\s*[^\s#]+", text):
-            issues.append(f"possible_secret:{robot_file.name}")
-    if not has_tasks:
+    if not has_tasks and not any(
+        finding["code"] == "invalid_source_utf8" and finding["path"].endswith(".robot")
+        for finding in source_health.findings
+    ):
         issues.append("missing_tasks_section")
-    root = path if path.is_dir() else path.parent
     _, variable_issues = _load_and_validate_variables(root, variables)
     issues.extend(variable_issues)
-    diagnostics: dict[str, object] = {}
+    diagnostics: dict[str, object] = {
+        "source_health": {
+            "scanned_file_count": len(source_health.files),
+            "findings": list(source_health.findings),
+        }
+    }
     if output_dir is not None:
         resolved_output, allowed_root, output_in_scope = _resolve_output_scope(
             output_dir, output_root
@@ -201,6 +287,7 @@ def validate_robot(
         ]
         if variables is not None:
             command.extend(["--variablefile", str(variables.resolve())])
+        command.extend(_selection_arguments(selection))
         command.append(str(path.resolve()))
         try:
             completed = subprocess.run(
@@ -222,9 +309,11 @@ def validate_robot(
             return {
                 "ok": False,
                 "issues": issues,
+                "warnings": warnings,
                 "path": str(path.resolve()),
                 "robot_files": [str(item.resolve()) for item in robot_files],
                 "source_author": "agent",
+                "selection": selection,
                 "diagnostics": diagnostics,
             }
         diagnostics["robot_dry_run_exit_code"] = completed.returncode
@@ -235,9 +324,11 @@ def validate_robot(
     return {
         "ok": not issues,
         "issues": issues,
+        "warnings": warnings,
         "path": str(path.resolve()),
         "robot_files": [str(item.resolve()) for item in robot_files],
         "source_author": "agent",
+        "selection": selection,
         "diagnostics": diagnostics,
     }
 
@@ -247,15 +338,28 @@ def run_robot(
     variables: Path | None = None,
     output_dir: Path = Path("out"),
     output_root: Path | None = None,
+    task: str | None = None,
+    include_tags: Sequence[str] | None = None,
+    exclude_tags: Sequence[str] | None = None,
 ) -> dict:
     validation = validate_robot(
         path,
         variables=variables,
         output_dir=output_dir,
         output_root=output_root,
+        task=task,
+        include_tags=include_tags,
+        exclude_tags=exclude_tags,
     )
     if not validation["ok"]:
-        return {"ok": False, "error": "validation_failed", "validation": validation}
+        return {
+            "ok": False,
+            "error": "validation_failed",
+            "selection": validation.get("selection"),
+            "warnings": validation.get("warnings", []),
+            "validation": validation,
+        }
+    selection = validation["selection"]
     output_dir, allowed_output_root, _ = _resolve_output_scope(output_dir, output_root)
     output_dir.mkdir(parents=True, exist_ok=True)
     run_id = f"rpa-{uuid.uuid4()}"
@@ -273,11 +377,20 @@ def run_robot(
     ]
     if variables is not None:
         command.extend(["--variablefile", str(variables.resolve())])
+    command.extend(_selection_arguments(selection))
     command.append(str(path.resolve()))
     environment = os.environ.copy()
     environment["ADH_RPA_RUN_ID"] = run_id
     environment["ADH_RPA_EVENT_PATH"] = str(event_path)
     environment["ADH_RPA_OUTPUT_DIR"] = str(output_dir)
+    try:
+        identity = resolve_endpoint().identity
+        environment["ADH_RPA_ADH_VERSION"] = identity.adh_version
+        environment["ADH_RPA_RUNTIME_ID"] = identity.runtime_id
+    except (OSError, KeyError, ValueError):
+        # Source-only Robot tests can run without an installed Windows runtime.
+        # A real ADH action will still fail through Computer.connect().
+        pass
     try:
         completed = subprocess.run(
             command,
@@ -296,32 +409,38 @@ def run_robot(
             stdout=str(error.stdout or ""),
             stderr=str(error.stderr or "") + "\nRPA run exceeded the fixed 300 second timeout.",
         )
-    evidence_path = output_dir / "adh-rpa-evidence.json"
-    evidence = {}
-    if evidence_path.is_file():
-        try:
-            evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            evidence = {}
-    if not evidence and event_path.is_file():
-        completed_actions = 0
-        failed_actions = 0
-        try:
-            for line in event_path.read_text(encoding="utf-8").splitlines():
-                event = json.loads(line).get("event")
-                completed_actions += event == "robot.action.end"
-                failed_actions += event == "robot.action.error"
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            completed_actions = 0
-            failed_actions = 0
-        evidence = {
-            "completed_action_count": completed_actions,
-            "failed_action_count": failed_actions,
-            "has_side_effects": completed_actions > 0,
-            "partial_effects": completed.returncode != 0 and completed_actions > 0,
-            "failure_artifacts": [],
-            "cleanup": [],
-        }
+    events = read_events(event_path)
+    completed_actions = sum(event_kind(event) == "action.end" for event in events)
+    failed_actions = sum(event_kind(event) == "action.error" for event in events)
+    summary_event = next(
+        (event for event in reversed(events) if event_kind(event) == "robot.run.summary"),
+        None,
+    )
+    summary_payload = (
+        dict(summary_event.get("payload") or {}) if isinstance(summary_event, dict) else {}
+    )
+    completed_action_count = int(summary_payload.get("completed_action_count", completed_actions))
+    has_side_effects = bool(summary_payload.get("has_side_effects", completed_action_count > 0))
+    partial_effects = bool(
+        summary_payload.get(
+            "partial_effects", completed.returncode != 0 and completed_action_count > 0
+        )
+    )
+    cleanup = summary_payload.get("cleanup", [])
+    diagnostics = diagnostics_for_rpa(output_dir, run_id)
+    diagnostic_ref = {
+        key: diagnostics[key]
+        for key in ("execution_id", "failure_event_id", "log_ref")
+        if key in diagnostics
+    }
+    failure_artifacts = [
+        str(item["path"])
+        for item in diagnostics.get("artifacts", [])
+        if isinstance(item, dict) and item.get("path")
+    ]
+    returned_diagnostics = (
+        diagnostics if completed.returncode != 0 or partial_effects else diagnostic_ref
+    )
     summary_path.write_text(
         json.dumps(
             {
@@ -338,12 +457,14 @@ def run_robot(
                 "exit_code": completed.returncode,
                 "source": str(path.resolve()),
                 "variables": None if variables is None else str(variables.resolve()),
+                "selection": selection,
+                "validation_warnings": validation.get("warnings", []),
                 "output_root": str(allowed_output_root),
-                "completed_action_count": int(evidence.get("completed_action_count", 0)),
-                "has_side_effects": bool(evidence.get("has_side_effects", False)),
-                "partial_effects": bool(evidence.get("partial_effects", False)),
-                "failure_artifacts": evidence.get("failure_artifacts", []),
-                "cleanup": evidence.get("cleanup", []),
+                "completed_action_count": completed_action_count,
+                "has_side_effects": has_side_effects,
+                "partial_effects": partial_effects,
+                "diagnostics": diagnostic_ref,
+                "cleanup": cleanup,
             },
             ensure_ascii=False,
             indent=2,
@@ -360,7 +481,6 @@ def run_robot(
             "report.html",
             "adh-rpa-events.jsonl",
             "adh-rpa-run.json",
-            "adh-rpa-evidence.json",
             "final-screenshot.bmp",
         )
         if (output_dir / name).is_file()
@@ -378,14 +498,17 @@ def run_robot(
         "source_author": "agent",
         "run_id": run_id,
         "path": str(path.resolve()),
+        "selection": selection,
+        "warnings": validation.get("warnings", []),
         "output_dir": str(output_dir),
         "output_root": str(allowed_output_root),
         "artifacts": artifacts,
-        "completed_action_count": int(evidence.get("completed_action_count", 0)),
-        "has_side_effects": bool(evidence.get("has_side_effects", False)),
-        "partial_effects": bool(evidence.get("partial_effects", False)),
-        "failure_artifacts": evidence.get("failure_artifacts", []),
-        "cleanup": evidence.get("cleanup", []),
+        "completed_action_count": completed_action_count,
+        "has_side_effects": has_side_effects,
+        "partial_effects": partial_effects,
+        "failure_artifacts": failure_artifacts,
+        "cleanup": cleanup,
+        "diagnostics": returned_diagnostics,
         "stdout": completed.stdout,
         "stderr": completed.stderr,
     }

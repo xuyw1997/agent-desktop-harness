@@ -64,16 +64,69 @@ for cheap metadata refreshes; omitted evidence is not captured or written.
 
 ## Launch and attach
 
-Launch by executable identity when the app is not running:
+Launch by executable identity when the app is not running. Treat the launch
+result as candidate evidence, not as proof of target identity:
 
 ```python
+before = computer.list_windows()
+before_ids = {item.id for item in before}
 launched = computer.launch_app("notepad.exe", wait_for_window=10)
-window = launched.windows[0] if launched.windows else computer.get_window(app="Notepad")
-emit({"app": window.app, "window_id": window.id, "title": window.title, "pid": window.pid})
+after = computer.list_windows()
+candidates = [
+    item
+    for item in after
+    if item.app.casefold() == "notepad.exe"
+    and (item.id not in before_ids or "notes" in item.title.casefold())
+]
+if len(candidates) != 1:
+    raise RuntimeError(
+        "expected one launched Notepad target, found "
+        + repr([(item.id, item.title, item.pid) for item in candidates])
+    )
+window = candidates[0]
+computer.focus_window(window)
+state = computer.observe(
+    window,
+    include_screenshot=True,
+    include_tree=True,
+)
+emit({
+    "app": window.app,
+    "window_id": window.id,
+    "title": window.title,
+    "pid": window.pid,
+    "observation": state,
+})
 ```
 
 If selection is ambiguous, call `list_windows()` and refine with `app`,
-`title_contains`, or `pid`. Do not guess a native window handle.
+`title_contains`, or `pid`. Do not guess a native window handle, select the
+first launch result by position, or continue without focusing and observing the
+chosen target.
+
+### Application foreground gate
+
+Apply this gate to every GUI application, whether it was launched, reused, or
+selected from existing windows. Apps can reuse an existing process, return
+windows in an unrelated order, or expose modal dialogs and transient surfaces
+above the intended content. Browsers can additionally reuse tabs or show
+extension, permission, and first-run popups. Therefore, after launching or
+selecting any app window:
+
+1. Enumerate current windows. When an operation may create a window, compare
+   the before and after inventories. Select the exact target using expected app,
+   title/content marker, pid, and new-window evidence. A returned first window
+   is only a candidate.
+2. Call `focus_window` before typing, global shortcuts, semantic polling, or any
+   click or action that depends on the active application.
+3. Observe with both screenshot and tree. Require evidence of the expected app
+   content instead of treating successful process launch as readiness.
+4. If a modal, dialog, overlay, popup, or first-run surface obscures the target,
+   dismiss only the authorized surface, enumerate windows again, refocus the
+   intended target window, and take a fresh screenshot/tree observation.
+5. Use a bounded readiness wait. On timeout, emit the window candidates and one
+   diagnostic observation; do not repeatedly inspect the same stale evidence
+   or close a window whose identity was never confirmed.
 
 ## Select and act
 
@@ -111,10 +164,24 @@ computer.click(window, at=(420, 315))
 
 ```python
 computer.type_text(window, "Quarterly report", element=state.element(12))
-computer.press_key(window, keys=["CTRL", "S"])
+computer.press_key(window, key="CTRL+S")
 for _ in range(4):
     computer.scroll(window, dy=720)
 ```
+
+`key` sends one named key or one chord whose tokens are joined by `+`.
+`keys` sends an ordered sequence, so `keys=["CTRL", "S"]` releases Control
+before sending S and is not Save. Examples:
+
+```python
+computer.press_key(window, key="CTRL+V")       # one chord
+computer.press_key(window, key="CTRL+PLUS")    # Ctrl and the +/= key
+computer.press_key(window, keys=["Alt", "h", "f", "s", "12", "Return"])
+computer.press_key(window, keys=["+", "12"])  # literal text/key sequence
+```
+
+Use `PLUS`, `MINUS`, `NUMPAD_ADD`, or `NUMPAD_SUBTRACT` for those keys inside
+a chord. Do not write `CTRL++`; the empty chord token is rejected.
 
 Use one cell for a short, coherent sequence. Split long workflows at meaningful
 checkpoints. Emit the tree-first observation to select an index, or emit a

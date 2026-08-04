@@ -81,6 +81,63 @@ def test_observation_is_immutable_and_element_ref_is_delayed() -> None:
         model.element(-1)
 
 
+def test_observation_exposes_structured_hierarchy_and_snapshot_geometry() -> None:
+    value = fixture("observation.json")
+    value["elements"].append({
+        "element_index": 2,
+        "parent_index": 1,
+        "depth": 1,
+        "role": "button",
+        "name": "Download",
+        "value": None,
+        "automation_id": "downloadButton",
+        "class_name": "Button",
+        "bounds": {"x": 100.0, "y": 200.0, "width": 40.0, "height": 20.0},
+        "states": ["enabled", "visible"],
+        "actions": [],
+    })
+    value["element_count"] = 2
+    model = observation(value)
+    child = model.element(2)
+
+    assert model.parent(child) == model.element_summary(1)
+    assert model.ancestors(child) == (model.element_summary(1),)
+    assert model.descendants(model.element(1), role="button") == (
+        model.element_summary(2),
+    )
+    assert model.element_summary(child).automation_id == "downloadButton"
+    assert model.element_summary(child).class_name == "Button"
+    assert model.element_bounds(child).model_dump() == {
+        "x": 100.0,
+        "y": 200.0,
+        "width": 40.0,
+        "height": 20.0,
+    }
+    assert model.element_center(child).model_dump() == {"x": 120.0, "y": 210.0}
+
+
+def test_observation_rejects_cross_snapshot_or_invalid_element_bounds() -> None:
+    model = observation(fixture("observation.json"))
+
+    with pytest.raises(ADHError) as stale:
+        model.element_bounds(ElementRef("another-snapshot", 1))
+    assert stale.value.info.code == "element_bounds_unavailable"
+    assert stale.value.info.details["reason"] == "snapshot_mismatch"
+
+    value = fixture("observation.json")
+    value["elements"][0]["bounds"]["x"] = 850.0
+    invalid = observation(value)
+    with pytest.raises(ADHError) as outside:
+        invalid.element_center(invalid.element(1))
+    assert outside.value.info.code == "element_bounds_unavailable"
+    assert outside.value.info.details["reason"] == "outside_screenshot"
+
+    value = fixture("observation.json")
+    value["elements"][0]["parent_index"] = 99
+    with pytest.raises(ValueError, match="same observation"):
+        observation(value)
+
+
 def test_cell_dtos_and_worker_framing_round_trip() -> None:
     request = cell_request(fixture("cell_request.json"))
     worker_request = worker_cell_request(fixture("worker_cell_request.json"))

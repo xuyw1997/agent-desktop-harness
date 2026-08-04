@@ -2,18 +2,17 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import time
 import uuid
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from robot.api.deco import keyword, library
 from robot.utils.robottime import timestr_to_secs
 
-from adh.sdk import Computer
+from adh.execution_diagnostics import daemon_event_log_path, event_kind
+from adh.sdk import Computer, export_observation_fixture as export_fixture
 from adh.sdk.errors import ADHError, ErrorInfo
 from adh.sdk.models import (
     AppRef,
@@ -25,22 +24,13 @@ from adh.sdk.models import (
     ElementSummary,
     LaunchResult,
     Observation,
+    Point,
     Rect,
     VerificationResult,
     WindowRef,
 )
 
 from .runtime import recorder
-
-
-_TREE_LINE = re.compile(r"^(?P<indent>\s*)\[(?P<index>\d+)\]\s+(?P<role>\S+)(?:\s+(?P<text>.*?))?\s*$")
-
-
-@dataclass(frozen=True)
-class _TreeNode:
-    index: int
-    role: str
-    text: str
 
 
 def _seconds(value: str | int | float | None, default: float) -> float:
@@ -77,24 +67,6 @@ def _matches(actual: str | None, expected: str | None, contains: str | None) -> 
     return True
 
 
-def _tree_ancestors(tree: str | None) -> dict[int, tuple[_TreeNode, ...]]:
-    if not tree:
-        return {}
-    ancestors: dict[int, tuple[_TreeNode, ...]] = {}
-    stack: list[tuple[int, _TreeNode]] = []
-    for line in tree.splitlines():
-        match = _TREE_LINE.match(line)
-        if match is None:
-            continue
-        indent = len(match.group("indent"))
-        while stack and stack[-1][0] >= indent:
-            stack.pop()
-        index = int(match.group("index"))
-        ancestors[index] = tuple(item for _, item in stack)
-        stack.append((indent, _TreeNode(index, match.group("role"), (match.group("text") or "").strip())))
-    return ancestors
-
-
 @library(scope="SUITE", auto_keywords=False)
 class ADHLibrary:
     """Robot Framework adapter over the public ADH Computer SDK."""
@@ -113,6 +85,10 @@ class ADHLibrary:
         self._computer: Computer | None = None
         self._owned_windows: dict[str, WindowRef] = {}
         self._last_window: WindowRef | None = None
+        self._last_observation: Observation | None = None
+        run = recorder()
+        if run is not None:
+            run.set_failure_evidence_handler(self._capture_listener_failure_evidence)
 
     @staticmethod
     def _window_key(window: WindowRef) -> str:
@@ -122,45 +98,138 @@ class ADHLibrary:
         self._last_window = window
         return window
 
+    def _remember_observation(self, observation: Observation) -> Observation:
+        self._last_observation = observation
+        self._remember_window(observation.window)
+        return observation
+
     def _own_window(self, window: WindowRef) -> WindowRef:
         self._owned_windows[self._window_key(window)] = window
         return self._remember_window(window)
 
-    def _capture_failure_evidence(self, window: WindowRef | None, error: BaseException) -> None:
+    def _capture_listener_failure_evidence(self, context: dict[str, Any]) -> None:
+        message = str(context.get("message") or "Robot keyword failed")
+        self._capture_failure_evidence(
+            self._last_window,
+            AssertionError(message),
+            context=context,
+            claimed=True,
+        )
+
+    def _capture_failure_evidence(
+        self,
+        window: WindowRef | None,
+        error: BaseException,
+        *,
+        context: dict[str, Any] | None = None,
+        claimed: bool = False,
+    ) -> None:
         run = recorder()
         if run is None:
             return
+        if not claimed and not run.claim_failure_evidence():
+            return
+        artifact_start = len(run.failure_artifacts)
         evidence_dir = run.output_dir / "failure-evidence" / f"failure-{uuid.uuid4()}"
-        evidence_dir.mkdir(parents=True, exist_ok=False)
         metadata: dict[str, Any] = {
             "error_type": type(error).__name__,
             "message": str(error),
             "window_id": None if window is None else window.id,
+            **run.failure_context,
+            **(context or {}),
         }
-        if window is not None:
-            try:
-                observation = self._require_computer().observe(
-                    window, include_screenshot=True, include_tree=True, include_actions=False
+        capture_errors: list[str] = []
+        try:
+            evidence_dir.mkdir(parents=True, exist_ok=False)
+            observation = self._last_observation
+            if (
+                observation is not None
+                and window is not None
+                and observation.window.id != window.id
+            ):
+                observation = None
+            if observation is None and window is not None:
+                observation = self._remember_observation(
+                    self._require_computer().observe(
+                        window,
+                        include_screenshot=True,
+                        include_tree=True,
+                        include_actions=False,
+                    )
                 )
-                metadata["snapshot_id"] = observation.snapshot_id
+            if observation is not None:
+                metadata.update({
+                    "session_id": observation.session_id,
+                    "snapshot_id": observation.snapshot_id,
+                    "window_id": observation.window.id,
+                    "window": observation.window.model_dump(mode="json"),
+                })
+                observation_path = evidence_dir / "observation.json"
+                observation_path.write_text(
+                    json.dumps(
+                        observation.model_dump(mode="json"),
+                        ensure_ascii=False,
+                        indent=2,
+                        sort_keys=True,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                run.record_failure_artifact(observation_path)
                 if observation.tree is not None:
                     tree_path = evidence_dir / "tree.txt"
                     tree_path.write_text(observation.tree, encoding="utf-8")
                     run.record_failure_artifact(tree_path)
                 for artifact in observation.artifacts:
-                    if artifact.kind == "image" and artifact.path:
-                        screenshot = evidence_dir / "screenshot.bmp"
-                        shutil.copyfile(Path(artifact.path).resolve(), screenshot)
-                        run.record_failure_artifact(screenshot)
+                    if artifact.kind != "image" or not artifact.path:
+                        continue
+                    source = Path(artifact.path).resolve()
+                    if not source.is_file():
+                        capture_errors.append(f"screenshot artifact does not exist: {source}")
                         break
-            except Exception as capture_error:  # evidence must not hide the original failure
-                metadata["capture_error"] = str(capture_error)
-        metadata_path = evidence_dir / "failure.json"
-        metadata_path.write_text(
-            json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-        run.record_failure_artifact(metadata_path)
+                    suffix = source.suffix or ".bmp"
+                    screenshot = evidence_dir / f"screenshot{suffix}"
+                    shutil.copyfile(source, screenshot)
+                    run.record_failure_artifact(screenshot)
+                    break
+        except Exception as capture_error:  # evidence must not hide the original failure
+            capture_errors.append(str(capture_error))
+        if capture_errors:
+            metadata["capture_errors"] = capture_errors
+        try:
+            artifact_paths = run.failure_artifacts[artifact_start:]
+            log_metadata = dict(metadata)
+            session_id = log_metadata.pop("session_id", None)
+            run.write(
+                "robot.failure.evidence",
+                parent_event_id=run.active_keyword_id,
+                session_id=session_id,
+                **log_metadata,
+                artifacts=[
+                    {
+                        "id": f"rpa-failure-{index}",
+                        "kind": (
+                            "image"
+                            if Path(path).suffix.casefold() in {".bmp", ".png", ".jpg", ".jpeg"}
+                            else "file"
+                        ),
+                        "path": path,
+                        "redacted": False,
+                        "truncated": False,
+                    }
+                    for index, path in enumerate(artifact_paths)
+                ],
+            )
+        except Exception as metadata_error:  # evidence logging must not hide the original failure
+            try:
+                run.write(
+                    "robot.evidence.error",
+                    parent_event_id=run.active_keyword_id,
+                    error_type=type(metadata_error).__name__,
+                    message=str(metadata_error),
+                )
+            except Exception:
+                pass
 
     def _capture_checkpoint(self, window: WindowRef | None) -> None:
         run = recorder()
@@ -177,6 +246,44 @@ class ADHLibrary:
                 shutil.copyfile(Path(artifact.path).resolve(), target)
                 return
 
+    @staticmethod
+    def _event_log_offset() -> tuple[Path, int]:
+        path = daemon_event_log_path()
+        try:
+            return path, path.stat().st_size
+        except OSError:
+            return path, 0
+
+    def _daemon_action_evidence(self, path: Path, offset: int) -> dict[str, Any]:
+        computer = self._computer
+        session_id = None if computer is None else computer.session_id
+        if session_id is None or not path.is_file():
+            return {}
+        candidates: list[dict[str, Any]] = []
+        try:
+            with path.open("rb") as stream:
+                stream.seek(offset)
+                for raw_line in stream:
+                    try:
+                        event = json.loads(raw_line.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        continue
+                    if (
+                        isinstance(event, dict)
+                        and event.get("session_id") == session_id
+                        and event_kind(event) in {"action.end", "action.error"}
+                    ):
+                        candidates.append(event)
+        except OSError:
+            return {}
+        if not candidates:
+            return {}
+        event = candidates[-1]
+        payload = event.get("payload")
+        details = dict(payload) if isinstance(payload, dict) else {}
+        details["daemon_event_id"] = event.get("event_id")
+        return details
+
     def _run_action(
         self,
         name: str,
@@ -184,6 +291,7 @@ class ADHLibrary:
         operation: Callable[[], Any],
     ) -> Any:
         run = recorder()
+        event_log_path, event_log_offset = self._event_log_offset()
         action_id = None if run is None else run.start_action(
             name,
             window_id=None if window is None else window.id,
@@ -194,10 +302,12 @@ class ADHLibrary:
             result = operation()
         except Exception as error:
             if run is not None and action_id is not None:
+                details = self._daemon_action_evidence(event_log_path, event_log_offset)
                 run.end_action(
                     action_id,
                     name,
                     True,
+                    **details,
                     status="FAIL",
                     error_type=type(error).__name__,
                     message=str(error),
@@ -205,7 +315,13 @@ class ADHLibrary:
             self._capture_failure_evidence(window or self._last_window, error)
             raise
         if run is not None and action_id is not None:
-            run.end_action(action_id, name, False, status="PASS")
+            run.end_action(
+                action_id,
+                name,
+                False,
+                **self._daemon_action_evidence(event_log_path, event_log_offset),
+                status="PASS",
+            )
         if self.artifact_policy == "always":
             self._capture_checkpoint(window or self._last_window)
         return result
@@ -338,40 +454,6 @@ class ADHLibrary:
                 self._own_window(window)
         return launched
 
-    @keyword("Open Web Page")
-    def open_web_page(
-        self,
-        url: str,
-        browser: str = "Microsoft Edge",
-        wait_for_window: str | int | float = "15s",
-    ) -> WindowRef:
-        if not re.match(r"^https?://", url, flags=re.IGNORECASE):
-            raise ValueError("web URL must use http:// or https://")
-        computer = self._require_computer()
-        matches = [item for item in computer.list_apps() if item.name.casefold() == browser.casefold()]
-        if len(matches) != 1:
-            raise ADHError(ErrorInfo(
-                code="app_not_found" if not matches else "app_ambiguous",
-                message=f"Expected one browser named {browser!r}, found {len(matches)}.",
-                recovery="select_canonical_app",
-                retryable=False,
-                details={"browser": browser, "candidate_count": len(matches)},
-            ))
-        # Edge commonly reuses an existing process and opens URLs as tabs. A new
-        # top-level window gives the workflow an unambiguous WindowRef even when
-        # the user already has other browser windows open.
-        launch_args = ["--new-window", url] if browser.casefold() == "microsoft edge" else [url]
-        launched = self._run_action(
-            "Open Web Page",
-            None,
-            lambda: computer.launch_app(
-                matches[0], args=launch_args, wait_for_window=_seconds(wait_for_window, 15.0)
-            ),
-        )
-        if launched.windows:
-            return self._own_window(launched.windows[0])
-        return self._own_window(computer.get_window(app=matches[0]))
-
     @keyword("Focus Window")
     def focus_window(self, window: WindowRef) -> None:
         self._remember_window(window)
@@ -419,11 +501,13 @@ class ADHLibrary:
         include_tree: bool | str = True,
         include_actions: bool | str = False,
     ) -> Observation:
-        return self._require_computer().observe(
-            window,
-            include_screenshot=_truth(include_screenshot),
-            include_tree=_truth(include_tree),
-            include_actions=_truth(include_actions),
+        return self._remember_observation(
+            self._require_computer().observe(
+                window,
+                include_screenshot=_truth(include_screenshot),
+                include_tree=_truth(include_tree),
+                include_actions=_truth(include_actions),
+            )
         )
 
     @keyword("Observe Desktop")
@@ -442,6 +526,14 @@ class ADHLibrary:
     def get_element(self, observation: Observation, index: int | str) -> ElementRef:
         return observation.element(int(index))
 
+    @keyword("Get Element Bounds")
+    def get_element_bounds(self, observation: Observation, element: ElementRef) -> Rect:
+        return observation.element_bounds(element)
+
+    @keyword("Get Element Center")
+    def get_element_center(self, observation: Observation, element: ElementRef) -> Point:
+        return observation.element_center(element)
+
     def _select(
         self,
         observation: Observation,
@@ -457,7 +549,6 @@ class ADHLibrary:
         enabled: bool,
         visible: bool,
     ) -> ElementRef:
-        ancestry = _tree_ancestors(observation.tree)
         candidates: list[ElementSummary] = []
         for item in observation.elements:
             if role is not None and item.role.casefold() != role.casefold():
@@ -474,8 +565,8 @@ class ADHLibrary:
             if ancestor_role is not None or ancestor_name is not None or ancestor_name_contains is not None:
                 matching_ancestor = any(
                     (ancestor_role is None or node.role.casefold() == ancestor_role.casefold())
-                    and _matches(node.text, ancestor_name, ancestor_name_contains)
-                    for node in ancestry.get(item.element_index, ())
+                    and _matches(node.name, ancestor_name, ancestor_name_contains)
+                    for node in observation.ancestors(item.element_index)
                 )
                 if not matching_ancestor:
                     continue
@@ -524,6 +615,57 @@ class ADHLibrary:
             visible=_truth(visible),
         )
 
+    @keyword("Find Descendant")
+    def find_descendant(
+        self,
+        observation: Observation,
+        ancestor: ElementRef,
+        role: str | None = None,
+        name: str | None = None,
+        name_contains: str | None = None,
+        value: str | None = None,
+        value_contains: str | None = None,
+        enabled: bool | str = True,
+        visible: bool | str = True,
+    ) -> ElementRef:
+        candidates = [
+            item
+            for item in observation.descendants(
+                ancestor,
+                role=role,
+                enabled=_truth(enabled),
+                visible=_truth(visible),
+            )
+            if _matches(item.name, name, name_contains)
+            and _matches(
+                None if item.value is None else str(item.value),
+                value,
+                value_contains,
+            )
+        ]
+        if len(candidates) != 1:
+            code = "selector_not_found" if not candidates else "ambiguous_selector"
+            raise ADHError(ErrorInfo(
+                code=code,
+                message=f"Descendant selector matched {len(candidates)} elements.",
+                recovery="modify_selector",
+                retryable=True,
+                details={
+                    "ancestor_index": ancestor.element_index,
+                    "candidate_count": len(candidates),
+                    "candidates": [
+                        {
+                            "index": item.element_index,
+                            "role": item.role,
+                            "name": item.name,
+                            "value": item.value,
+                        }
+                        for item in candidates[:8]
+                    ],
+                },
+            ))
+        return observation.element(candidates[0].element_index)
+
     def _poll(
         self,
         window: WindowRef,
@@ -539,8 +681,10 @@ class ADHLibrary:
         deadline = time.monotonic() + timeout_seconds
         last_error: Exception | None = None
         while True:
-            observation = self._require_computer().observe(
-                window, include_screenshot=False, include_tree=True, include_actions=False
+            observation = self._remember_observation(
+                self._require_computer().observe(
+                    window, include_screenshot=False, include_tree=True, include_actions=False
+                )
             )
             try:
                 result = predicate(observation)
@@ -632,6 +776,7 @@ class ADHLibrary:
         verify: str = "none",
     ) -> None:
         self._remember_window(window)
+        self._remember_observation(observation)
         max_age_ms = round(_seconds(max_age, 5.0) * 1000)
         self._run_action(
             "Click Observed Point",
@@ -761,11 +906,17 @@ class ADHLibrary:
 
     @keyword("Hotkey")
     def hotkey(self, window: WindowRef, *keys: str, delivery: str = "auto") -> None:
+        if not keys:
+            raise ValueError("Hotkey requires at least one key token")
         self._remember_window(window)
         self._run_action(
             "Hotkey",
             window,
-            lambda: self._require_computer().press_key(window, keys=list(keys), delivery=delivery),
+            lambda: self._require_computer().press_key(
+                window,
+                key="+".join(keys),
+                delivery=delivery,
+            ),
         )
 
     @keyword("Scroll")
@@ -871,6 +1022,7 @@ class ADHLibrary:
         interval: str | int | float = "400ms",
     ) -> Observation:
         if isinstance(observation_or_window, Observation):
+            self._remember_observation(observation_or_window)
             if text.casefold() not in (observation_or_window.tree or "").casefold():
                 error = AssertionError(f"[verification_failed] Text {text!r} was not visible")
                 self._capture_failure_evidence(observation_or_window.window, error)
@@ -928,8 +1080,10 @@ class ADHLibrary:
 
     @keyword("Capture Screenshot")
     def capture_screenshot(self, window: WindowRef) -> ArtifactRef:
-        observation = self._require_computer().observe(
-            window, include_screenshot=True, include_tree=False, include_actions=False
+        observation = self._remember_observation(
+            self._require_computer().observe(
+                window, include_screenshot=True, include_tree=False, include_actions=False
+            )
         )
         for artifact in observation.artifacts:
             if artifact.kind == "image":
@@ -954,3 +1108,20 @@ class ADHLibrary:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
         return str(target)
+
+    @keyword("Export Observation Fixture")
+    def export_observation_fixture(
+        self,
+        observation: Observation,
+        destination: str | Path,
+    ) -> str:
+        output_dir = os.environ.get("ADH_RPA_OUTPUT_DIR")
+        if output_dir is None:
+            raise ValueError(
+                "Export Observation Fixture requires the fixed RPA runner output scope"
+            )
+        return export_fixture(
+            observation,
+            destination,
+            output_root=output_dir,
+        )

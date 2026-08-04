@@ -149,7 +149,9 @@ pub fn send_text_input(text: &str) -> io::Result<()> {
 
 pub fn send_key_tokens(tokens: &[String]) -> io::Result<()> {
     for (index, token) in tokens.iter().enumerate() {
-        if token.contains('+') || virtual_key(token).is_some() {
+        if token == "+" {
+            send_text_input(token)?;
+        } else if token.contains('+') || virtual_key(token).is_some() {
             send_chord(token)?;
         } else {
             send_text_input(token)?;
@@ -174,17 +176,7 @@ pub fn send_wheel_input(x: i32, y: i32, dx: f64, dy: f64) -> io::Result<()> {
 }
 
 fn send_chord(value: &str) -> io::Result<()> {
-    let parts = value.split('+').collect::<Vec<_>>();
-    if parts.iter().any(|part| virtual_key(part).is_none()) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("unknown key token {value}"),
-        ));
-    }
-    let keys = parts
-        .iter()
-        .map(|part| virtual_key(part).expect("validated"))
-        .collect::<Vec<_>>();
+    let keys = parse_chord(value)?;
     let mut inputs = keys
         .iter()
         .copied()
@@ -198,6 +190,22 @@ fn send_chord(value: &str) -> io::Result<()> {
         .map(|key| key_input(key, true))
         .collect::<Vec<_>>();
     send_exact(&inputs, &releases)
+}
+
+fn parse_chord(value: &str) -> io::Result<Vec<VIRTUAL_KEY>> {
+    let parts = value.split('+').collect::<Vec<_>>();
+    if parts.iter().any(|part| virtual_key(part).is_none()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "unknown key token in {value}; use the named token PLUS for a plus key inside a chord"
+            ),
+        ));
+    }
+    Ok(parts
+        .iter()
+        .map(|part| virtual_key(part).expect("validated"))
+        .collect::<Vec<_>>())
 }
 
 fn send_exact(inputs: &[INPUT], releases: &[INPUT]) -> io::Result<()> {
@@ -303,6 +311,10 @@ fn virtual_key(value: &str) -> Option<VIRTUAL_KEY> {
         "up" => 0x26,
         "right" => 0x27,
         "down" => 0x28,
+        "plus" | "equal" | "equals" | "oem_plus" => 0xBB,
+        "minus" | "oem_minus" => 0xBD,
+        "numpad_add" | "add" => 0x6B,
+        "numpad_subtract" | "subtract" => 0x6D,
         value if value.starts_with('f') => {
             let number = value[1..].parse::<u16>().ok()?;
             if !(1..=24).contains(&number) {
@@ -340,15 +352,33 @@ fn windows_error(error: windows::core::Error) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{interpolate, virtual_key, wheel_units};
+    use std::io;
+
+    use super::{interpolate, parse_chord, virtual_key, wheel_units};
 
     #[test]
     fn key_mapper_covers_single_chord_and_named_keys() {
         assert_eq!(virtual_key("s").unwrap().0, b'S' as u16);
         assert_eq!(virtual_key("Control_L").unwrap().0, 0xA2);
         assert_eq!(virtual_key("Return").unwrap().0, 0x0D);
+        assert_eq!(virtual_key("PLUS").unwrap().0, 0xBB);
+        assert_eq!(virtual_key("MINUS").unwrap().0, 0xBD);
+        assert_eq!(virtual_key("NUMPAD_ADD").unwrap().0, 0x6B);
         assert_eq!(virtual_key("F24").unwrap().0, 0x87);
         assert!(virtual_key("F25").is_none());
+    }
+
+    #[test]
+    fn chord_parser_uses_named_plus_and_rejects_empty_tokens() {
+        let chord = parse_chord("CTRL+PLUS").unwrap();
+        assert_eq!(
+            chord.iter().map(|key| key.0).collect::<Vec<_>>(),
+            [0xA2, 0xBB]
+        );
+        assert_eq!(
+            parse_chord("CTRL++").unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 
     #[test]

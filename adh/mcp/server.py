@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 from typing import Any, TextIO
 
+from adh.execution_diagnostics import diagnostics_for_cell
 from adh.python_runtime import PythonExecutionService
 from adh.rpa import init_rpa_workspace, run_robot, validate_robot
 from adh.sdk.errors import ADHError, SESSION_NOT_FOUND
@@ -80,7 +81,8 @@ TOOLS = (
         "name": "validate_rpa",
         "description": (
             "Validate agent-authored Robot Framework RPA source without rewriting it. "
-            "Optionally validates the run variables and authorized output scope. "
+            "Optionally validates the selected task, include/exclude tags, run variables, "
+            "and authorized output scope. "
             "Returns stable validation issues and the resolved Robot source files."
         ),
         "inputSchema": _schema(
@@ -89,6 +91,15 @@ TOOLS = (
                 "variables": {"type": ["string", "null"]},
                 "output_dir": {"type": ["string", "null"]},
                 "output_root": {"type": ["string", "null"]},
+                "task": {"type": ["string", "null"], "minLength": 1},
+                "include_tags": {
+                    "type": ["array", "null"],
+                    "items": {"type": "string", "minLength": 1},
+                },
+                "exclude_tags": {
+                    "type": ["array", "null"],
+                    "items": {"type": "string", "minLength": 1},
+                },
             },
             ["path"],
         ),
@@ -97,7 +108,8 @@ TOOLS = (
         "name": "run_rpa",
         "description": (
             "Run validated agent-authored Robot Framework RPA source with ADH's fixed runtime. "
-            "Returns the run status, Robot reports, ADH event log, and final screenshot when produced."
+            "Optionally selects one task and include/exclude tag expressions. Returns the run "
+            "status, effective selection, Robot reports, ADH event log, and final screenshot when produced."
         ),
         "inputSchema": _schema(
             {
@@ -105,6 +117,15 @@ TOOLS = (
                 "variables": {"type": ["string", "null"]},
                 "output_dir": {"type": ["string", "null"]},
                 "output_root": {"type": ["string", "null"]},
+                "task": {"type": ["string", "null"], "minLength": 1},
+                "include_tags": {
+                    "type": ["array", "null"],
+                    "items": {"type": "string", "minLength": 1},
+                },
+                "exclude_tags": {
+                    "type": ["array", "null"],
+                    "items": {"type": "string", "minLength": 1},
+                },
             },
             ["path"],
         ),
@@ -182,6 +203,9 @@ class MCPExecutionServer:
                 variables=None if variables is None else Path(str(variables)),
                 output_dir=None if output_dir is None else Path(str(output_dir)),
                 output_root=None if output_root is None else Path(str(output_root)),
+                task=arguments.get("task"),
+                include_tags=arguments.get("include_tags"),
+                exclude_tags=arguments.get("exclude_tags"),
             )
         else:
             variables = arguments.get("variables")
@@ -192,8 +216,16 @@ class MCPExecutionServer:
                 variables=None if variables is None else Path(str(variables)),
                 output_dir=Path("out") if output_dir is None else Path(str(output_dir)),
                 output_root=None if output_root is None else Path(str(output_root)),
+                task=arguments.get("task"),
+                include_tags=arguments.get("include_tags"),
+                exclude_tags=arguments.get("exclude_tags"),
             )
         status = structured.get("status")
+        if name == "run_python" and (
+            status != "ok" or bool(structured.get("partial_effects", False))
+        ):
+            structured = dict(structured)
+            structured["diagnostics"] = diagnostics_for_cell(structured)
         image: dict[str, Any] | None = None
         fallback: str | None = None
         if name == "run_python":
@@ -308,9 +340,11 @@ def _content_payload(
             "ok",
             "error",
             "issues",
+            "warnings",
             "path",
             "robot_files",
             "source_author",
+            "selection",
             "diagnostics",
         )
     if name == "run_rpa":
@@ -323,6 +357,8 @@ def _content_payload(
             "validation",
             "run_id",
             "path",
+            "selection",
+            "warnings",
             "output_dir",
             "output_root",
             "artifacts",
@@ -331,6 +367,7 @@ def _content_payload(
             "partial_effects",
             "failure_artifacts",
             "cleanup",
+            "diagnostics",
             "stdout",
             "stderr",
         )
@@ -350,6 +387,9 @@ def _content_payload(
         value = structured.get(key)
         if value not in (None, ""):
             payload[key] = value
+    diagnostics = structured.get("diagnostics")
+    if isinstance(diagnostics, dict) and diagnostics:
+        payload["diagnostics"] = diagnostics
 
     truncation: dict[str, Any] = {}
     if bool(structured.get("emitted_truncated", False)):

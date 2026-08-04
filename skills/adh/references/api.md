@@ -27,6 +27,8 @@ computer.scroll(window, *, dy=0, dx=0, element=None, at=None, delivery="auto") -
 computer.drag(window, *, start, end, delivery="auto", verify="auto") -> ActionResult
 computer.drag_desktop(observation, *, start, end) -> ActionResult
 computer.verify(window, condition) -> VerificationResult
+export_observation_fixture(observation, destination, *, output_root) -> str
+load_observation_fixture(path) -> dict
 ```
 
 Use `computer.list_apps()` before launch when the installed application identity
@@ -51,6 +53,10 @@ Ready option values are:
 - set-value target: an `element`; this replaces through UIA ValuePattern and
   does not fall back to typing.
 - key input: exactly one of `key` or `keys`.
+- `key="CTRL+S"` is one chord. `keys=["CTRL", "S"]` is an ordered sequence
+  that presses and releases each token independently. Use the named tokens
+  `PLUS`, `EQUALS`, `MINUS`, `NUMPAD_ADD`, or `NUMPAD_SUBTRACT` for punctuation
+  inside a chord; `CTRL++` is invalid.
 - scroll target: at most one of `element` or `at`; neither means window center.
 - drag target: distinct screenshot-relative `start` and `end` points.
 - desktop drag target: distinct points in one `DesktopObservation` using that
@@ -80,6 +86,11 @@ Desktop points are local actual pixels starting at `(0, 0)` for the selected
 display; do not add virtual-screen origins or apply DPI scaling. Regions that
 span displays fail instead of being clipped. Use bounded `time.sleep()` plus
 fresh desktop observations when an overlay may still be loading.
+
+After a global shortcut or desktop drag, enumerate windows again. A desktop-only
+overlay may later expose a stable `WindowRef` and UIA tree, such as the Snipping
+Tool text-extraction overlay. Observe that window and use its semantic controls
+instead of continuing with fragile desktop coordinates.
 
 `observe(include_actions=True)` requires `include_tree=True`. Background
 delivery, explicit tree verification, and screenshot verification remain
@@ -122,6 +133,21 @@ session_id, snapshot_id, window, screen, tree, elements,
 element_count, raw_node_count, text_truncated, artifacts
 ```
 
+Use `export_observation_fixture` or the Robot `Export Observation Fixture` keyword to create a self-contained, versioned pure-computation test input from an already captured Observation. Export never observes or captures again, requires a new destination under the explicit output root, copies retained artifacts with relative paths and SHA-256, and writes `actionable=false`. `load_observation_fixture` returns inert JSON rather than a live `Observation`; never construct an `ElementRef` or desktop action from its historical snapshot, indexes, bounds, or coordinates.
+
+Each `ElementSummary` also exposes `parent_index`, `depth`, `automation_id`, and
+`class_name`. `parent_index` refers only to another element in the same
+observation. Use `state.parent(element)`, `state.ancestors(element)`, and
+`state.descendants(element, ...)` for structural queries; never parse tree
+indentation to reconstruct ancestry.
+
+`ElementSummary.states` contains only true UIA provider states: `enabled` maps
+to `IsEnabled`, `visible` means `IsOffscreen=false`, `keyboard_focusable` maps
+to `IsKeyboardFocusable`, and `focused` maps to `HasKeyboardFocus`. An absent
+state means false or unavailable. `visible` is not screenshot visibility or a
+coordinate-safety guarantee; only the observation-bound bounds/center helpers
+and guarded actions perform screenshot geometry checks.
+
 `emit(observation)` returns a tree-first projection: `elements` is omitted and
 the result includes `elements_omitted` plus `element_filter_hint`. The complete
 `observation.elements` remains available inside the persistent Python session.
@@ -136,6 +162,12 @@ state.find(role=None, name=None, value=None, contains=None,
            enabled=None, visible=True, exact=True)
 ```
 
+For an observation-guarded coordinate fallback, use
+`state.element_bounds(element)` or `state.element_center(element)`. Both require
+an `ElementRef` from that exact snapshot, positive bounds fully inside the
+window screenshot, and never relocate by role or name. They raise
+`element_bounds_unavailable` when the coordinate cannot be derived safely.
+
 `find` must match exactly one element. Zero matches raise `selector_not_found`;
 multiple matches raise `ambiguous_selector`. Inspect `state.elements` and refine
 the selector instead of choosing an arbitrary candidate.
@@ -149,8 +181,8 @@ ADH exposes only seven MCP tools:
 - `reset_python({session_id?})`
 - `close_session({session_id?})`
 - `init_rpa({out, name})`
-- `validate_rpa({path, variables?, output_dir?, output_root?})`
-- `run_rpa({path, variables?, output_dir?, output_root?})`
+- `validate_rpa({path, variables?, output_dir?, output_root?, task?, include_tags?, exclude_tags?})`
+- `run_rpa({path, variables?, output_dir?, output_root?, task?, include_tags?, exclude_tags?})`
 
 `start_session` is optional. Without `session_id`, `run_python` reuses the
 connection-default session or creates one when none is live.
@@ -159,6 +191,12 @@ connection-default session or creates one when none is live.
 The destination must be absent or empty; it never overwrites agent source or
 generates business steps. `validate_rpa` and `run_rpa` likewise share their
 implementation and structured results with the corresponding CLI commands.
+For a focused debug run, pass the same optional `task`, `include_tags`, and
+`exclude_tags` selection to validation and execution. `include_tags` and
+`exclude_tags` are arrays of Robot tag expressions. Results expose the
+normalized effective filters as `selection`.
+
+`validate_rpa` returns blocking `issues`, nonblocking `warnings`, and detailed source-health path/line findings under `diagnostics.source_health`. `run_rpa` preserves nonblocking warnings in its result and `adh-rpa-run.json`; it never executes when a source-health issue exists.
 
 Each tool returns compact JSON in a text content block; ADH does not duplicate
 the result in `structuredContent`. `run_python` always includes `status` and

@@ -619,26 +619,25 @@ fn observe(request: DriverObserveRequest) -> Result<DriverObservation, ErrorInfo
             .iter()
             .map(|element| ElementSummary {
                 element_index: element.index,
+                parent_index: element.parent_index,
+                depth: element.depth,
                 role: element.role.clone(),
                 name: element.name.clone(),
                 value: element.value.clone().map_or(Value::Null, Value::String),
+                automation_id: element.automation_id.clone(),
+                class_name: element.class_name.clone(),
                 bounds: element.bounds.map(|bounds| Rect {
                     x: bounds.x,
                     y: bounds.y,
                     width: bounds.width,
                     height: bounds.height,
                 }),
-                states: [
-                    element.enabled.then_some("enabled".to_owned()),
-                    element.visible.then_some("visible".to_owned()),
-                    element
-                        .keyboard_focusable
-                        .then_some("keyboard_focusable".to_owned()),
-                    element.focused.then_some("focused".to_owned()),
-                ]
-                .into_iter()
-                .flatten()
-                .collect(),
+                states: public_element_states(
+                    element.enabled,
+                    element.visible,
+                    element.keyboard_focusable,
+                    element.focused,
+                ),
                 actions: element
                     .actions
                     .iter()
@@ -717,6 +716,25 @@ fn observe(request: DriverObserveRequest) -> Result<DriverObservation, ErrorInfo
         tree,
         capture,
     })
+}
+
+fn public_element_states(
+    enabled: bool,
+    visible: bool,
+    keyboard_focusable: bool,
+    focused: bool,
+) -> Vec<String> {
+    [
+        enabled.then_some("enabled".to_owned()),
+        // `visible` is the negated UIA IsOffscreen provider property. It is
+        // intentionally not a screenshot intersection or containment result.
+        visible.then_some("visible".to_owned()),
+        keyboard_focusable.then_some("keyboard_focusable".to_owned()),
+        focused.then_some("focused".to_owned()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn dispatch_action(request: DriverActionRequest) -> Result<DriverActionResponse, ErrorInfo> {
@@ -1918,9 +1936,22 @@ mod tests {
 
     use super::{
         app_matches, app_resolution_error, display_point, integrity_rank, public_display,
-        unique_window, validate_display_point, validate_point_guard_geometry,
+        public_element_states, unique_window, validate_display_point,
+        validate_point_guard_geometry,
     };
     use adh_windows_bindings::{AppLaunchKind, DisplayInfo, InstalledApp, NativeRect, WindowInfo};
+
+    #[test]
+    fn public_element_states_preserve_provider_semantics_without_geometry_states() {
+        assert_eq!(
+            public_element_states(true, true, true, true),
+            ["enabled", "visible", "keyboard_focusable", "focused"]
+        );
+        assert_eq!(
+            public_element_states(false, false, true, false),
+            ["keyboard_focusable"]
+        );
+    }
 
     fn window(id: &str, title: &str) -> WindowInfo {
         WindowInfo {

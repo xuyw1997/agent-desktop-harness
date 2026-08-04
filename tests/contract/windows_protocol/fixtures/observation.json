@@ -15,9 +15,13 @@
   "elements": [
     {
       "element_index": 1,
+      "parent_index": null,
+      "depth": 0,
       "role": "text",
       "name": "Text editor",
       "value": "",
+      "automation_id": "TextEditor",
+      "class_name": "RichEditD2DPT",
       "bounds": {"x": 20.0, "y": 40.0, "width": 800.0, "height": 600.0},
       "states": ["enabled", "visible"],
       "actions": []

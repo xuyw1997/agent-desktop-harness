@@ -124,8 +124,39 @@ def test_stage4_invalid_action_options_fail_before_transport() -> None:
         computer.click(WINDOW, element=ELEMENT, at=(1, 2))
     with pytest.raises(ValueError):
         computer.press_key(WINDOW)
+    with pytest.raises(ValueError, match="use PLUS"):
+        computer.press_key(WINDOW, key="CTRL++")
+    with pytest.raises(TypeError, match="not a string"):
+        computer.press_key(WINDOW, keys="CTRL+S")
+    with pytest.raises(ValueError, match="at least one"):
+        computer.press_key(WINDOW, keys=[])
+    with pytest.raises(ValueError, match="use PLUS"):
+        computer.press_global_key("CTRL++")
     with pytest.raises(ValueError):
         computer.scroll(WINDOW)
     with pytest.raises(ADHActionError) as background:
         computer.click(WINDOW, element=ELEMENT, delivery="background")
     assert background.value.info.code == "background_unavailable"
+
+
+def test_named_plus_chords_and_literal_plus_sequences_preserve_their_contract() -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(raw: bytes, timeout_ms: int) -> bytes:
+        del timeout_ms
+        request = decode_request(raw)
+        calls.append((request.method, dict(request.params)))
+        return successful(request)
+
+    computer = Computer(
+        WindowsPipeClient(FakeTransport(handler), IDENTITY),
+        "session-stage4",
+    )
+
+    assert computer.press_key(WINDOW, key="CTRL+PLUS").ok
+    assert computer.press_key(WINDOW, keys=["+", "12"]).ok
+
+    assert calls[0][1]["key"] == "CTRL+PLUS"
+    assert calls[0][1]["keys"] is None
+    assert calls[1][1]["key"] is None
+    assert calls[1][1]["keys"] == ["+", "12"]

@@ -18,9 +18,17 @@ pub struct SecondaryAction {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ElementSummary {
     pub element_index: u64,
+    #[serde(default)]
+    pub parent_index: Option<u64>,
+    #[serde(default)]
+    pub depth: u32,
     pub role: String,
     pub name: Option<String>,
     pub value: Value,
+    #[serde(default)]
+    pub automation_id: Option<String>,
+    #[serde(default)]
+    pub class_name: Option<String>,
     pub bounds: Option<Rect>,
     #[serde(default)]
     pub states: Vec<String>,

@@ -45,10 +45,26 @@ class RpaListener:
                 )
 
     def start_test(self, data: Any, result: Any) -> None:
+        if self._recorder is not None:
+            self._recorder.begin_task(
+                str(getattr(data, "name", "")),
+                source=None if getattr(data, "source", None) is None else str(data.source),
+                line=getattr(data, "lineno", None),
+            )
         self._write("robot.task.start", data, result)
 
     def end_test(self, data: Any, result: Any) -> None:
+        if self._recorder is not None and getattr(result, "status", None) == "FAIL":
+            self._recorder.capture_failure_evidence(
+                error_type="RobotTaskFailure",
+                message=getattr(result, "message", None),
+                task=str(getattr(data, "name", "")),
+                source=None if getattr(data, "source", None) is None else str(data.source),
+                line=getattr(data, "lineno", None),
+            )
         self._write("robot.task.end", data, result)
+        if self._recorder is not None:
+            self._recorder.end_task()
 
     def start_keyword(self, data: Any, result: Any) -> None:
         if self._recorder is None:
@@ -64,11 +80,22 @@ class RpaListener:
     def end_keyword(self, data: Any, result: Any) -> None:
         if self._recorder is None:
             return
+        failed = getattr(result, "status", None) == "FAIL"
+        keyword_stack = self._recorder.keyword_names
         self._recorder.end_keyword(
             str(getattr(data, "name", "")),
-            getattr(result, "status", None) == "FAIL",
+            failed,
             source=None if getattr(data, "source", None) is None else str(data.source),
             line=getattr(data, "lineno", None),
             status=getattr(result, "status", None),
             message=getattr(result, "message", None),
         )
+        if failed:
+            self._recorder.capture_failure_evidence(
+                error_type="RobotKeywordFailure",
+                message=getattr(result, "message", None),
+                keyword=str(getattr(data, "name", "")),
+                source=None if getattr(data, "source", None) is None else str(data.source),
+                line=getattr(data, "lineno", None),
+                keyword_stack=keyword_stack,
+            )

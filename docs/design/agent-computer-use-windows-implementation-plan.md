@@ -654,7 +654,7 @@ Exit gate 记录（2026-07-22 21:50:37 +08:00）：Rust workspace test 通过（
 ### 2026-07-29 实现进度
 
 - W13.4 的 syntax/import/signature dry-run、Draft 2020-12 variables schema 和显式 output root 已实现；secret/redaction 与 permission/consequential-action declaration 本轮不扩展，仍是后续 gate。
-- W13.6 的 RPA keyword/action 父子事件、completed action/partial effects、失败 tree/screenshot evidence、verification event 和 RPA-owned window cleanup 已实现。daemon canonical action event 的跨层 correlation id 仍未下沉；当前关联链以 `adh-rpa-events.jsonl` 为权威 RPA 运行证据。
+- W13.6 的 RPA keyword/action 父子事件、completed action/partial effects、失败 tree/screenshot evidence、verification event 和 RPA-owned window cleanup 已实现。2026-08-04 起主流程和 RPA 返回同形 `diagnostics`，RPA event 使用 canonical envelope，并把同一 session 中 daemon action terminal event 的 `event_id`、dispatch、resolved target、outcome 和错误详情投影到 per-run `action.end/error`。`adh-rpa-events.jsonl` 是按 `execution_id` 隔离的 portable canonical stream；`adh-rpa-run.json` 只保留派生摘要，`adh-rpa-evidence.json` 与 `failure.json` 已删除。
 - W13.7 的 CLI/MCP variables、output scope、结构化 evidence 和 screenshot transport 已实现。
 
 ### Exit gate
@@ -714,6 +714,44 @@ scripts/windows/smoke.cmd docs --check
 6. protocol/API 变更附 Rust/Python golden fixture 和 API inventory diff。
 7. action 行为变更附 canonical child event assertion；不得只断言 CLI 文本。
 8. runtime/package 变更附 manifest、lock、checksum 和 clean-environment evidence。
+
+### 2026-07-31 组合键与截图提取文字流程更新
+
+- SDK 与 Windows 输入层区分单个组合键（`key="CTRL+V"`）和顺序输入
+  （`keys=["CTRL", "V"]`），并拒绝带空 token 的组合键。
+- 组合键里的加号和减号使用稳定命名 token：`PLUS`、`MINUS`、
+  `NUMPAD_ADD` 和 `NUMPAD_SUBTRACT`。
+- 正式 ADH skill 现在要求在全局快捷键或桌面拖拽后重新发现窗口；overlay
+  暴露稳定窗口后，后续操作切换到语义 UIA 控件。
+- `skills/adh/subskills/screenshot-text-extraction/SKILL.md` 记录完整的 Windows
+  `Win+Shift+T` 多显示器坐标投影、OCR overlay 发现、语义“复制所有文本”、
+  剪贴板验证和有界恢复流程。
+
+### 2026-08-03 图片文字提取路由与应用前台门槛更新
+
+- 主 ADH skill 将“从可见图片或屏幕像素中提取文字”设为前置路由：必须在应用
+  发现、应用启动、依赖选择或 `init_rpa` 之前读取截图文字提取 sub-skill，不能
+  等图片已经打开后再决定。
+- 截图文字提取 sub-skill 同时覆盖交互探索和可复用 Robot RPA。RPA 先完成单张
+  图片的端到端 vertical slice，再扩展批处理、表单填写和恢复逻辑；默认不得安装
+  OCR 包或绕过 Windows Text Extractor。
+- 所有 GUI 应用的启动、复用或窗口选择结果都只作为候选证据。执行者必须按
+  app/title/pid/新窗口证据确认目标，显式 `Focus Window`，并用 screenshot + tree
+  验证目标内容；遮挡目标的授权弹窗或 overlay 清理后必须重新发现、聚焦和观察。
+- 合同测试固定上述路由、前台验证、禁止按 `launched.windows[0]` 位置盲选，以及
+  Robot/Computer SDK 关键字映射，避免安装后的 skill 再退化为旧行为。
+
+### 2026-08-03 Robot 基础动作与执行环境一致性更新
+
+- 删除 `ADHLibrary.Open Web Page`。Robot Library 不再选择默认应用、解析应用名或
+  替 agent 组装网页启动参数；agent 使用 `List Apps`、`List Windows`、`Open App`、
+  `Focus Window` 和 `Observe Window` 组合网页启动与目标验证。
+- 可复用工作流在探索前记录通用执行环境契约，包括 canonical 应用身份、
+  account/profile/session、目标资源、相关配置和 display/window context。探索、调试和
+  最终运行必须保持该契约一致。
+- 任一环境字段发生变化时，旧 selector、geometry、timing、state evidence 和 probe
+  success 全部失效；agent 必须在新环境重新跑通最小端到端 vertical slice，不能把
+  相似应用中的探索结果直接带入正式 RPA。
 
 ## 14. 进度记录规则
 

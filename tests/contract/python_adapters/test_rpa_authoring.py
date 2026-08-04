@@ -48,6 +48,24 @@ def test_cli_and_mcp_expose_the_same_rpa_init_validate_and_run_capabilities() ->
     assert set(rpa_choices) == {"init", "validate", "run"}
     assert "package" not in rpa_choices
 
+    for command in ("validate", "run"):
+        selected = parser.parse_args([
+            "rpa",
+            command,
+            "tasks/invoice.robot",
+            "--task",
+            "Single Invoice Smoke",
+            "--include-tag",
+            "smoke",
+            "--include",
+            "critical",
+            "--exclude-tag",
+            "slow",
+        ])
+        assert selected.task == "Single Invoice Smoke"
+        assert selected.include_tags == ["smoke", "critical"]
+        assert selected.exclude_tags == ["slow"]
+
 
 def test_init_creates_neutral_agent_authored_workspace(tmp_path: Path) -> None:
     workspace = tmp_path / "invoice"
@@ -116,7 +134,6 @@ def test_agent_authored_robot_can_run_and_emit_standard_artifacts(tmp_path: Path
         "report.html",
         "adh-rpa-events.jsonl",
         "adh-rpa-run.json",
-        "adh-rpa-evidence.json",
     }
     events = (tmp_path / "out" / "adh-rpa-events.jsonl").read_text(encoding="utf-8")
     assert "robot.run.start" in events
@@ -124,8 +141,116 @@ def test_agent_authored_robot_can_run_and_emit_standard_artifacts(tmp_path: Path
     assert "robot.task.start" in events
     assert "robot.task.end" in events
     parsed = [json.loads(line) for line in events.splitlines()]
-    assert all(event["status"] is None for event in parsed if event["event"].endswith(".start"))
+    assert all(
+        event["payload"]["status"] is None
+        for event in parsed
+        if event["kind"].endswith(".start")
+    )
     assert all(event["event_id"].startswith("rpa-event-") for event in parsed)
+    assert all(event["execution_id"] == result["run_id"] for event in parsed)
+    assert all(event["actor"] == "robot" for event in parsed)
+
+
+def test_selected_task_and_tags_drive_dry_run_execution_and_run_report(tmp_path: Path) -> None:
+    source = tmp_path / "task.robot"
+    source.write_text(
+        "*** Tasks ***\n"
+        "Single Invoice Smoke\n"
+        "    [Tags]    smoke    critical\n"
+        "    Log    selected smoke ran\n\n"
+        "Full Batch Must Not Run\n"
+        "    [Tags]    regression    slow\n"
+        "    Fail    full batch was not filtered\n",
+        encoding="utf-8",
+    )
+    selection = {
+        "task": "Single Invoice Smoke",
+        "include_tags": ["smoke", "critical"],
+        "exclude_tags": ["slow"],
+    }
+
+    validation = validate_robot(
+        source,
+        task=" Single Invoice Smoke ",
+        include_tags=("smoke", "critical", "smoke"),
+        exclude_tags=("slow",),
+    )
+
+    assert validation["ok"] is True
+    assert validation["selection"] == selection
+
+    output = tmp_path / "selected-run"
+    result = run_robot(
+        source,
+        output_dir=output,
+        output_root=tmp_path,
+        task=" Single Invoice Smoke ",
+        include_tags=("smoke", "critical", "smoke"),
+        exclude_tags=("slow",),
+    )
+
+    assert result["ok"] is True
+    assert result["selection"] == selection
+    events = [
+        json.loads(line)
+        for line in (output / "adh-rpa-events.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert [
+        event["payload"]["name"]
+        for event in events
+        if event["kind"] == "robot.task.start"
+    ] == [
+        "Single Invoice Smoke"
+    ]
+    summary = json.loads((output / "adh-rpa-run.json").read_text(encoding="utf-8"))
+    assert summary["selection"] == selection
+
+
+def test_tag_filters_can_select_a_debug_slice_without_a_task_name(tmp_path: Path) -> None:
+    source = tmp_path / "task.robot"
+    source.write_text(
+        "*** Tasks ***\n"
+        "Tagged Smoke\n"
+        "    [Tags]    smoke\n"
+        "    Log    selected by tag\n\n"
+        "Slow Failure\n"
+        "    [Tags]    slow\n"
+        "    Fail    excluded task ran\n",
+        encoding="utf-8",
+    )
+
+    result = run_robot(
+        source,
+        output_dir=tmp_path / "tagged-run",
+        output_root=tmp_path,
+        include_tags=("smoke",),
+        exclude_tags=("slow",),
+    )
+
+    assert result["ok"] is True
+    assert result["selection"] == {
+        "task": None,
+        "include_tags": ["smoke"],
+        "exclude_tags": ["slow"],
+    }
+
+
+def test_selection_validation_rejects_invalid_shape_and_unknown_task(tmp_path: Path) -> None:
+    source = tmp_path / "task.robot"
+    source.write_text("*** Tasks ***\nKnown\n    Log    known\n", encoding="utf-8")
+
+    invalid = validate_robot(source, task=" ", include_tags="smoke")
+    assert invalid["ok"] is False
+    assert invalid["issues"] == ["invalid_task_selector", "invalid_include_tags"]
+
+    unknown = validate_robot(source, task="Missing Task")
+    assert unknown["ok"] is False
+    assert unknown["issues"] == ["robot_dry_run_failed"]
+    assert unknown["selection"] == {
+        "task": "Missing Task",
+        "include_tags": [],
+        "exclude_tags": [],
+    }
 
 
 def test_failed_agent_keyword_emits_failure_evidence(tmp_path: Path) -> None:
@@ -141,9 +266,12 @@ def test_failed_agent_keyword_emits_failure_evidence(tmp_path: Path) -> None:
     events = (tmp_path / "out" / "adh-rpa-events.jsonl").read_text(encoding="utf-8")
     assert "robot.keyword.error" in events
     assert '"status": "FAIL"' in events
-    evidence = json.loads((tmp_path / "out" / "adh-rpa-evidence.json").read_text(encoding="utf-8"))
-    assert evidence["status"] == "failed"
-    assert evidence["partial_effects"] is False
+    assert not (tmp_path / "out" / "adh-rpa-evidence.json").exists()
+    parsed = [json.loads(line) for line in events.splitlines()]
+    summary = next(event for event in parsed if event["kind"] == "robot.run.summary")
+    assert summary["payload"]["status"] == "failed"
+    assert summary["payload"]["partial_effects"] is False
+    assert result["diagnostics"]["failure_event_id"]
 
 
 def test_variables_are_validated_against_workspace_schema(tmp_path: Path) -> None:
@@ -224,6 +352,11 @@ def test_baidu_web_smoke_is_agent_authored_and_uses_stable_selectors() -> None:
     assert validate_robot(workspace)["ok"] is True
     assert "adh.robot.ADHLibrary" in source
     assert "https://www.baidu.com/" in source
+    assert "List Apps" in source
+    assert "List Windows" in source
+    assert "Open App" in source
+    assert "Focus Window" in source
+    assert "Open Web Page" not in source
     assert "ancestor_role=document" in source
     assert "百度一下" in source
     assert "element_index" not in source

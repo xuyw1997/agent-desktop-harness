@@ -81,6 +81,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--vars", type=Path, dest="variables")
     p.add_argument("--output-dir", type=Path)
     p.add_argument("--output-root", type=Path)
+    p.add_argument("--task")
+    p.add_argument("--include-tag", "--include", action="append", dest="include_tags")
+    p.add_argument("--exclude-tag", "--exclude", action="append", dest="exclude_tags")
     p.add_argument("--json", action="store_true", dest="json_output")
     p = rpa_sub.add_parser("run")
     p.add_argument("path", type=Path)
@@ -91,6 +94,9 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Authorized root for all RPA output (defaults to the current directory).",
     )
+    p.add_argument("--task")
+    p.add_argument("--include-tag", "--include", action="append", dest="include_tags")
+    p.add_argument("--exclude-tag", "--exclude", action="append", dest="exclude_tags")
     p.add_argument("--json", action="store_true", dest="json_output")
     return parser
 
@@ -108,6 +114,9 @@ def handle_rpa(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int
             variables=args.variables,
             output_dir=args.output_dir,
             output_root=args.output_root,
+            task=args.task,
+            include_tags=args.include_tags,
+            exclude_tags=args.exclude_tags,
         )
         emit(result, as_json=args.json_output)
         return 0 if result.get("ok") else 1
@@ -117,6 +126,9 @@ def handle_rpa(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int
             variables=args.variables,
             output_dir=args.output_dir,
             output_root=args.output_root,
+            task=args.task,
+            include_tags=args.include_tags,
+            exclude_tags=args.exclude_tags,
         )
         emit(result, as_json=args.json_output)
         return 0 if result.get("ok") else 1

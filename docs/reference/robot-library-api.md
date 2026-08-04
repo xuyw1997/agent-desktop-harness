@@ -12,10 +12,30 @@ Robot task 必须由 ADH 自带的固定 Python/Robot runner 执行：
 
 ```bash
 adh rpa run tasks/invoice.robot --vars input.json
+adh rpa validate tasks/invoice.robot --task "Single Invoice Smoke" --include-tag smoke
+adh rpa run tasks/invoice.robot --task "Single Invoice Smoke" --include-tag smoke --exclude-tag slow
 ```
 
 Agent host 已加载 ADH MCP 时应使用同一实现对应的 `init_rpa`、
 `validate_rpa` 和 `run_rpa` 工具；CLI 仅作为 CLI-only host 的入口。
+
+`validate_rpa` 和 `run_rpa` 均支持可选的 `task`、`include_tags`、
+`exclude_tags`。CLI 对应 `--task`、可重复的 `--include-tag`（别名
+`--include`）和可重复的 `--exclude-tag`（别名 `--exclude`）。task 和 tag
+表达式会同时传给 Robot dry-run 与正式运行；不得使用一组筛选条件验证、再用另一组条件执行。
+结构化结果和 `adh-rpa-run.json` 的 `selection` 字段记录规范化后的有效筛选条件。
+其中 `path` 选择 Robot 文件或 suite 目录，`task` 选择该范围内的一个 Robot task，
+二者不等价。
+
+### Source health validation
+
+`validate_rpa` 在 Robot dry-run 前扫描 RPA workspace 中的 `.robot`、`.py`、`.yaml`、`.yml` 和 `.json` 源文件。阻断性结果写入 `issues`，非阻断性结果写入 `warnings`，完整 path/line/message 写入 `diagnostics.source_health.findings`。扫描排除显式 output_dir 和常见生成目录，不把 `fixture_type=adh.observation`、`actionable=false` 的 Observation fixture 当成跨运行引用。
+
+阻断性检查包括 `invalid_source_utf8`、`unicode_replacement_character`、`possible_encoding_corruption`、`ephemeral_element_reference` 和 `untraceable_observed_point`。`possible_encoding_corruption` 检查非注释源码中的连续 `???`；`ephemeral_element_reference` 只针对持久化 literal/assignment，正常读取当前对象的 `item.element_index` 不报错。
+
+`Click Observed Point` 的 observation 必须来自当前 `Observe Window` 或当前 user keyword 的 Observation 参数，坐标必须来自该 Observation 的 `Get Element Bounds/Center`。Agent 编写的纯计算坐标 helper 必须在产生坐标的 Robot statement 上添加 `# adh: pure-coordinate-helper`；该标记只声明数据来源，不允许 literal 坐标，也不绕过运行时 Observation guard。
+
+明显未消费的 `Find Element`、`Find Descendant`、`Get Element` 或 `Wait For Element` 结果产生 `unused_ui_selector` warning，但 validator 仍返回 `ok=true`，正式运行继续执行，并把 warnings 写入运行结果和 `adh-rpa-run.json.validation_warnings`。
 
 runner 从 `adh.exe` sibling install root 解析 embedded runtime，并验证 `adh_version + runtime_id`。不接受 `--python`、`--venv`、workspace overlay、user site 或外部 `PYTHONPATH`。
 
@@ -67,8 +87,13 @@ Click Element  ${window}         ${editor}
 | `List Windows` | `app=None` | WindowRef[] |
 | `Get Window` | `window=None, app=None, title_contains=None, pid=None` | WindowRef |
 | `Open App` | `app, args=None, wait_for_window=10s` | LaunchResult |
-| `Open Web Page` | `url, browser=Microsoft Edge, wait_for_window=15s` | WindowRef |
 | `Focus Window` | `window` | none |
+
+Library 不提供 `Open Web Page`，也不选择默认浏览器或替 agent 组装启动参数。
+网页流程由 agent 使用基础动作显式组合：`List Apps` 选择 canonical `AppRef`，
+`List Windows` 保存启动前清单，`Open App` 传入应用参数和 URL，再次
+`List Windows` 唯一确认目标，随后 `Focus Window` 和 `Observe Window` 验证
+目标内容。探索、调试和最终 RPA 必须复用同一执行环境契约。
 
 ### Observe and element
 
@@ -77,9 +102,20 @@ Click Element  ${window}         ${editor}
 | `Observe Window` | `window, include_screenshot=True, include_tree=True, include_actions=False` | Observation |
 | `Get Element` | `observation, index` | ElementRef |
 | `Find Element` | `observation, role/name/value/ancestor selectors` | ElementRef |
+| `Find Descendant` | `observation, ancestor, role/name/value/state selectors` | ElementRef |
+| `Get Element Bounds` | `observation, element` | Rect |
+| `Get Element Center` | `observation, element` | Point |
 | `Wait For Element` | `window, role/name/value/ancestor selectors, timeout=None, interval=400ms` | ElementRef |
 | `Capture Screenshot` | `window` | ArtifactRef |
 | `Save Artifact` | `artifact, destination` | destination path |
+| `Export Observation Fixture` | `observation, destination` | fixture manifest path |
+
+`Find Element`、`Find Descendant` 和 `Wait For Element` 的 `enabled/visible` 筛选读取
+`ElementSummary.states`。其中 `visible` 仅表示 Windows UIA provider 返回
+`IsOffscreen=false`，不是截图内可见、完整包含或坐标安全的证明。坐标 fallback 必须使用
+同一个新 Observation 的 `Get Element Bounds/Center`，不能用 `visible` 代替几何校验。
+
+`Export Observation Fixture` 只允许在 fixed RPA runner 中使用，destination 必须位于 `ADH_RPA_OUTPUT_DIR` 内；相对路径以该目录为基准。它复制当前 Observation 已有的 tree/screenshot artifact 并生成版本化 `observation.fixture.json`，不会重新观察窗口或重新采集 UI。fixture 是纯计算测试输入，其中的历史 snapshot、element index、`ElementRef` 和坐标不能用于桌面动作。
 
 ### Actions
 
@@ -90,9 +126,15 @@ Click Element  ${window}         ${editor}
 | `Type Text` | `window, text, element=None, delivery=auto, verify=auto` | none |
 | `Set Field Value` | `window, value, element, delivery=auto, verify=auto` | none |
 | `Press Key` | `window, key, delivery=auto` | none |
-| `Hotkey` | `window, keys, delivery=auto` | none |
+| `Hotkey` | `window, *keys, delivery=auto` | none |
 
 `verify` 的类型、默认值和语义与 `computer-sdk-api.md` 完全一致。API 不接受 `path_hint`。
+
+`Hotkey` 的多个参数组成同一个 chord，例如 `Hotkey    ${window}    CTRL    V`。
+要组合加号键，使用命名 token `PLUS`，例如
+`Hotkey    ${window}    CTRL    PLUS`；不得写成含空 token 的 `CTRL++`。
+需要依次输入多个 token 时使用 `Press Key` 或对应 SDK 的 `keys=[...]`，不要用
+`Hotkey` 表达顺序输入。
 
 `Click Observed Point` 只用于瞬态控件在第一次 `stale_element` 后的坐标 fallback。`${observation}` 必须由当前运行刚刚截取，坐标必须从该观察的窗口截图边界、明确声明的目标相对几何规则或 agent 编写的纯计算 helper 重新计算。Robot 本身不会理解截图；不得把探索阶段的绝对坐标写入 task。关键字执行前检查观察年龄、窗口几何/DPI、显示器拓扑、前台窗口和截图边界，失败时以 `stale_observation` 终止且不点击。点击后必须验证独立业务后置条件。
 
@@ -116,6 +158,16 @@ ADHActionError(code="stale_element", recovery="observe")
 
 Robot 原生 `Run Keyword And Ignore Error` / `TRY/EXCEPT` 可由 task 作者显式继续。v1 不提供 ADH approval waiting 或用户 cancellation。
 
+### Failure evidence
+
+`Observe Window` 成功后，Library 会保留当前 session/window 的最后一次 Observation。
+任意 ADH action、Robot BuiltIn、Python helper 或第三方 keyword 失败时，listener 都会为
+当前 task 写入一个去重的 `robot.failure.evidence` canonical event。event payload 记录
+task、keyword、source、line、keyword stack 以及 session/window/snapshot identity；
+`observation.json`、`tree.txt` 和截图只作为该 event 的 ArtifactRef。证据采集失败记录在
+同一个 event payload 或 `robot.evidence.error` 中，不会替换原始 Robot 错误。实现不再生成
+并行的 `failure.json` 或 `adh-rpa-evidence.json`。
+
 ## 6. Coordinates and dispatch
 
 point/bounds 坐标为当前窗口截图实际像素，窗口左上角为原点。logical/physical screen coordinates 仅为 metadata/internal conversion。
@@ -124,7 +176,7 @@ action path 由 driver 自动选择并写入 event log；Robot keyword 不暴露
 
 ## 7. Events
 
-Robot listener 按 `event-log-api.md` 写 `robot.run.*`、`robot.keyword.*`。调用 Computer SDK 的 keyword 产生关联 action child events。Agent 使用 canonical event chain 调试自己编写的 RPA source；ADH 不从该 event chain 自动生成业务代码。
+Robot listener 按 `event-log-api.md` 写 `robot.run.*`、`robot.task.*`、`robot.keyword.*` 和 `action.*`。所有事件共享本次运行的 `execution_id`；`adh-rpa-events.jsonl` 是该 canonical contract 的 portable per-run stream。Agent 使用 `run_rpa` 返回的 `diagnostics.event_excerpt` 调试自己编写的 RPA source，并只打开其中引用的 Artifact；ADH 不从该 event chain 自动生成业务代码。
 
 ## 8. Conformance
 

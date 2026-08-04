@@ -2150,9 +2150,13 @@ mod tests {
             tree: Some("[0] window Notes\n  [1] textbox Editor hello world\n".into()),
             elements: vec![ElementSummary {
                 element_index: 1,
+                parent_index: None,
+                depth: 0,
                 role: "textbox".into(),
                 name: Some("Editor".into()),
                 value: json!("hello world"),
+                automation_id: None,
+                class_name: None,
                 bounds: None,
                 states: vec!["enabled".into(), "visible".into(), "focused".into()],
                 actions: vec![],

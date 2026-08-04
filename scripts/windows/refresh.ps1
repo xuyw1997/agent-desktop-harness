@@ -2,10 +2,15 @@
 param(
     [switch]$Online,
     [switch]$SkipBuild,
-    [switch]$RegisterAgent
+    [switch]$RegisterAgent,
+    [switch]$SkipAgentRegistration
 )
 
 $ErrorActionPreference = "Stop"
+if ($RegisterAgent -and $SkipAgentRegistration) {
+    throw "-RegisterAgent and -SkipAgentRegistration cannot be used together"
+}
+$ShouldRegisterAgent = -not $SkipAgentRegistration
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $ProductRoot = Join-Path $env:LOCALAPPDATA "Programs\ADH"
 $InstallRoot = Join-Path $ProductRoot "payload"
@@ -134,7 +139,7 @@ try {
         Move-Item -LiteralPath $Staging -Destination $InstallRoot
         Complete-RefreshStep
 
-        Start-RefreshStep 5 $TotalSteps "Start and verify refreshed runtime"
+        Start-RefreshStep 5 $TotalSteps "Start, verify, and register refreshed runtime"
         $Adh = Join-Path $InstallRoot "adh.exe"
         & $Adh start | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "the refreshed ADH daemon did not start" }
@@ -146,7 +151,7 @@ try {
         if ($LASTEXITCODE -ne 0 -or -not $PathRepair.ok) {
             throw "the refreshed ADH runtime failed user PATH repair"
         }
-        if ($RegisterAgent) {
+        if ($ShouldRegisterAgent) {
             & $Adh install agent --client codex --scope user | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "ADH agent integration registration failed" }
         }
@@ -188,7 +193,7 @@ try {
         path_updated = [bool]$PathRepair.changed
         deprecated_path_entries_removed = [int]$PathRepair.deprecated_entries_removed
         shell_restart_required = [bool]$PathRepair.shell_restart_required
-        agent_registration_updated = [bool]$RegisterAgent
+        agent_registration_updated = [bool]$ShouldRegisterAgent
         backup_cleanup_deferred = $BackupCleanupDeferred
         backup_path = if ($BackupCleanupDeferred) { $Backup } else { $null }
         log = $LogPath
