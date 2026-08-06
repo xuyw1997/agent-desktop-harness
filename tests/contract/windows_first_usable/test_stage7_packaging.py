@@ -310,15 +310,18 @@ def test_unsigned_alpha_is_default_and_future_signing_stays_strict() -> None:
     assert "scripts/release/sign-windows.ps1" not in workflow
     assert "ADH_WINDOWS_SIGN_CERT_BASE64" not in workflow
     assert 'cd /d "{3}"' in build
-    assert "windows-remote-installer-gate.ps1" in workflow
     assert 'Get-ChildItem dist/tested -Recurse -File -Filter install.ps1' in workflow
-    assert '-BootstrapPath $bootstrap' in workflow
-    assert "winget install --manifest" in workflow
-    assert "promote-tested-release" in workflow
+    assert "gh release create" in workflow
+    assert "--prerelease" in workflow
+    assert "needs: package-channels" in workflow
+    assert "self-hosted" not in workflow
+    assert "windows-remote-installer-gate.ps1" not in workflow
+    assert "winget install --manifest" not in workflow
+    assert "promote-tested-release" not in workflow
+    assert "--prerelease=false" not in workflow
     assert "rustup toolchain install 1.85.1" in workflow
     assert "rustup run 1.85.1 cargo --version" in workflow
-    assert "run_interactive_gate:" in workflow
-    assert "github.event_name == 'push' || inputs.run_interactive_gate" in workflow
+    assert "run_interactive_gate" not in workflow
     assert 'channel = "1.85.1"' in (
         ROOT / "native/windows/rust-toolchain.toml"
     ).read_text(encoding="utf-8")
