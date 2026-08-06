@@ -9,6 +9,7 @@
 tmp/
 temp/
 .adh-dev/
+.adh-work/
 bin/
 
 # Local research clones

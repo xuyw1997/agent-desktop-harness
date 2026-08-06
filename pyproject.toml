@@ -7,6 +7,7 @@ name = "agent-desktop-harness"
 version = "0.1.0"
 description = "Agent Desktop Harness CLI/MCP/RPA prototype"
 readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "typer>=0.12,<1",
@@ -16,6 +17,12 @@ dependencies = [
   "jsonschema>=4.22,<5",
   "rich>=13.7,<15",
 ]
+
+[project.urls]
+Homepage = "https://github.com/xuyw1997/agent-desktop-harness"
+Repository = "https://github.com/xuyw1997/agent-desktop-harness"
+Issues = "https://github.com/xuyw1997/agent-desktop-harness/issues"
+Security = "https://github.com/xuyw1997/agent-desktop-harness/security/policy"
 
 [project.optional-dependencies]
 test = [
