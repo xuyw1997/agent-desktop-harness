@@ -33,15 +33,50 @@ if ($Offline) {
 }
 if ($LASTEXITCODE -ne 0) { throw "locked Python runtime staging failed" }
 
-$env:CARGO_HOME = Join-Path $RepoRoot ".cargo-home"
-$env:RUSTUP_HOME = Join-Path $RepoRoot ".rustup-home"
 $env:CARGO_TARGET_DIR = Join-Path $RepoRoot "native\windows\target"
-$Cargo = Join-Path $env:CARGO_HOME "bin\cargo.exe"
-if (-not (Test-Path -LiteralPath $Cargo)) { throw "pinned Cargo executable is missing: $Cargo" }
-$VsDevCmd = "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\Tools\VsDevCmd.bat"
-if (-not (Test-Path -LiteralPath $VsDevCmd)) { throw "Visual Studio Build Tools are missing: $VsDevCmd" }
 $NativeWorkspace = Join-Path $RepoRoot "native\windows"
-$BuildCommand = 'call "{0}" -arch=amd64 -host_arch=amd64 >nul && set "CARGO_TARGET_DIR={1}" && set "CARGO_HOME={2}" && set "RUSTUP_HOME={3}" && cd /d "{4}" && "{5}" build --locked --release --manifest-path Cargo.toml --workspace --target x86_64-pc-windows-msvc' -f $VsDevCmd, $env:CARGO_TARGET_DIR, $env:CARGO_HOME, $env:RUSTUP_HOME, $NativeWorkspace, $Cargo
+$RepositoryCargoHome = Join-Path $RepoRoot ".cargo-home"
+$RepositoryRustupHome = Join-Path $RepoRoot ".rustup-home"
+$RepositoryCargo = Join-Path $RepositoryCargoHome "bin\cargo.exe"
+$UseRepositoryToolchain = Test-Path -LiteralPath $RepositoryCargo -PathType Leaf
+if ($UseRepositoryToolchain) {
+    $env:CARGO_HOME = $RepositoryCargoHome
+    $env:RUSTUP_HOME = $RepositoryRustupHome
+    $Cargo = $RepositoryCargo
+} else {
+    $CargoCommand = Get-Command cargo.exe -ErrorAction SilentlyContinue
+    if (-not $CargoCommand) {
+        throw "Cargo is unavailable; install the pinned toolchain from native/windows/rust-toolchain.toml"
+    }
+    $Cargo = $CargoCommand.Source
+}
+
+Push-Location $NativeWorkspace
+try {
+    $CargoVersion = (& $Cargo --version | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { throw "Cargo version probe failed: $Cargo" }
+} finally {
+    Pop-Location
+}
+if ($CargoVersion -notmatch '^cargo 1\.85\.1(?:\s|$)') {
+    throw "Cargo version does not match native/windows/rust-toolchain.toml: $CargoVersion"
+}
+
+$VsWhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+if (-not (Test-Path -LiteralPath $VsWhere -PathType Leaf)) {
+    throw "Visual Studio Installer discovery tool is missing: $VsWhere"
+}
+$VsInstallPath = @(& $VsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)[0]
+if (-not $VsInstallPath) { throw "Visual Studio with the x64 C++ build tools is unavailable" }
+$VsDevCmd = Join-Path $VsInstallPath "Common7\Tools\VsDevCmd.bat"
+if (-not (Test-Path -LiteralPath $VsDevCmd -PathType Leaf)) { throw "Visual Studio developer command is missing: $VsDevCmd" }
+
+$ToolchainEnvironment = if ($UseRepositoryToolchain) {
+    'set "CARGO_HOME={0}" && set "RUSTUP_HOME={1}" && ' -f $env:CARGO_HOME, $env:RUSTUP_HOME
+} else {
+    ""
+}
+$BuildCommand = 'call "{0}" -arch=amd64 -host_arch=amd64 >nul && set "CARGO_TARGET_DIR={1}" && {2}cd /d "{3}" && "{4}" build --locked --release --manifest-path Cargo.toml --workspace --target x86_64-pc-windows-msvc' -f $VsDevCmd, $env:CARGO_TARGET_DIR, $ToolchainEnvironment, $NativeWorkspace, $Cargo
 & cmd.exe /d /s /c $BuildCommand
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

@@ -309,12 +309,21 @@ def test_unsigned_alpha_is_default_and_future_signing_stays_strict() -> None:
     assert '"Valid", "NotSigned"' in verify
     assert "scripts/release/sign-windows.ps1" not in workflow
     assert "ADH_WINDOWS_SIGN_CERT_BASE64" not in workflow
-    assert 'cd /d "{4}"' in build
+    assert 'cd /d "{3}"' in build
     assert "windows-remote-installer-gate.ps1" in workflow
     assert 'Get-ChildItem dist/tested -Recurse -File -Filter install.ps1' in workflow
     assert '-BootstrapPath $bootstrap' in workflow
     assert "winget install --manifest" in workflow
     assert "promote-tested-release" in workflow
+    assert "rustup toolchain install 1.85.1" in workflow
+    assert "rustup run 1.85.1 cargo --version" in workflow
+    assert 'channel = "1.85.1"' in (
+        ROOT / "native/windows/rust-toolchain.toml"
+    ).read_text(encoding="utf-8")
+    assert "Get-Command cargo.exe" in build
+    assert "Cargo version does not match" in build
+    assert "vswhere.exe" in build
+    assert "Microsoft.VisualStudio.Component.VC.Tools.x86.x64" in build
     assert "$NativeWorkspace" in build
     assert '"skills\\adh"' in build
     repository_build = (ROOT / "scripts/windows/build.ps1").read_text(encoding="utf-8")
