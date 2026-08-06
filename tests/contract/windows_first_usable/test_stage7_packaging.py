@@ -312,6 +312,7 @@ def test_unsigned_alpha_is_default_and_future_signing_stays_strict() -> None:
     assert 'cd /d "{3}"' in build
     assert 'Get-ChildItem dist/tested -Recurse -File -Filter install.ps1' in workflow
     assert "gh release create" in workflow
+    assert "GH_REPO: ${{ github.repository }}" in workflow
     assert "--prerelease" in workflow
     assert "needs: package-channels" in workflow
     assert "self-hosted" not in workflow

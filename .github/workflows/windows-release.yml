@@ -93,6 +93,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           $assets = @(
             Get-ChildItem dist/tested -Recurse -File -Filter *.zip
