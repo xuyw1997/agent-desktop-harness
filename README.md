@@ -22,13 +22,6 @@ model. It is built for coding agents and automation developers who need to contr
 visible Windows applications and web UIs without leaving behind an opaque recording
 or a pile of unexplained coordinates.
 
-ADH is developed in the Accio organization alongside
-[Accio Computer Use (accio-cu)](https://github.com/Accio-org/accio-cu). The two are
-sibling computer-use projects: **ADH is the Windows implementation, while accio-cu
-is its macOS counterpart.** They share the goal of giving AI agents observable,
-programmable control of real desktop applications, while their platform-specific
-implementations, packaging, and permission models differ.
-
 ## Turn an AI agent's exploration into reusable RPA
 
 Interactive computer use is useful for discovering how an application behaves.
@@ -393,11 +386,6 @@ The current Windows backend supports:
   desktop side effects;
 - daemon-owned artifacts and canonical JSONL event logs.
 
-For the Python interface, see the [Computer SDK API](skills/adh/references/api.md).
-For diagnostics and audit structure, see the
-[event log API](docs/reference/event-log-api.md) and
-[Doctor report API](docs/reference/doctor-report-api.md).
-
 ## Architecture
 
 ADH uses one native Windows runtime rather than separate implementations for
@@ -427,7 +415,6 @@ artifact model, Windows target identities, and canonical action events.
 |---|---|---|
 | Windows 11 24H2, build 26100+, x64 | Alpha, supported target | Requires an interactive, unlocked user desktop. |
 | Windows on ARM64 | Not available | No ARM64 package is produced by the current alpha. |
-| macOS | See [accio-cu](https://github.com/Accio-org/accio-cu) | Accio Computer Use is ADH's sibling macOS computer-use project. |
 | Linux | Not supported | ADH currently targets native Windows desktop automation. |
 
 ADH cannot automate a locked or disconnected interactive desktop as though it
@@ -510,6 +497,11 @@ Not yet. The WinGet manifests are generated and tested, but `ADHProject.ADH` mus
 be submitted to and accepted by the WinGet community repository after the first
 public GitHub release.
 
+## Related project
+
+[Accio Computer Use (accio-cu)](https://github.com/Accio-org/accio-cu) is ADH's
+sibling project for macOS; ADH focuses on Windows.
+
 ## Citation
 
 If you use Agent Desktop Harness in your work, please cite this repository:
@@ -518,14 +510,13 @@ If you use Agent Desktop Harness in your work, please cite this repository:
 @misc{Xu2026AgentDesktopHarness,
     author={Yuanwu Xu and Li Cai and Lanbo Lin and Tianyuan Yang and Yu Gu and Sicong Xie},
     title={Agent Desktop Harness},
-    note={GitHub repository; Windows sibling project of Accio Computer Use},
+    note={GitHub repository},
     howpublished={\url{https://github.com/xuyw1997/agent-desktop-harness}},
     year={2026}
 }
 ```
 
-For work discussing the cross-platform Accio computer-use projects, please also
-cite the sibling macOS repository:
+If your work also uses Accio Computer Use, please cite it separately:
 
 ```bibtex
 @misc{Yang2026Accio,
