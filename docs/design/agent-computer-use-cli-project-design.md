@@ -1016,8 +1016,6 @@ platform:
 
 ```text
 agent-computer-use-release-permission-playbook.md
-../adh-release-scaffold/
-../adh-release-scaffold/docs/macos-tcc-repair-runbook.md
 ```
 
 主文档只保留第一版用户路径：
@@ -1057,7 +1055,6 @@ adh grant --reset-help
 ```text
 agent-computer-use-macos-platform-design.md
 agent-computer-use-release-permission-playbook.md
-../adh-release-scaffold/docs/macos-tcc-repair-runbook.md
 ```
 
 主设计结论：正式版授权主体固定为 `ADH.app`；dev build 使用独立 bundle id；`adh doctor --json` 与 `adh grant --status --json` 复用同一套权限诊断。
@@ -1290,10 +1287,4 @@ Computer use execution
 - ClawdCursor: https://github.com/AmrDab/clawdcursor
 - CUA: https://github.com/trycua/cua
 - Robot Framework User Guide: https://robotframework.org/robotframework/latest/RobotFrameworkUserGuide.html
-- 本地补充调研：
-  - `../clawdcursor-windows-macos-diff.md`
-  - `../cua-windows-macos-diff.md`
-  - `../computer-use-harness/summary-comparison.md`
-  - `agent-computer-use-release-permission-playbook.md`
-  - `../adh-release-scaffold/`
-  - `../computer-use-harness/open-codex-computer-use.md`
+- ADH 发布与权限设计：`agent-computer-use-release-permission-playbook.md`

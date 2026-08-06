@@ -26,19 +26,9 @@ adh install agent --client codex --scope user
 
 macOS 上由 CLI/MCP `run_python` / Robot 发出的 `computer.observe`、capture 和 action 的真实执行进程必须是同一个稳定签名的 `ADH.app`，而不是 Terminal、iTerm、Node、Python、Homebrew Ruby 或 npm package 临时路径。
 
-可拷贝模板目录：
-
-```text
-../adh-release-scaffold/
-```
-
-该目录现在包含最小 macOS Swift app-agent、AppKit onboarding 窗口、npm launcher、Homebrew Cask、`curl | sh` installer、release workflow 和 release gate 脚本。
-
-macOS TCC 修复准则见：
-
-```text
-../adh-release-scaffold/docs/macos-tcc-repair-runbook.md
-```
+macOS app-agent、权限诊断和授权主体的现行实现位于
+`native/macos/`；发布脚本必须以产品源码和实际 release workflow 为准，
+不得依赖独立的历史脚手架副本。
 
 Python runtime 来源、版本、trusted 执行模型和跨渠道 packaging 统一见：
 
