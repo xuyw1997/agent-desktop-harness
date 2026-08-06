@@ -317,6 +317,8 @@ def test_unsigned_alpha_is_default_and_future_signing_stays_strict() -> None:
     assert "promote-tested-release" in workflow
     assert "rustup toolchain install 1.85.1" in workflow
     assert "rustup run 1.85.1 cargo --version" in workflow
+    assert "run_interactive_gate:" in workflow
+    assert "github.event_name == 'push' || inputs.run_interactive_gate" in workflow
     assert 'channel = "1.85.1"' in (
         ROOT / "native/windows/rust-toolchain.toml"
     ).read_text(encoding="utf-8")

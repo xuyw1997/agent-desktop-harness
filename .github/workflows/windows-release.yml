@@ -2,6 +2,12 @@ name: Windows x64 release
 
 on:
   workflow_dispatch:
+    inputs:
+      run_interactive_gate:
+        description: Run the clean interactive Windows VM gate
+        required: false
+        type: boolean
+        default: false
   push:
     tags: ["v*"]
 
@@ -79,6 +85,7 @@ jobs:
           if-no-files-found: error
 
   clean-interactive-vm:
+    if: github.event_name == 'push' || inputs.run_interactive_gate
     needs: package-channels
     runs-on: [self-hosted, Windows, X64, adh-clean-windows-26100-interactive]
     steps:
