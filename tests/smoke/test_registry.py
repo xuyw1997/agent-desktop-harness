@@ -10,10 +10,10 @@ from adh.smoke_registry import SmokeRegistry
 class SmokeRegistryTests(unittest.TestCase):
     def test_registry_is_valid_and_complete(self) -> None:
         registry = SmokeRegistry.load()
-        self.assertEqual(9, len(registry.cases))
+        self.assertEqual(8, len(registry.cases))
         self.assertEqual(
             {
-                "S0-01", "S0-02", "S0-03",
+                "S0-01", "S0-02",
                 "S1-01", "S1-02", "S1-03", "S1-04", "S1-06", "S1-07",
             },
             {case.id for case in registry.cases},

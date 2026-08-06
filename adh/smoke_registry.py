@@ -8,9 +8,9 @@ from typing import Any
 
 
 CASE_ID_RE = re.compile(r"^S[01]-\d{2}$")
-CAPABILITY_RE = re.compile(r"^(computer|runtime|execution|robot|event_log|snapshot|windows|macos)\.[a-z0-9_.]+$")
+CAPABILITY_RE = re.compile(r"^(computer|runtime|execution|robot|event_log|snapshot|windows)\.[a-z0-9_.]+$")
 TIMEOUT_RE = re.compile(r"^[1-9]\d*(?:ms|s|m)$")
-PLATFORMS = {"windows", "macos"}
+PLATFORMS = {"windows"}
 TIERS = {"S0", "S1"}
 
 

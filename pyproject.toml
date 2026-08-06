@@ -40,8 +40,5 @@ adh = "adh.cli:main"
 [tool.setuptools.packages.find]
 include = ["adh*"]
 
-[tool.setuptools.package-data]
-adh = ["native/macos/adh_macos_smoke.swift"]
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]

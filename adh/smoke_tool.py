@@ -12,7 +12,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="adh-smoke")
     sub = parser.add_subparsers(dest="command", required=True)
     listing = sub.add_parser("list")
-    listing.add_argument("--platform", choices=["windows", "macos"])
+    listing.add_argument("--platform", choices=["windows"])
     listing.add_argument("--tier", choices=["S0", "S1", "s0", "s1"])
     listing.add_argument("--registry", type=Path)
     validate = sub.add_parser("validate")
@@ -22,7 +22,7 @@ def build_parser() -> argparse.ArgumentParser:
     docs.add_argument("--registry", type=Path)
     run = sub.add_parser("run")
     run.add_argument("case_id", nargs="?")
-    run.add_argument("--platform", choices=["windows", "macos"])
+    run.add_argument("--platform", choices=["windows"])
     run.add_argument("--tier", choices=["S0", "S1", "s0", "s1"])
     run.add_argument("--registry", type=Path)
     return parser
@@ -50,7 +50,7 @@ def execute(argv: list[str] | None = None) -> dict[str, object]:
             cases = registry.list(platform=args.platform, tier=args.tier)
         else:
             raise SmokeRegistryError("run requires a case_id or --platform/--tier filter")
-        platform_name = "windows" if sys.platform == "win32" else "macos" if sys.platform == "darwin" else None
+        platform_name = "windows" if sys.platform == "win32" else None
         runnable = [case for case in cases if platform_name in case.platform]
         if not runnable:
             return {"ok": True, "status": "skipped", "cases": [case.model_dump() for case in cases], "platform": platform_name}

@@ -348,7 +348,7 @@ reset_python
 close_session
 ```
 
-Windows 适用的 canonical smoke 必须全部通过：`S0-01`、`S0-02`、`S1-01`、`S1-02`、`S1-03`、`S1-04`、`S1-06`、`S1-07`。`S0-03` 是 macOS-only，不进入 Windows gate。
+Windows canonical smoke 必须全部通过：`S0-01`、`S0-02`、`S1-01`、`S1-02`、`S1-03`、`S1-04`、`S1-06`、`S1-07`。
 
 `DoctorReport.ready` 必须为 `true`，且 CLI、daemon、driver、worker、runtime manifest 各自独立报告完全一致的 `adh_version + runtime_id`；不得由单一 manifest 值伪装多组件探测。
 
@@ -682,7 +682,6 @@ Exit gate 记录（2026-07-22 21:50:37 +08:00）：Rust workspace test 通过（
 |---|---:|---:|---|
 | S0-01 Runtime and DoctorReport identity | yes | 6 | M2、M3 |
 | S0-02 Windows daemon and driver readiness | yes | 2 | Stage 2、M2、M3 |
-| S0-03 macOS signed app and TCC readiness | no | N/A | 不进入 Windows gate |
 | S1-01 Observe requested artifacts | yes | 6；能力在 Stage 3 完成 | M2、M3 |
 | S1-02 ElementRef click and type loop | yes | 6；能力在 Stage 4 完成 | M2、M3 |
 | S1-03 Windows Notepad closed loop | yes | 6；能力在 Stage 4 完成 | M2、M3 |

@@ -4,14 +4,9 @@
     "none": {
       "kind": "none"
     },
-    "textedit": {
-      "kind": "system_app",
-      "macos": {"app": "TextEdit"}
-    },
     "platform_editor": {
       "kind": "system_app",
       "windows": {"app": "Notepad"},
-      "macos": {"app": "TextEdit"},
       "environment": {"ADH_SMOKE_EDITOR_TEXT": "ADH smoke test"}
     },
     "notepad": {
