@@ -45,6 +45,8 @@ def window_observation(origin_x: float = -1800.0) -> Any:
         "session_id": "session-stage7",
         "snapshot_id": "snapshot-window",
         "platform": "windows",
+        "capture_scope": "window",
+        "capture_failures": [],
         "window": EDGE.model_dump(),
         "screen": {
             "coordinate_space": "window_screenshot",
@@ -82,6 +84,8 @@ def test_desktop_sdk_routes_display_observation_and_global_actions() -> None:
                 "session_id": "session-stage7",
                 "snapshot_id": "snapshot-desktop",
                 "platform": "windows",
+                "capture_scope": "display",
+                "foreground_window": EDGE.model_dump(),
                 "display": LEFT,
                 "screen": {
                     "coordinate_space": "display_screenshot",
@@ -105,6 +109,8 @@ def test_desktop_sdk_routes_display_observation_and_global_actions() -> None:
     assert displays[0].bounds.x == -1920
     selected = computer.get_display(window=EDGE)
     desktop = computer.observe_desktop(selected)
+    assert desktop.capture_scope == "display"
+    assert desktop.foreground_window == EDGE
     assert desktop.screen.coordinate_space == "display_screenshot"
     assert computer.press_global_key("Win+Shift+T", expected_foreground=EDGE).ok
     assert computer.drag_desktop(desktop, start=(170, 150), end=(470, 350)).ok
@@ -147,6 +153,8 @@ def test_projection_rejects_cross_display_regions_and_drag_bounds() -> None:
                 "session_id": "session-stage7",
                 "snapshot_id": "snapshot-desktop",
                 "platform": "windows",
+                "capture_scope": "display",
+                "foreground_window": EDGE.model_dump(),
                 "display": LEFT,
                 "screen": {
                     "coordinate_space": "display_screenshot",

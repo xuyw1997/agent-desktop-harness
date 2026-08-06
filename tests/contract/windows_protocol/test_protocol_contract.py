@@ -116,6 +116,52 @@ def test_observation_exposes_structured_hierarchy_and_snapshot_geometry() -> Non
     assert model.element_center(child).model_dump() == {"x": 120.0, "y": 210.0}
 
 
+def test_observation_ambiguity_returns_compact_candidate_differences() -> None:
+    value = fixture("observation.json")
+    value["elements"].extend([
+        {
+            "element_index": 2,
+            "parent_index": 1,
+            "depth": 1,
+            "role": "button",
+            "name": "Open",
+            "value": None,
+            "automation_id": "confirm",
+            "class_name": "Button",
+            "bounds": {"x": 100.0, "y": 200.0, "width": 40.0, "height": 20.0},
+            "states": ["enabled", "visible"],
+            "actions": [],
+        },
+        {
+            "element_index": 3,
+            "parent_index": 1,
+            "depth": 1,
+            "role": "button",
+            "name": "Open",
+            "value": None,
+            "automation_id": "secondary",
+            "class_name": "SplitButton",
+            "bounds": {"x": 150.0, "y": 200.0, "width": 40.0, "height": 20.0},
+            "states": ["enabled", "visible"],
+            "actions": [],
+        },
+    ])
+    value["element_count"] = 3
+    model = observation(value)
+
+    with pytest.raises(ADHError) as ambiguous:
+        model.find(role="button", name="Open")
+
+    candidates = ambiguous.value.info.details["candidates"]
+    assert candidates[0]["automation_id"] == "confirm"
+    assert candidates[0]["class_name"] == "Button"
+    assert candidates[0]["parent_index"] == 1
+    assert candidates[0]["bounds"]["x"] == 100.0
+    assert candidates[0]["ancestors"][0]["element_index"] == 1
+    assert model.find(role="button", name="Open", automation_id="confirm") == model.element(2)
+    assert model.element_details(model.element(2))["automation_id"] == "confirm"
+
+
 def test_observation_rejects_cross_snapshot_or_invalid_element_bounds() -> None:
     model = observation(fixture("observation.json"))
 

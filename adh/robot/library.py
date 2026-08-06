@@ -257,25 +257,32 @@ class ADHLibrary:
     def _daemon_action_evidence(self, path: Path, offset: int) -> dict[str, Any]:
         computer = self._computer
         session_id = None if computer is None else computer.session_id
-        if session_id is None or not path.is_file():
+        if session_id is None:
             return {}
         candidates: list[dict[str, Any]] = []
-        try:
-            with path.open("rb") as stream:
-                stream.seek(offset)
-                for raw_line in stream:
-                    try:
-                        event = json.loads(raw_line.decode("utf-8"))
-                    except (UnicodeDecodeError, json.JSONDecodeError):
-                        continue
-                    if (
-                        isinstance(event, dict)
-                        and event.get("session_id") == session_id
-                        and event_kind(event) in {"action.end", "action.error"}
-                    ):
-                        candidates.append(event)
-        except OSError:
-            return {}
+        partitions = [(path, offset)]
+        current = daemon_event_log_path()
+        if current != path:
+            partitions.append((current, 0))
+        for partition, start in partitions:
+            if not partition.is_file():
+                continue
+            try:
+                with partition.open("rb") as stream:
+                    stream.seek(start)
+                    for raw_line in stream:
+                        try:
+                            event = json.loads(raw_line.decode("utf-8"))
+                        except (UnicodeDecodeError, json.JSONDecodeError):
+                            continue
+                        if (
+                            isinstance(event, dict)
+                            and event.get("session_id") == session_id
+                            and event_kind(event) in {"action.end", "action.error"}
+                        ):
+                            candidates.append(event)
+            except OSError:
+                continue
         if not candidates:
             return {}
         event = candidates[-1]
@@ -526,6 +533,12 @@ class ADHLibrary:
     def get_element(self, observation: Observation, index: int | str) -> ElementRef:
         return observation.element(int(index))
 
+    @keyword("Get Element Details")
+    def get_element_details(
+        self, observation: Observation, element: ElementRef
+    ) -> dict[str, Any]:
+        return observation.element_details(element)
+
     @keyword("Get Element Bounds")
     def get_element_bounds(self, observation: Observation, element: ElementRef) -> Rect:
         return observation.element_bounds(element)
@@ -543,6 +556,8 @@ class ADHLibrary:
         name_contains: str | None,
         value: str | None,
         value_contains: str | None,
+        automation_id: str | None,
+        class_name: str | None,
         ancestor_role: str | None,
         ancestor_name: str | None,
         ancestor_name_contains: str | None,
@@ -557,6 +572,12 @@ class ADHLibrary:
                 continue
             rendered_value = None if item.value is None else str(item.value)
             if not _matches(rendered_value, value, value_contains):
+                continue
+            if automation_id is not None and not _matches(
+                item.automation_id, automation_id, None
+            ):
+                continue
+            if class_name is not None and not _matches(item.class_name, class_name, None):
                 continue
             if enabled and "enabled" not in item.states:
                 continue
@@ -574,15 +595,18 @@ class ADHLibrary:
         if len(candidates) != 1:
             code = "selector_not_found" if not candidates else "ambiguous_selector"
             details = [
-                {"index": item.element_index, "role": item.role, "name": item.name, "value": item.value}
-                for item in candidates[:8]
+                observation.candidate_details(item.element_index) for item in candidates[:8]
             ]
             raise ADHError(ErrorInfo(
                 code=code,
                 message=f"Stable selector matched {len(candidates)} elements.",
                 recovery="modify_selector",
                 retryable=True,
-                details={"candidate_count": len(candidates), "candidates": details},
+                details={
+                    "candidate_count": len(candidates),
+                    "candidates": details,
+                    "candidates_truncated": len(candidates) > 8,
+                },
             ))
         return observation.element(candidates[0].element_index)
 
@@ -595,6 +619,8 @@ class ADHLibrary:
         name_contains: str | None = None,
         value: str | None = None,
         value_contains: str | None = None,
+        automation_id: str | None = None,
+        class_name: str | None = None,
         ancestor_role: str | None = None,
         ancestor_name: str | None = None,
         ancestor_name_contains: str | None = None,
@@ -608,6 +634,8 @@ class ADHLibrary:
             name_contains=name_contains,
             value=value,
             value_contains=value_contains,
+            automation_id=automation_id,
+            class_name=class_name,
             ancestor_role=ancestor_role,
             ancestor_name=ancestor_name,
             ancestor_name_contains=ancestor_name_contains,
@@ -625,6 +653,8 @@ class ADHLibrary:
         name_contains: str | None = None,
         value: str | None = None,
         value_contains: str | None = None,
+        automation_id: str | None = None,
+        class_name: str | None = None,
         enabled: bool | str = True,
         visible: bool | str = True,
     ) -> ElementRef:
@@ -633,6 +663,8 @@ class ADHLibrary:
             for item in observation.descendants(
                 ancestor,
                 role=role,
+                automation_id=automation_id,
+                class_name=class_name,
                 enabled=_truth(enabled),
                 visible=_truth(visible),
             )
@@ -654,14 +686,10 @@ class ADHLibrary:
                     "ancestor_index": ancestor.element_index,
                     "candidate_count": len(candidates),
                     "candidates": [
-                        {
-                            "index": item.element_index,
-                            "role": item.role,
-                            "name": item.name,
-                            "value": item.value,
-                        }
+                        observation.candidate_details(item.element_index)
                         for item in candidates[:8]
                     ],
+                    "candidates_truncated": len(candidates) > 8,
                 },
             ))
         return observation.element(candidates[0].element_index)
@@ -708,6 +736,8 @@ class ADHLibrary:
         name_contains: str | None = None,
         value: str | None = None,
         value_contains: str | None = None,
+        automation_id: str | None = None,
+        class_name: str | None = None,
         ancestor_role: str | None = None,
         ancestor_name: str | None = None,
         ancestor_name_contains: str | None = None,
@@ -722,6 +752,8 @@ class ADHLibrary:
                 name_contains=name_contains,
                 value=value,
                 value_contains=value_contains,
+                automation_id=automation_id,
+                class_name=class_name,
                 ancestor_role=ancestor_role,
                 ancestor_name=ancestor_name,
                 ancestor_name_contains=ancestor_name_contains,

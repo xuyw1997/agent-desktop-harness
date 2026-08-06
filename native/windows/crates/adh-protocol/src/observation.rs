@@ -30,6 +30,13 @@ pub enum CoordinateSpace {
     DisplayScreenshot,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureScope {
+    Window,
+    Display,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ScreenInfo {
     pub coordinate_space: CoordinateSpace,
@@ -65,6 +72,8 @@ pub struct DesktopObservation {
     pub platform: Platform,
     pub display: DisplayRef,
     pub screen: ScreenInfo,
+    pub capture_scope: CaptureScope,
+    pub foreground_window: Option<WindowRef>,
     #[serde(default)]
     pub artifacts: Vec<ArtifactRef>,
 }
@@ -161,6 +170,9 @@ pub struct Observation {
     pub structure_stable: Option<bool>,
     #[serde(default)]
     pub capture_attempts: u32,
+    pub capture_scope: CaptureScope,
+    #[serde(default)]
+    pub capture_failures: Vec<serde_json::Value>,
     #[serde(default)]
     pub artifacts: Vec<ArtifactRef>,
 }

@@ -2,7 +2,7 @@
 
 ## Readiness
 
-When the seven host-managed MCP tools are loaded, use `run_python` as the normal
+When the eight host-managed MCP tools are loaded, use `run_python` as the normal
 readiness boundary and do not probe ADH through the shell first. Use the
 following CLI diagnostics when MCP tools are absent, an MCP call fails before a
 cell starts, or a CLI-only host needs readiness evidence. Require matching

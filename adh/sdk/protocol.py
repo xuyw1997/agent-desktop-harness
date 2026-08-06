@@ -261,6 +261,11 @@ def observation(value: Mapping[str, Any]) -> Observation:
             None if value.get("structure_stable") is None else bool(value["structure_stable"])
         ),
         capture_attempts=int(value.get("capture_attempts", 0)),
+        capture_scope=str(value.get("capture_scope", "window")),
+        capture_failures=tuple(
+            dict(_object(item, "observation.capture_failure"))
+            for item in value.get("capture_failures", [])
+        ),
     )
 
 
@@ -285,6 +290,12 @@ def desktop_observation(value: Mapping[str, Any]) -> DesktopObservation:
         ),
         artifacts=tuple(
             artifact_ref(_object(item, "artifact")) for item in value.get("artifacts", [])
+        ),
+        capture_scope=str(value.get("capture_scope", "display")),
+        foreground_window=(
+            None
+            if value.get("foreground_window") is None
+            else window_ref(_object(value["foreground_window"], "foreground_window"))
         ),
     )
 
@@ -354,7 +365,10 @@ def cell_result(value: Mapping[str, Any]) -> CellResult:
         emitted_original_bytes=int(value.get("emitted_original_bytes", value.get("emitted_bytes", 2))),
         emitted_dropped_count=int(value.get("emitted_dropped_count", 0)),
         emitted_duplicate_count=int(value.get("emitted_duplicate_count", 0)),
-        emitted_limit_bytes=int(value.get("emitted_limit_bytes", 64 * 1024)),
+        emitted_limit_bytes=int(value.get("emitted_limit_bytes", 32 * 1024)),
+        emitted_preview=None if value.get("emitted_preview") is None else str(value["emitted_preview"]),
+        emitted_overflow_artifact_id=None if value.get("emitted_overflow_artifact_id") is None else str(value["emitted_overflow_artifact_id"]),
+        emitted_overflow_artifact_error=None if value.get("emitted_overflow_artifact_error") is None else str(value["emitted_overflow_artifact_error"]),
         stdout=str(value["stdout"]), stderr=str(value["stderr"]),
         stdout_truncated=bool(value["stdout_truncated"]), stderr_truncated=bool(value["stderr_truncated"]),
         child_event_ids=tuple(str(item) for item in value.get("child_event_ids", [])),

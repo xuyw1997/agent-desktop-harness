@@ -31,7 +31,9 @@ Agent host 已加载 ADH MCP 时应使用同一实现对应的 `init_rpa`、
 
 `validate_rpa` 在 Robot dry-run 前扫描 RPA workspace 中的 `.robot`、`.py`、`.yaml`、`.yml` 和 `.json` 源文件。阻断性结果写入 `issues`，非阻断性结果写入 `warnings`，完整 path/line/message 写入 `diagnostics.source_health.findings`。扫描排除显式 output_dir 和常见生成目录，不把 `fixture_type=adh.observation`、`actionable=false` 的 Observation fixture 当成跨运行引用。
 
-阻断性检查包括 `invalid_source_utf8`、`unicode_replacement_character`、`possible_encoding_corruption`、`ephemeral_element_reference` 和 `untraceable_observed_point`。`possible_encoding_corruption` 检查非注释源码中的连续 `???`；`ephemeral_element_reference` 只针对持久化 literal/assignment，正常读取当前对象的 `item.element_index` 不报错。
+阻断性检查包括 `invalid_source_utf8`、`unicode_replacement_character`、`possible_encoding_corruption`、`ephemeral_element_reference`、`untraceable_observed_point`、`invalid_key_chord` 和 `invalid_robot_expression_quoting`。常量形式的 `Press Key` / `Press Global Key` chord 必须只使用受支持 token；由于 `+` 是分隔符，按加号或减号必须写作 `PLUS` / `MINUS`。动态变量形式的 chord 不由静态检查猜测。高置信度的双重单引号表达式（例如 `''${status}'' == ''PASS''`）在运行前被拒绝，并给出源文件、行号和 Robot 变量表达式语义，但 validator 不改写 Agent 源码。
+
+`possible_encoding_corruption` 检查非注释源码中的连续 `???`；`ephemeral_element_reference` 只针对持久化 literal/assignment，正常读取当前对象的 `item.element_index` 不报错。Python helper 继续执行编译检查；对 `time`、`json` 等常见模块作为限定名使用但没有 import 的高置信度情况，返回非阻断性的 `possible_undefined_python_name` warning。无法可靠区分 Robot 动态暴露或运行时绑定时不报告。
 
 `Click Observed Point` 的 observation 必须来自当前 `Observe Window` 或当前 user keyword 的 Observation 参数，坐标必须来自该 Observation 的 `Get Element Bounds/Center`。Agent 编写的纯计算坐标 helper 必须在产生坐标的 Robot statement 上添加 `# adh: pure-coordinate-helper`；该标记只声明数据来源，不允许 literal 坐标，也不绕过运行时 Observation guard。
 
@@ -45,7 +47,7 @@ Robot library 直接复用 `adh.sdk.Computer` 并连接 daemon，不经过 Pytho
 Robot runner → ADHLibrary → Computer SDK → daemon → platform driver
 ```
 
-Robot output 默认写入 `<ADH_DATA_ROOT>/robot-output/<run_id>`。
+Robot output 根目录由 `output_dir` 指定；每次运行实际写入 `<output_dir>/YYYY/MM/DD/YYYYMMDDTHHMMSS.mmmZ-<run_id>/`。未显式指定时 MCP/CLI 使用当前工作目录下的 `out` 作为根目录。实际运行目录通过返回值的 `output_dir` 给出，调用方提供的根目录通过 `output_base` 给出。同一根目录连续运行不会覆盖先前的事件、Robot 报告、截图或失败证据。
 
 ## 2. Library lifecycle
 
@@ -101,11 +103,12 @@ Library 不提供 `Open Web Page`，也不选择默认浏览器或替 agent 组�
 |---|---|---|
 | `Observe Window` | `window, include_screenshot=True, include_tree=True, include_actions=False` | Observation |
 | `Get Element` | `observation, index` | ElementRef |
-| `Find Element` | `observation, role/name/value/ancestor selectors` | ElementRef |
-| `Find Descendant` | `observation, ancestor, role/name/value/state selectors` | ElementRef |
+| `Get Element Details` | `observation, element` | 当前 Observation 中该元素的详情与有界祖先摘要 |
+| `Find Element` | `observation, role/name/value/automation_id/class_name/ancestor selectors` | ElementRef |
+| `Find Descendant` | `observation, ancestor, role/name/value/automation_id/class_name/state selectors` | ElementRef |
 | `Get Element Bounds` | `observation, element` | Rect |
 | `Get Element Center` | `observation, element` | Point |
-| `Wait For Element` | `window, role/name/value/ancestor selectors, timeout=None, interval=400ms` | ElementRef |
+| `Wait For Element` | `window, role/name/value/automation_id/class_name/ancestor selectors, timeout=None, interval=400ms` | ElementRef |
 | `Capture Screenshot` | `window` | ArtifactRef |
 | `Save Artifact` | `artifact, destination` | destination path |
 | `Export Observation Fixture` | `observation, destination` | fixture manifest path |
@@ -114,6 +117,8 @@ Library 不提供 `Open Web Page`，也不选择默认浏览器或替 agent 组�
 `ElementSummary.states`。其中 `visible` 仅表示 Windows UIA provider 返回
 `IsOffscreen=false`，不是截图内可见、完整包含或坐标安全的证明。坐标 fallback 必须使用
 同一个新 Observation 的 `Get Element Bounds/Center`，不能用 `visible` 代替几何校验。
+
+selector 匹配多个元素时，`ambiguous_selector.details.candidates` 返回最多 8 个紧凑候选，包含 automation/class identity、结构化父级、bounds、states 和有界祖先摘要。Robot 可用这些字段补充 selector；只有需要查看单个已捕获元素的完整 summary 时才调用 `Get Element Details`。`ElementRef` 本身只有 `snapshot_id` 和 `element_index`，不得直接访问 `.name`、`.role` 等 `ElementSummary` 字段，validator 会将高置信度误用报告为 `invalid_element_ref_attribute`。
 
 `Export Observation Fixture` 只允许在 fixed RPA runner 中使用，destination 必须位于 `ADH_RPA_OUTPUT_DIR` 内；相对路径以该目录为基准。它复制当前 Observation 已有的 tree/screenshot artifact 并生成版本化 `observation.fixture.json`，不会重新观察窗口或重新采集 UI。fixture 是纯计算测试输入，其中的历史 snapshot、element index、`ElementRef` 和坐标不能用于桌面动作。
 

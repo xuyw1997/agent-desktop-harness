@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from adh.execution_diagnostics import daemon_event_log_path
 from adh.ipc.windows_client import NamedPipeTransport, WindowsPipeClient
 from adh.ipc.windows_locator import resolve_endpoint
 from adh.sdk.models import CellRequest
@@ -22,8 +23,7 @@ class CanonicalEventLog:
 
     def __init__(self, path: Path | None = None):
         if path is None:
-            local = os.environ.get("LOCALAPPDATA", str(Path.cwd()))
-            path = Path(os.environ.get("ADH_DATA_ROOT", Path(local) / "ADH")) / "logs" / "events-stage2.jsonl"
+            path = daemon_event_log_path()
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()

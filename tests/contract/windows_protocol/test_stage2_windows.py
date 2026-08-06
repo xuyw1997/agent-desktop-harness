@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from adh.execution_diagnostics import partitioned_event_log_path
 from adh.ipc.windows_client import NamedPipeTransport
 from adh.ipc.windows_locator import pipe_name
 from adh.platforms.windows import WindowsBackend
@@ -143,8 +144,8 @@ def test_adapter_parity_injects_fixture_and_result_environment(
         "completed_action_count": 2,
         "child_event_ids": ["evt-mcp-click", "evt-mcp-type"],
     }
-    event_log = tmp_path / "logs" / "events-stage2.jsonl"
-    event_log.parent.mkdir()
+    event_log = partitioned_event_log_path(tmp_path / "logs" / "events")
+    event_log.parent.mkdir(parents=True)
     event_log.write_text(
         "\n".join(
             json.dumps(
@@ -227,7 +228,7 @@ def test_adapter_parity_injects_fixture_and_result_environment(
 
 
 def test_child_event_diagnostics_resolves_only_successful_actions(tmp_path: Path) -> None:
-    event_log = tmp_path / "events-stage2.jsonl"
+    event_log = tmp_path / "events.jsonl"
     event_log.write_text(
         "\n".join(
             (

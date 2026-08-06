@@ -60,7 +60,7 @@ impl DaemonHost {
             .join(format!("daemon-{}.pid", session.terminal_session_id));
         fs::write(&pid_path, std::process::id().to_string())?;
         let _pid_guard = PidFileGuard(pid_path);
-        let event_log = EventLogWriter::new(data_root.logs().join("events-stage2.jsonl"));
+        let event_log = EventLogWriter::new(data_root.logs().join("events"));
         let artifacts = ArtifactStore::new(data_root.clone());
         let python_workers = PythonWorkerSupervisor::new(self.config.layout.clone());
         let state = Arc::new(DaemonState {

@@ -80,6 +80,8 @@ pub struct DriverTree {
     pub text_truncated: bool,
     pub structure_stable: bool,
     pub capture_attempts: u32,
+    #[serde(default)]
+    pub capture_failures: Vec<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -110,6 +112,7 @@ pub struct DriverObserveDesktopRequest {
 pub struct DriverDesktopObservation {
     pub display: DisplayRef,
     pub capture: DriverCapture,
+    pub foreground_window: Option<DriverWindow>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

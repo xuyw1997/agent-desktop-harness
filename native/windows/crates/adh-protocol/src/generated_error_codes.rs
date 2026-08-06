@@ -35,6 +35,7 @@ pub const STANDARD_ERROR_CODES: &[&str] = &[
     "capture_unavailable",
     "artifact_not_found",
     "observation_failed",
+    "uia_observation_provider_failed",
     "timeout",
     "daemon_unavailable",
     "driver_unavailable",

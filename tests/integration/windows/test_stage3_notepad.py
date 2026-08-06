@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from adh.execution_diagnostics import daemon_event_log_path
 from adh.sdk import Computer, WindowRef
 
 
@@ -171,7 +172,7 @@ def test_stage3_notepad_launch_list_get_and_four_observe_combinations() -> None:
         computer._client.request("session.close", {"session_id": computer.session_id})
         session_closed = True
 
-        events_path = data_root() / "logs" / "events-stage2.jsonl"
+        events_path = daemon_event_log_path()
         events = [
             json.loads(line)
             for line in events_path.read_text(encoding="utf-8").splitlines()
@@ -187,6 +188,11 @@ def test_stage3_notepad_launch_list_get_and_four_observe_combinations() -> None:
         event = observe_events[full.snapshot_id]
         assert event["capture"]["width"] == full.screen.width
         assert event["capture"]["height"] == full.screen.height
+        assert event["kind"] == "observe"
+        assert event["timestamp"].endswith("Z")
+        assert {artifact["id"] for artifact in event["artifacts"]} == {
+            artifact.id for artifact in full.artifacts
+        }
         assert "path" not in json.dumps([
             item for item in events if item.get("event") == "artifact.created"
         ])

@@ -446,10 +446,10 @@ class CanonicalSmokeExecutor:
             timeout_ms=timeout_ms,
             entry_adapter="cli",
         )
-        event_log = (
-            Path(fixture_environment["ADH_DATA_ROOT"])
-            / "logs"
-            / "events-stage2.jsonl"
+        from adh.execution_diagnostics import partitioned_event_log_path
+
+        event_log = partitioned_event_log_path(
+            Path(fixture_environment["ADH_DATA_ROOT"]) / "logs" / "events"
         )
         cli.update(_child_event_diagnostics(cli, event_log))
         recording_service = _RecordingExecutionService(service)

@@ -5,12 +5,7 @@ description: Extract text from a visible image or Windows screen pixels with Win
 
 # Screenshot Text Extraction
 
-Use the parent ADH skill. For interactive exploration use host-managed
-`run_python`; for reusable RPA author Robot source with the matching
-`ADHLibrary` keywords and run it through `validate_rpa` / `run_rpa`. Perform
-every desktop side effect through `computer` or `ADHLibrary`; do not call OCR
-APIs, clipboard APIs, raw input, subprocesses, or another desktop automation
-library.
+Use the parent ADH skill and follow its shell-first boundary. Use shell or ordinary code for every step that does not require visible desktop state. Use host-managed `run_python` only for the Windows Text Extractor's visible UI steps during interactive exploration; for reusable RPA author Robot source with the matching `ADHLibrary` keywords and run it through `validate_rpa` / `run_rpa`. After ADH clicks the semantic copy control, return to shell and read the copied text with Windows PowerShell `Get-Clipboard -Raw`. Do not launch a GUI editor to obtain data that shell can read directly.
 
 Load this subskill before app discovery, app launch, dependency selection, or
 `init_rpa`. Do not postpone it until an image has been opened. Do not search for
@@ -33,12 +28,8 @@ unless the user explicitly requests a different implementation.
 5. Drag the projected rectangle through `drag_desktop`. Wait briefly for OCR.
 6. Call `list_windows()` again. The overlay may start as a desktop-only surface
    and then expose a stable Snipping Tool `WindowRef` plus UIA controls.
-7. Observe Snipping Tool candidates and require exactly one enabled button named
-   `复制所有文本` or `Copy all text`. Click that semantic button. Do not guess a
-   small overlay coordinate when a semantic control exists.
-8. Verify the overlay closes. If the extracted content itself must be verified,
-   paste it into an authorized target or scratch editor and observe the result.
-   Paste with `key="CTRL+V"`, not `keys=["CTRL", "V"]`.
+7. Observe Snipping Tool candidates and require exactly one enabled button named `复制所有文本` or `Copy all text`. Click that semantic button. Do not guess a small overlay coordinate when a semantic control exists.
+8. Verify the overlay closes, then leave the ADH action path and run `Get-Clipboard -Raw` through the host shell. Keep the returned text in memory for parsing or verification. Do not launch Notepad or another scratch editor merely to paste and read the result.
 
 ## Reference pattern
 
@@ -110,6 +101,14 @@ remaining = [
 emit({"copied": True, "remaining_snipping_tool_windows": remaining})
 ```
 
+After the cell reports a successful semantic copy, read the text with the host shell:
+
+```powershell
+Get-Clipboard -Raw
+```
+
+Do not print the value again or persist it unless the user's task authorizes that destination.
+
 ## Recovery
 
 - If the shortcut has no visible effect, re-observe the source and confirm it is
@@ -122,20 +121,14 @@ emit({"copied": True, "remaining_snipping_tool_windows": remaining})
   and refine the window selection. Never select the first arbitrary candidate.
 - If the overlay exposes no stable window after a bounded retry, stop and report
   the observed windows and desktop state rather than guessing a coordinate.
-- If verification pasting shows only `v`, the shortcut was expressed as a
-  sequence. Correct it to `key="CTRL+V"`.
+- If `Get-Clipboard -Raw` returns empty text, confirm that the semantic copy action succeeded and retry the OCR overlay once from a fresh source observation. Do not fall back to a scratch editor.
 
 The clipboard result belongs to the user. Do not emit, paste, or persist
 sensitive extracted text unless the user's task authorizes that destination.
 
 ## Reusable Robot RPA
 
-Prove one image end to end before building loops or a full challenge. The Robot
-task must select and foreground the intended source application, observe the
-actual image, derive the OCR rectangle from that current run, invoke the overlay,
-rediscover its window, click `Copy all text`, and verify the pasted or parsed
-result. Do not treat successful process launch or window selection as proof that
-the target content is foreground.
+Prove one image end to end before building loops or a full challenge. The Robot task must select and foreground the intended source application, observe the actual image, derive the OCR rectangle from that current run, invoke the overlay, rediscover its window, click `Copy all text`, read the clipboard through PowerShell `Get-Clipboard -Raw`, and verify or parse the returned text. Do not treat successful process launch or window selection as proof that the target content is foreground.
 
 Use these `ADHLibrary` equivalents in agent-authored Robot source:
 
@@ -145,9 +138,20 @@ Use these `ADHLibrary` equivalents in agent-authored Robot source:
 - `press_global_key` -> `Press Global Key`.
 - `observe_desktop` -> `Observe Desktop`; `drag_desktop` -> `Drag Desktop`.
 
-The agent may write a pure Python helper to calculate a `Rect` from current
-observation geometry or task-specific image bounds. It must not perform desktop
-input, call an OCR or clipboard API, or persist coordinates discovered during
-exploration. After the shortcut and after the drag, use `List Windows` again:
-the overlay can change from a desktop-only surface into a stable Snipping Tool
-window. Focus and observe the new window before selecting its semantic control.
+Use Robot Framework's standard `Process` Library for the shell step; it is available in the fixed ADH Robot runtime:
+
+```robot
+*** Settings ***
+Library    Process
+
+*** Keywords ***
+Read Extracted Text
+    ${clipboard}=    Run Process    powershell.exe    -NoProfile    -NonInteractive    -Command    Get-Clipboard -Raw
+    Should Be Equal As Integers    ${clipboard.rc}    0
+    Should Not Be Empty    ${clipboard.stdout}
+    RETURN    ${clipboard.stdout}
+```
+
+Keep `Get-Clipboard -Raw` in one Robot argument cell after `-Command`. `Run Process` captures stdout on the result object. Do not use `shell=True`, open a PowerShell window, or persist clipboard text to an intermediate file. Apply the host confirmation policy to consequential shell operations exactly as for other code.
+
+The agent may write a pure Python helper to calculate a `Rect` from current observation geometry or task-specific image bounds. It must not perform desktop input, call an OCR or native clipboard API, or persist coordinates discovered during exploration. After the shortcut and after the drag, use `List Windows` again: the overlay can change from a desktop-only surface into a stable Snipping Tool window. Focus and observe the new window before selecting its semantic control.

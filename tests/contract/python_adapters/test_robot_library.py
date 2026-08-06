@@ -8,6 +8,7 @@ import pytest
 
 from adh.robot import ADHLibrary
 from adh.robot.listener import RpaListener
+from adh.execution_diagnostics import daemon_event_log_path
 from adh.sdk.errors import ADHError
 from adh.sdk.models import (
     ActionResult,
@@ -44,9 +45,11 @@ DESKTOP = DesktopObservation(
     session_id="session-1",
     snapshot_id="desktop-1",
     platform="windows",
+    capture_scope="display",
     display=DISPLAY,
     screen=ScreenInfo("display_screenshot", 1920, 1080, 1.0, None, Point(0, 0)),
     artifacts=(),
+    foreground_window=WINDOW,
 )
 
 
@@ -345,6 +348,42 @@ def test_find_descendant_uses_structured_parent_hierarchy() -> None:
     assert state.ancestors(element) == (state.element_summary(5),)
 
 
+def test_robot_selector_ambiguity_exposes_details_and_supports_refinement() -> None:
+    library = library_with(FakeComputer())
+    state = observation()
+    original = state.element_summary(9)
+    elements = tuple(
+        replace(item, automation_id="confirm", class_name="Button")
+        if item.element_index == 9
+        else item
+        for item in state.elements
+    ) + (
+        replace(
+            original,
+            element_index=10,
+            automation_id="secondary",
+            class_name="SplitButton",
+        ),
+    )
+    state = replace(state, elements=elements, element_count=len(elements))
+
+    with pytest.raises(ADHError) as ambiguous:
+        library.find_element(state, role="button", name="百度一下")
+
+    candidates = ambiguous.value.info.details["candidates"]
+    assert candidates[0]["automation_id"] == "confirm"
+    assert candidates[1]["class_name"] == "SplitButton"
+    selected = library.find_element(
+        state,
+        role="button",
+        name="百度一下",
+        automation_id="confirm",
+        class_name="Button",
+    )
+    assert selected == state.element(9)
+    assert library.get_element_details(state, selected)["automation_id"] == "confirm"
+
+
 def test_dynamic_table_reobserves_hierarchy_before_selecting_one_of_four_links() -> None:
     library = library_with(FakeComputer())
     first = dynamic_table_observation("table-snapshot-1", 0)
@@ -527,6 +566,9 @@ def test_library_exposes_global_desktop_keywords() -> None:
     assert library.list_displays() == [DISPLAY]
     assert library.get_display(window=WINDOW) == DISPLAY
     assert library.observe_desktop(DISPLAY) == DESKTOP
+    assert library.observe_desktop(DISPLAY).capture_scope == "display"
+    assert library.observe_desktop(DISPLAY).foreground_window == WINDOW
+    assert library.observe_window(WINDOW).capture_scope == "window"
     assert library.project_to_desktop(observation(), Rect(10, 20, 30, 40)) == DesktopRegion(
         DISPLAY, Rect(10, 20, 30, 40)
     )
@@ -570,7 +612,7 @@ def test_rpa_action_event_projects_daemon_dispatch_evidence(
     tmp_path, monkeypatch
 ) -> None:
     monkeypatch.setenv("ADH_DATA_ROOT", str(tmp_path / "data"))
-    daemon_log = tmp_path / "data" / "logs" / "events-stage2.jsonl"
+    daemon_log = daemon_event_log_path()
 
     class LoggingComputer(FakeComputer):
         def click(self, window: WindowRef, **values: object) -> ActionResult:
@@ -664,6 +706,7 @@ def test_listener_captures_last_observation_for_arbitrary_helper_failure(tmp_pat
     assert metadata["keyword_stack"] == ["Python Helper"]
     assert metadata["snapshot_id"] == state.snapshot_id
     assert saved_observation["snapshot_id"] == state.snapshot_id
+    assert saved_observation["capture_scope"] == "window"
     assert (failure_dir / "tree.txt").is_file()
     assert (failure_dir / "screenshot.bmp").read_bytes() == b"BM-test"
     assert len(failure_event["artifacts"]) == 3

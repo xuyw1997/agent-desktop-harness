@@ -63,7 +63,7 @@ pipe ACL；改用已注册 MCP，或在必须验证 native CLI 时按原命令�
 
 ### 2.5 输出与性能
 
-`emit` 使用 compact projection、去重、64 KiB budget 和 truncation metadata。
+`emit` 使用 compact projection、去重、32 KiB budget 和 truncation metadata；超限完整值由 daemon 注册为 JSON Artifact，MCP 只返回有界预览、大小和 ArtifactRef。
 agent 在一个 cell 内完成确定性筛选、循环、等待和短动作序列，只在需要新模型
 判断、用户确认或 UI 证据变旧时结束 cell。warm CLI 和多进程 session gate 位于
 `tests/integration/windows/test_stage8_cli_sessions.py`。

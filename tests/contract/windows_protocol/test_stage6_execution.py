@@ -184,6 +184,8 @@ def test_whole_observation_emit_omits_elements_but_explicit_matches_serialize() 
     assert projected["elements_omitted"] is True
     assert "filter observation.elements" in projected["element_filter_hint"]
     assert projected["tree"] == observation.tree
+    assert projected["capture_scope"] == "window"
+    assert projected["capture_failures"] == []
     assert observation.model_dump()["elements"][0]["element_index"] == 7
     assert serialize_value([element]) == [element.model_dump()]
 

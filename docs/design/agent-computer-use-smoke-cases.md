@@ -137,7 +137,7 @@ emit({"before": before.snapshot_id, "after": after.snapshot_id})
 ```text
 <ADH_DATA_ROOT>/sessions/<session_id>/
 <ADH_DATA_ROOT>/smoke/<run_id>/
-<ADH_DATA_ROOT>/robot-output/<run_id>/
+<ADH_DATA_ROOT>/robot-output/YYYY/MM/DD/YYYYMMDDTHHMMSS.mmmZ-<run_id>/
 ```
 
 其中 `<ADH_DATA_ROOT>`：

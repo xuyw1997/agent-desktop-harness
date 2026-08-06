@@ -1,34 +1,49 @@
 # Action and cell diagnostics
 
-Start recovery from the failed tool result's `diagnostics.event_excerpt`. It is
-the bounded causal slice of the canonical event log and identifies the failed
-event, completed side effects, and relevant artifact references. Do not inspect
-every report, artifact, or raw process log. Open only artifacts referenced by
-the causal slice. Take a fresh observation only when those events show that an
-action or external event may have changed the UI. An element reference belongs
-to one snapshot and may become stale after any UI change.
+ADH records execution facts and exposes a short path to them. It does not decide
+the UI-specific cause of a failure or choose the recovery strategy for the
+agent.
 
-Use these responses:
+Use the evidence in this order:
 
-| Error or state | Response |
-|---|---|
-| `selector_not_found` | Inspect the current tree and elements; correct the selector. |
-| `ambiguous_selector` | Add role, name, value, enabled, visible, or title constraints. |
-| `missing_snapshot` | Observe again and create a new `ElementRef`. |
-| `stale_element` on stable UI | Observe once and create a new `ElementRef`. |
-| `stale_element` on a transient control | Do not loop semantic retries. Focus the target window, take one fresh screenshot, and use `computer.click(..., at=point, observation=state, max_age_ms=5000, verify="none")`, then verify the postcondition separately. |
-| `stale_observation` | The guarded screenshot became unsafe; take a new screenshot and recalculate the point. |
-| `window_not_found` / `window_ambiguous` | List windows and refine app, title, or PID. |
-| `background_unavailable` | Use the default `delivery="auto"`; use foreground only when required. |
-| `foreground_swap_failed` | Re-observe and verify the intended window can receive foreground input. |
-| Overlay is visible but the next desktop action is unclear | Call `list_windows()` again. If the overlay now exposes a stable window, observe it and use a unique semantic control. |
-| A shortcut types one character or does nothing | Use `key="CTRL+V"` for a chord; `keys=["CTRL", "V"]` is a sequence. Use the named token `PLUS` inside a chord. |
-| `verification_failed` | Observe the actual result; do not assume the action had no effect. |
-| `session_busy` | Wait for the current cell to finish; cells are not queued. |
-| `timeout` / `worker_crashed` | Inspect partial effects, reset if needed, then observe before continuing. |
-| `policy_denied` / `permission_denied` | Stop and follow the reported recovery; do not bypass policy. |
+1. Read the failed result's `status`, `error`, `completed_action_count`,
+   `partial_effects`, and `diagnostics.event_excerpt`.
+2. Inspect the ArtifactRefs in `diagnostics.artifacts` that bear on the current
+   question. A screenshot, tree, or Observation is supporting evidence, not a
+   separate execution history.
+3. If the bounded excerpt is insufficient, read the canonical JSONL segment or
+   segments named by `diagnostics.log_ref`. Filter by `execution_id`, `cell_id`,
+   `event_id`, and `parent_event_id` rather than scanning unrelated runs.
+4. Use Doctor, driver, worker, installation, or crash evidence only when the
+   observed facts concern those infrastructure layers.
 
-Only for a runtime, driver, worker, installation, or crash-class failure, run:
+`event_excerpt` contains unchanged canonical events selected by execution
+identity and parent-child relationships. It may omit older events because it is
+bounded, and absence from the excerpt is not proof that an event did not occur.
+The `log_ref` JSONL remains the complete execution fact source.
+
+Interpret protocol fields narrowly:
+
+- `error.code`, `message`, `retryable`, `recovery`, and `details` are facts
+  emitted by the failing component. A `recovery` value is a mechanism-level hint,
+  not proof of the business or UI cause.
+- `action.start`, `action.end`, `action.error`, and timeout events establish what
+  ADH attempted and what the provider returned. Dispatch path, fallback, focus,
+  verification, target, and duration fields are observations, not instructions.
+- `stale_element` and `stale_observation` establish that the referenced snapshot
+  identity is unsafe to reuse. They do not prescribe a semantic action, a point
+  action, or a particular retry count.
+- `partial_effects=true` means completed child actions remain real. Reconcile
+  those effects before deciding whether any portion should run again.
+- `policy_denied` and `permission_denied` are boundaries. Do not bypass them.
+
+After reading the available facts, inspect the actual current desktop state when
+the prior state is no longer established, form the smallest testable hypothesis,
+and continue only the unfinished work. Do not convert a failed cell to success or
+blindly replay the full cell.
+
+For an infrastructure-class failure only, these commands provide additional
+runtime facts:
 
 ```powershell
 adh doctor --json
@@ -36,12 +51,6 @@ adh status --json
 adh windows driver-status --json
 ```
 
-The driver automatically chooses and records its dispatch path. Treat path,
-fallback, focus, cursor, and verification details as diagnostics only. There is
-no public `path_hint`, and agents must not force a native path or call the driver
-protocol directly.
-
-When `partial_effects=true`, completed child actions remain real and logged in
-the same causal event chain.
-Never convert the cell to success, and never retry the full cell without first
-reconciling the visible desktop state.
+The driver automatically chooses and records its dispatch path. There is no
+public `path_hint`; do not force a native path or call the driver protocol
+directly.

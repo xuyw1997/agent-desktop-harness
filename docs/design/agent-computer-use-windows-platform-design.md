@@ -510,9 +510,9 @@ adh.exe
 
 ### 6.0 UIA Raw View 快照一致性
 
-Windows observe 使用 `CUIAutomation8`、`CreateTrueCondition` Raw View 和 subtree cache request，一次读取父子关系及公开属性。不得按 control/content view、可见性、名称是否为空或交互性预先过滤节点；scrollbar 和空 pane 必须保留。cache capture 是一次完整候选结果，但 UIA provider 不提供事务冻结，因此 driver 使用有界稳定性检测：最多采集三轮，仅比较 `parent_index + role + automation_id + class_name` 拓扑；连续两轮相同即稳定。持续变化时返回最后一轮完整树并设置 `structure_stable=false`，不得返回跨轮混合树或无限等待。单轮 cache 无法完整构建时返回 `observation_failed`，不返回半棵树。
+Windows observe 使用 `CUIAutomation8`、`CreateTrueCondition` Raw View 和 subtree cache request，一次读取父子关系及公开属性。不得按 control/content view、可见性、名称是否为空或交互性预先过滤节点；scrollbar 和空 pane 必须保留。cache capture 是一次完整候选结果，但 UIA provider 不提供事务冻结，因此 driver 使用有界稳定性检测：最多采集三轮成功结果，仅比较 `parent_index + role + automation_id + class_name` 拓扑；连续两轮相同即稳定。持续变化时返回最后一轮完整树并设置 `structure_stable=false`，不得返回跨轮混合树或无限等待。provider/cache 单轮无法完整构建时最多额外重试一次；恢复成功时保留失败 attempt，仍失败时返回 `uia_observation_provider_failed` 及原始 provider facts，不返回半棵树。
 
-`Observation.structure_stable` 在请求 tree 时为 boolean，未请求时为 `null`；`capture_attempts` 分别为实际轮数或 `0`。这些字段描述 UIA 结构一致性，不承诺 name/value/bounds 等动态属性静止。动作仍必须在 daemon snapshot store 中解析 ElementRef，并对后续变化返回 relocate、`stale_element` 或 `unknown_element_index`。
+`Observation.structure_stable` 在请求 tree 时为 boolean，未请求时为 `null`；`capture_attempts` 分别为实际轮数或 `0`，`capture_failures` 保留有界采集过程中已经发生的 provider/cache failure facts。这些字段描述 UIA 结构一致性，不承诺 name/value/bounds 等动态属性静止。动作仍必须在 daemon snapshot store 中解析 ElementRef，并对后续变化返回 relocate、`stale_element` 或 `unknown_element_index`。
 
 ### 6.1 capture 路由
 

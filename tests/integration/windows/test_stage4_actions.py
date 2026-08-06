@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from adh.execution_diagnostics import daemon_event_log_path
 from adh.sdk import ADHActionError, Computer, ElementRef, Observation, WindowRef
 
 
@@ -190,7 +191,7 @@ def test_stage4_notepad_calculator_actions_and_event_contract() -> None:
         )
         assert "3" in (calc_after.tree or "")
 
-        events_path = data_root() / "logs" / "events-stage2.jsonl"
+        events_path = daemon_event_log_path()
         events = [
             json.loads(line)
             for line in events_path.read_text(encoding="utf-8").splitlines()
@@ -206,6 +207,14 @@ def test_stage4_notepad_calculator_actions_and_event_contract() -> None:
         ends = [event for event in actions if event["event"] == "action.end"]
         errors = [event for event in actions if event["event"] == "action.error"]
         assert len(starts) == len(ends) + len(errors)
+        starts_by_id = {event["event_id"]: event for event in starts}
+        for event in actions:
+            assert event["kind"] == event["event"]
+            assert event["timestamp"].endswith("Z")
+        for event in [*ends, *errors]:
+            start = starts_by_id[event["parent_event_id"]]
+            assert start["session_id"] == event["session_id"]
+            assert start["tool"] == event["tool"]
         assert {event["tool"] for event in ends} >= {
             "launch_app",
             "click",
@@ -230,6 +239,7 @@ def test_stage4_notepad_calculator_actions_and_event_contract() -> None:
         typed = [event for event in starts if event["tool"] == "type_text"]
         assert typed[-1]["payload"]["input"]["text_redacted"] is True
         assert typed[-1]["payload"]["input"]["text_length"] == len(text)
+        assert typed[-1]["payload"]["input"]["window_id"] == notepad.id
     finally:
         for window in (calculator, notepad):
             if window is not None:

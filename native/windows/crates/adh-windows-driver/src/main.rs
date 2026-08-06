@@ -24,7 +24,7 @@ use adh_windows_bindings::{
     process_security, read_control_tree, resolve_display, resolve_window, search_path_executable,
     send_key_tokens, send_mouse_click, send_mouse_double_click, send_mouse_drag, send_text_input,
     send_wheel_input, AppLaunchKind, DisplayInfo, ForegroundState, InstalledApp, NamedPipeServer,
-    UiActionError, UiActionKind, UiActionTarget, WindowInfo,
+    UiActionError, UiActionKind, UiActionTarget, UiTreeError, WindowInfo,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -346,6 +346,7 @@ fn observe_desktop(
         .map_err(|error| platform_error("capture_unavailable", error, "observe_desktop"))?;
     Ok(DriverDesktopObservation {
         display: public_display(display),
+        foreground_window: foreground_window().ok().map(driver_window),
         capture: DriverCapture {
             path: request.screenshot_path,
             width: result.width,
@@ -613,7 +614,7 @@ fn observe(request: DriverObserveRequest) -> Result<DriverObservation, ErrorInfo
             )
         })?;
         let tree = read_control_tree(hwnd, window.bounds, request.include_actions)
-            .map_err(|error| platform_error("observation_failed", error, "observe"))?;
+            .map_err(uia_observation_error)?;
         let elements = tree
             .elements
             .iter()
@@ -684,6 +685,18 @@ fn observe(request: DriverObserveRequest) -> Result<DriverObservation, ErrorInfo
             text_truncated: tree.text_truncated,
             structure_stable: tree.structure_stable,
             capture_attempts: tree.capture_attempts,
+            capture_failures: tree
+                .capture_failures
+                .iter()
+                .map(|failure| {
+                    json!({
+                        "attempt": failure.attempt,
+                        "stage": failure.stage,
+                        "message": failure.message,
+                        "hresult": failure.hresult,
+                    })
+                })
+                .collect(),
         })
     } else {
         None
@@ -1860,6 +1873,33 @@ fn to_value(value: impl Serialize) -> Result<Value, ErrorInfo> {
 
 fn platform_error(code: &str, error: io::Error, recovery: &str) -> ErrorInfo {
     driver_error(code, error.to_string(), Some(recovery), true)
+}
+
+fn uia_observation_error(error: UiTreeError) -> ErrorInfo {
+    ErrorInfo {
+        code: "uia_observation_provider_failed".into(),
+        message: error.to_string(),
+        recovery: Some("observe_again".into()),
+        retryable: true,
+        details: [
+            ("capture_attempts".into(), json!(error.capture_attempts)),
+            (
+                "provider_failures".into(),
+                json!(error
+                    .failures
+                    .iter()
+                    .map(|failure| json!({
+                        "attempt": failure.attempt,
+                        "stage": failure.stage,
+                        "message": failure.message,
+                        "hresult": failure.hresult,
+                    }))
+                    .collect::<Vec<_>>()),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    }
 }
 
 fn driver_error(

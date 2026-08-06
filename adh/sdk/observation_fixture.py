@@ -94,6 +94,8 @@ _FIXTURE_SCHEMA_V1: dict[str, Any] = {
                 },
                 "structure_stable": {"type": ["boolean", "null"]},
                 "capture_attempts": {"type": "integer", "minimum": 0},
+                "capture_scope": {"const": "window"},
+                "capture_failures": {"type": "array", "items": {"type": "object"}},
             },
         },
     },

@@ -191,7 +191,7 @@ base runtime 在运行时不可修改：不得把 `__pycache__`、pip cache、te
 <ADH_DATA_ROOT>/robot-output/
 ```
 
-worker 设置 `PYTHONPYCACHEPREFIX=<ADH_DATA_ROOT>/cache/python/<runtime_id>` 与 ADH-owned temp environment；Robot runner 的 `--outputdir` 默认指向 `<ADH_DATA_ROOT>/robot-output/<run_id>`。
+worker 设置 `PYTHONPYCACHEPREFIX=<ADH_DATA_ROOT>/cache/python/<runtime_id>` 与 ADH-owned temp environment；Robot runner 把配置的 `output_dir` 视为输出根目录，每次运行写入其下的 `YYYY/MM/DD/YYYYMMDDTHHMMSS.mmmZ-<run_id>` 独立目录。
 
 ## 5. Trusted Python 执行模型
 

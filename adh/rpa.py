@@ -7,6 +7,7 @@ import subprocess
 import sys
 import uuid
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TypedDict
 
@@ -156,6 +157,19 @@ def _resolve_output_scope(
     except ValueError:
         return resolved_output, allowed_root, False
     return resolved_output, allowed_root, True
+
+
+def _rpa_run_output_dir(base: Path, run_id: str, started_at: datetime) -> Path:
+    instant = started_at.astimezone(timezone.utc)
+    milliseconds = instant.microsecond // 1000
+    name = f"{instant:%Y%m%dT%H%M%S}.{milliseconds:03d}Z-{run_id}"
+    return (
+        base
+        / f"{instant.year:04}"
+        / f"{instant.month:02}"
+        / f"{instant.day:02}"
+        / name
+    )
 
 
 def _normalize_selection(
@@ -360,9 +374,12 @@ def run_robot(
             "validation": validation,
         }
     selection = validation["selection"]
-    output_dir, allowed_output_root, _ = _resolve_output_scope(output_dir, output_root)
-    output_dir.mkdir(parents=True, exist_ok=True)
+    output_base, allowed_output_root, _ = _resolve_output_scope(output_dir, output_root)
+    started_at = datetime.now(timezone.utc)
+    started_at_text = started_at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     run_id = f"rpa-{uuid.uuid4()}"
+    output_dir = _rpa_run_output_dir(output_base, run_id, started_at)
+    output_dir.mkdir(parents=True, exist_ok=True)
     event_path = output_dir / "adh-rpa-events.jsonl"
     summary_path = output_dir / "adh-rpa-run.json"
     command = [
@@ -409,6 +426,9 @@ def run_robot(
             stdout=str(error.stdout or ""),
             stderr=str(error.stderr or "") + "\nRPA run exceeded the fixed 300 second timeout.",
         )
+    finished_at = datetime.now(timezone.utc)
+    finished_at_text = finished_at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    duration_ms = max(0, int((finished_at - started_at).total_seconds() * 1000))
     events = read_events(event_path)
     completed_actions = sum(event_kind(event) == "action.end" for event in events)
     failed_actions = sum(event_kind(event) == "action.error" for event in events)
@@ -460,10 +480,15 @@ def run_robot(
                 "selection": selection,
                 "validation_warnings": validation.get("warnings", []),
                 "output_root": str(allowed_output_root),
+                "output_base": str(output_base),
+                "output_dir": str(output_dir),
+                "started_at": started_at_text,
+                "finished_at": finished_at_text,
+                "duration_ms": duration_ms,
                 "completed_action_count": completed_action_count,
                 "has_side_effects": has_side_effects,
                 "partial_effects": partial_effects,
-                "diagnostics": diagnostic_ref,
+                "diagnostics": returned_diagnostics,
                 "cleanup": cleanup,
             },
             ensure_ascii=False,
@@ -501,7 +526,11 @@ def run_robot(
         "selection": selection,
         "warnings": validation.get("warnings", []),
         "output_dir": str(output_dir),
+        "output_base": str(output_base),
         "output_root": str(allowed_output_root),
+        "started_at": started_at_text,
+        "finished_at": finished_at_text,
+        "duration_ms": duration_ms,
         "artifacts": artifacts,
         "completed_action_count": completed_action_count,
         "has_side_effects": has_side_effects,

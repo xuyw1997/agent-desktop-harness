@@ -57,7 +57,9 @@ pub use session::{
     process_is_running, process_security, ProcessSecurity, SessionIdentity, WindowsVersion,
 };
 pub use signature::verify_authenticode;
-pub use uia::{read_control_tree, UiElement, UiSecondaryAction, UiTree};
+pub use uia::{
+    read_control_tree, UiCaptureFailure, UiElement, UiSecondaryAction, UiTree, UiTreeError,
+};
 pub use windowing::{
     activate_application, enumerate_windows, foreground_window,
     initialize_per_monitor_dpi_awareness, parse_window_id, resolve_window, window_id, WindowInfo,

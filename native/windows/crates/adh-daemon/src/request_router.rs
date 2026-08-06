@@ -4,8 +4,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use adh_protocol::{
-    ActionResult, ArtifactType, AttachSessionRequest, CellRequest, CellResult, CellStatus,
-    CloseSessionRequest, CoordinateSpace, DesktopObservation, DisplayRef, DriverAction,
+    ActionResult, ArtifactType, AttachSessionRequest, CaptureScope, CellRequest, CellResult,
+    CellStatus, CloseSessionRequest, CoordinateSpace, DesktopObservation, DisplayRef, DriverAction,
     DriverActionRequest, DriverActionResponse, DriverDesktopDragRequest, DriverDesktopObservation,
     DriverElementTarget, DriverGetDisplayRequest, DriverGetWindowRequest, DriverGlobalKeyRequest,
     DriverLaunchRequest, DriverLaunchResponse, DriverListAppsRequest, DriverListDisplaysRequest,
@@ -28,6 +28,7 @@ use crate::snapshot_store::{SnapshotEviction, SnapshotPointGeometry, SnapshotSto
 use crate::{DataRoot, InstallLayout, RuntimeManifest, SessionRegistry};
 
 const DRIVER_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_WORKER_JSON_ARTIFACT_BYTES: usize = 8 * 1024 * 1024;
 
 pub struct DaemonState {
     pub identity: VersionIdentity,
@@ -59,6 +60,12 @@ struct ListWindowsRequest {
 #[derive(Deserialize)]
 struct ListAppsRequest {
     session_id: String,
+}
+
+#[derive(Deserialize)]
+struct WorkerJsonArtifactRequest {
+    session_id: String,
+    value: Value,
 }
 
 #[derive(Deserialize)]
@@ -533,20 +540,27 @@ fn run_python_cell(state: &DaemonState, mut request: CellRequest) -> Result<Valu
         },
     };
     let started = Instant::now();
-    state
+    let cell_start_event_id = state
         .event_log
-        .append(&json!({
+        .append_with_id(&json!({
             "adh_version": state.identity.adh_version,
             "runtime_id": state.identity.runtime_id,
             "event": "python.cell.start",
+            "kind": "python.cell.start",
+            "execution_id": lease.cell_id,
             "session_id": info.session_id,
             "worker_generation": lease.worker_generation,
             "cell_id": lease.cell_id,
+            "actor": "agent_python",
             "entry_adapter": request.entry_adapter,
             "source_redacted": true,
             "source_length": request.code.len(),
+            "timeout_ms": request.timeout_ms,
         }))
         .map_err(event_error)?;
+    state
+        .sessions
+        .record_cell_start(&lease, cell_start_event_id.clone(), request.entry_adapter)?;
 
     match state.python_workers.execute(
         &info.session_id,
@@ -579,13 +593,21 @@ fn run_python_cell(state: &DaemonState, mut request: CellRequest) -> Result<Valu
                     "adh_version": state.identity.adh_version,
                     "runtime_id": state.identity.runtime_id,
                     "event": if result.status == CellStatus::Ok { "python.cell.end" } else { "python.cell.error" },
+                    "kind": if result.status == CellStatus::Ok { "python.cell.end" } else { "python.cell.error" },
+                    "execution_id": result.cell_id,
                     "session_id": info.session_id,
                     "worker_generation": result.worker_generation,
                     "cell_id": result.cell_id,
+                    "parent_event_id": cell_start_event_id,
+                    "actor": "agent_python",
+                    "entry_adapter": result.entry_adapter,
                     "status": result.status,
                     "completed_action_count": result.completed_action_count,
                     "has_side_effects": result.has_side_effects,
                     "partial_effects": result.partial_effects,
+                    "child_event_ids": result.child_event_ids,
+                    "error": result.error,
+                    "duration_ms": result.duration_ms,
                     "source_redacted": true,
                 }))
                 .map_err(event_error)?;
@@ -622,7 +644,10 @@ fn run_python_cell(state: &DaemonState, mut request: CellRequest) -> Result<Valu
                 emitted_original_bytes: 2,
                 emitted_dropped_count: 0,
                 emitted_duplicate_count: 0,
-                emitted_limit_bytes: 64 * 1024,
+                emitted_limit_bytes: 32 * 1024,
+                emitted_preview: None,
+                emitted_overflow_artifact_id: None,
+                emitted_overflow_artifact_error: None,
                 stdout: String::new(),
                 stderr: String::new(),
                 stdout_truncated: false,
@@ -649,10 +674,21 @@ fn run_python_cell(state: &DaemonState, mut request: CellRequest) -> Result<Valu
                     "adh_version": state.identity.adh_version,
                     "runtime_id": state.identity.runtime_id,
                     "event": if timed_out { "python.cell.timeout" } else { "python.cell.error" },
+                    "kind": if timed_out { "python.cell.timeout" } else { "python.cell.error" },
+                    "execution_id": result.cell_id,
                     "session_id": info.session_id,
                     "worker_generation": result.worker_generation,
                     "cell_id": lease.cell_id,
+                    "parent_event_id": cell_start_event_id,
+                    "actor": "agent_python",
+                    "entry_adapter": result.entry_adapter,
                     "status": result.status,
+                    "completed_action_count": result.completed_action_count,
+                    "has_side_effects": result.has_side_effects,
+                    "partial_effects": result.partial_effects,
+                    "child_event_ids": result.child_event_ids,
+                    "error": result.error,
+                    "duration_ms": result.duration_ms,
                     "source_redacted": true,
                 }))
                 .map_err(event_error)?;
@@ -683,6 +719,9 @@ fn run_worker_child(state: &DaemonState, request: WorkerChildRequest) -> Result<
             | "computer.drag"
             | "computer.drag_desktop"
     );
+    let context = state
+        .sessions
+        .active_cell_event_context(&request.session_id)?;
     let result = dispatch_worker_child(state, &request);
     let event_id = state
         .event_log
@@ -690,12 +729,18 @@ fn run_worker_child(state: &DaemonState, request: WorkerChildRequest) -> Result<
             "adh_version": state.identity.adh_version,
             "runtime_id": state.identity.runtime_id,
             "event": if result.is_ok() { "python.child.end" } else { "python.child.error" },
+            "kind": if result.is_ok() { "python.child.end" } else { "python.child.error" },
+            "execution_id": request.cell_id,
             "session_id": request.session_id,
             "worker_generation": request.worker_generation,
             "cell_id": request.cell_id,
+            "parent_event_id": context.as_ref().and_then(|value| value.start_event_id.clone()),
+            "actor": "agent_python",
+            "entry_adapter": context.as_ref().and_then(|value| value.entry_adapter),
             "method": request.method,
             "is_action": is_action,
             "ok": result.is_ok(),
+            "error": result.as_ref().err(),
         }))
         .map_err(event_error)?;
     state.sessions.record_child(
@@ -857,10 +902,37 @@ fn dispatch_worker_child(
             .and_then(|value| press_global_key(state, value, false)),
         "computer.drag_desktop" => decode::<DesktopDragRequest>(&params)
             .and_then(|value| drag_desktop(state, value, false)),
+        "artifact.write_worker_json" => decode::<WorkerJsonArtifactRequest>(&params)
+            .and_then(|value| write_worker_json_artifact(state, value)),
         _ => Err(invalid_argument(
-            "worker child method must be a ready computer.* method",
+            "worker child method must be a ready computer.* method or private artifact writer",
         )),
     }
+}
+
+fn write_worker_json_artifact(
+    state: &DaemonState,
+    request: WorkerJsonArtifactRequest,
+) -> Result<Value, ErrorInfo> {
+    let _ = request.session_id;
+    let payload = serde_json::to_vec(&request.value).map_err(protocol_error)?;
+    if payload.len() > MAX_WORKER_JSON_ARTIFACT_BYTES {
+        return Err(invalid_argument(
+            "worker emitted JSON artifact exceeds the 8 MiB limit",
+        ));
+    }
+    let artifact = state
+        .artifacts
+        .write_atomic(
+            "json",
+            &payload,
+            ArtifactType::File,
+            Some("application/json".into()),
+            false,
+        )
+        .map_err(artifact_error)?;
+    append_artifact_event(state, "artifact.created", &artifact)?;
+    Ok(json!({"artifacts": [artifact]}))
 }
 
 fn list_windows(
@@ -960,11 +1032,12 @@ fn launch_app(
             "args_redacted": !request.args.is_empty(),
             "wait_for_window_ms": request.wait_for_window_ms,
         });
-        append_action_event(
+        let action_event_id = append_action_event(
             state,
             "action.start",
             &request.session_id,
             "launch_app",
+            None,
             json!({"method": "launch_app", "input": input}),
         )?;
         let result: Result<(LaunchResult, bool, usize), ErrorInfo> = (|| {
@@ -1001,6 +1074,7 @@ fn launch_app(
                     "action.end",
                     &request.session_id,
                     "launch_app",
+                    Some(&action_event_id),
                     json!({
                         "method": "launch_app",
                         "input": input,
@@ -1026,11 +1100,13 @@ fn launch_app(
                     "action.error",
                     &request.session_id,
                     "launch_app",
+                    Some(&action_event_id),
                     json!({
                         "method": "launch_app",
                         "input": input,
                         "error": {
                             "code": error.code,
+                            "message": error.message,
                             "recovery": error.recovery,
                             "retryable": error.retryable,
                             "details": error.details,
@@ -1131,6 +1207,11 @@ fn observe_desktop(
             snapshot_id: snapshot_id.clone(),
             platform: Platform::Windows,
             display: observed.display.clone(),
+            capture_scope: CaptureScope::Display,
+            foreground_window: observed
+                .foreground_window
+                .as_ref()
+                .map(|window| window.window.clone()),
             screen: ScreenInfo {
                 coordinate_space: CoordinateSpace::DisplayScreenshot,
                 width: observed.capture.width,
@@ -1144,16 +1225,28 @@ fn observe_desktop(
             },
             artifacts: vec![artifact],
         };
+        let context = state
+            .sessions
+            .active_cell_event_context(&request.session_id)?;
         state
             .event_log
             .append(&json!({
                 "adh_version": state.identity.adh_version,
                 "runtime_id": state.identity.runtime_id,
                 "event": "observe.desktop",
+                "kind": "observe.desktop",
+                "execution_id": context.as_ref().map(|value| &value.cell_id),
                 "session_id": request.session_id,
+                "cell_id": context.as_ref().map(|value| &value.cell_id),
+                "parent_event_id": context.as_ref().and_then(|value| value.start_event_id.clone()),
+                "actor": "agent_python",
+                "entry_adapter": context.as_ref().and_then(|value| value.entry_adapter),
                 "snapshot_id": snapshot_id,
+                "capture_scope": observation.capture_scope,
                 "display_id": observed.display.id,
                 "topology_generation": observed.display.topology_generation,
+                "foreground_window": observation.foreground_window,
+                "artifacts": observation.artifacts.clone(),
             }))
             .map_err(event_error)?;
         to_value(observation)
@@ -1171,11 +1264,12 @@ fn press_global_key(
         .transpose()?;
     with_optional_sdk_lease(state, &request.session_id, lease, || {
         let started = Instant::now();
-        append_action_event(
+        let action_event_id = append_action_event(
             state,
             "action.start",
             &request.session_id,
             "press_global_key",
+            None,
             json!({"method": "press_global_key", "input": {"key": request.key.clone()}}),
         )?;
         let result = state.driver_request(
@@ -1189,6 +1283,7 @@ fn press_global_key(
             state,
             &request.session_id,
             "press_global_key",
+            &action_event_id,
             started,
             result,
         )
@@ -1202,11 +1297,12 @@ fn drag_desktop(
 ) -> Result<Value, ErrorInfo> {
     with_optional_sdk_lease(state, &request.session_id, lease, || {
         let started = Instant::now();
-        append_action_event(
+        let action_event_id = append_action_event(
             state,
             "action.start",
             &request.session_id,
             "drag_desktop",
+            None,
             json!({
                 "method": "drag_desktop",
                 "input": {
@@ -1225,7 +1321,14 @@ fn drag_desktop(
                 end: request.end,
             })?,
         );
-        finish_desktop_action_event(state, &request.session_id, "drag_desktop", started, result)
+        finish_desktop_action_event(
+            state,
+            &request.session_id,
+            "drag_desktop",
+            &action_event_id,
+            started,
+            result,
+        )
     })
 }
 
@@ -1233,6 +1336,7 @@ fn finish_desktop_action_event(
     state: &DaemonState,
     session_id: &str,
     method: &str,
+    action_event_id: &str,
     started: Instant,
     result: Result<Value, ErrorInfo>,
 ) -> Result<Value, ErrorInfo> {
@@ -1244,6 +1348,7 @@ fn finish_desktop_action_event(
                 "action.end",
                 session_id,
                 method,
+                Some(action_event_id),
                 json!({
                     "method": method,
                     "dispatch": {
@@ -1264,10 +1369,12 @@ fn finish_desktop_action_event(
                 "action.error",
                 session_id,
                 method,
+                Some(action_event_id),
                 json!({
                     "method": method,
                     "error": {
                         "code": error.code,
+                        "message": error.message,
                         "recovery": error.recovery,
                         "retryable": error.retryable,
                         "details": error.details,
@@ -1325,6 +1432,7 @@ fn persist_observation(
         text_truncated,
         structure_stable,
         capture_attempts,
+        capture_failures,
     ) = if let Some(tree) = observed.tree {
         let payload = serde_json::to_vec(&json!({
             "window": observed.window.window,
@@ -1333,6 +1441,7 @@ fn persist_observation(
             "text_truncated": tree.text_truncated,
             "structure_stable": tree.structure_stable,
             "capture_attempts": tree.capture_attempts,
+            "capture_failures": tree.capture_failures,
         }))
         .map_err(protocol_error)?;
         let artifact = state
@@ -1355,6 +1464,7 @@ fn persist_observation(
             tree.text_truncated,
             Some(tree.structure_stable),
             tree.capture_attempts,
+            tree.capture_failures,
         )
     } else {
         (
@@ -1365,6 +1475,7 @@ fn persist_observation(
             false,
             None,
             0,
+            Vec::new(),
         )
     };
     let element_count = u64::try_from(elements.len()).unwrap_or(u64::MAX);
@@ -1413,19 +1524,30 @@ fn persist_observation(
         text_truncated,
         structure_stable,
         capture_attempts,
+        capture_scope: CaptureScope::Window,
+        capture_failures,
         artifacts: artifacts.clone(),
     };
+    let context = state.sessions.active_cell_event_context(session_id)?;
     state
         .event_log
         .append(&json!({
             "adh_version": state.identity.adh_version,
             "runtime_id": state.identity.runtime_id,
             "event": "observe",
+            "kind": "observe",
+            "execution_id": context.as_ref().map(|value| &value.cell_id),
             "session_id": session_id,
+            "cell_id": context.as_ref().map(|value| &value.cell_id),
+            "parent_event_id": context.as_ref().and_then(|value| value.start_event_id.clone()),
+            "actor": "agent_python",
+            "entry_adapter": context.as_ref().and_then(|value| value.entry_adapter),
             "snapshot_id": snapshot_id,
+            "capture_scope": observation.capture_scope,
             "window": event_window,
             "screen": observation.screen,
             "artifact_ids": artifacts.iter().map(|artifact| artifact.id.clone()).collect::<Vec<_>>(),
+            "artifacts": artifacts.clone(),
             "capture": capture.as_ref().map(|capture| json!({
                 "backend": capture.backend,
                 "fallback_reason": capture.fallback_reason,
@@ -1568,11 +1690,12 @@ fn action(
     with_optional_sdk_lease(state, &request.session_id, lease, || {
         let started = Instant::now();
         let input = action_input(&request, &action_value);
-        append_action_event(
+        let action_event_id = append_action_event(
             state,
             "action.start",
             &request.session_id,
             method,
+            None,
             json!({"method": method, "input": input}),
         )?;
         let result: Result<(DriverActionResponse, Option<DriverElementTarget>), ErrorInfo> =
@@ -1621,6 +1744,7 @@ fn action(
                     "action.end",
                     &request.session_id,
                     method,
+                    Some(&action_event_id),
                     json!({
                         "method": method,
                         "input": input,
@@ -1644,6 +1768,9 @@ fn action(
             }
             Err(error) => {
                 if error.code == "policy_denied" {
+                    let context = state
+                        .sessions
+                        .active_cell_event_context(&request.session_id)?;
                     state
                         .event_log
                         .append(&json!({
@@ -1651,9 +1778,15 @@ fn action(
                             "runtime_id": state.identity.runtime_id,
                             "event": "policy.denied",
                             "kind": "policy.denied",
+                            "execution_id": context.as_ref().map(|value| &value.cell_id),
                             "session_id": request.session_id,
+                            "cell_id": context.as_ref().map(|value| &value.cell_id),
+                            "parent_event_id": action_event_id,
+                            "actor": "system",
+                            "entry_adapter": context.as_ref().and_then(|value| value.entry_adapter),
                             "method": method,
                             "code": error.code,
+                            "message": error.message,
                             "recovery": error.recovery,
                         }))
                         .map_err(event_error)?;
@@ -1663,11 +1796,13 @@ fn action(
                     "action.error",
                     &request.session_id,
                     method,
+                    Some(&action_event_id),
                     json!({
                         "method": method,
                         "input": input,
                         "error": {
                             "code": error.code,
+                            "message": error.message,
                             "recovery": error.recovery,
                             "retryable": error.retryable,
                             "details": error.details,
@@ -1795,7 +1930,7 @@ fn action_input(request: &ActionRequest, action: &DriverAction) -> Value {
             "element_index": element.element_index,
         })
     });
-    match action {
+    let mut input = match action {
         DriverAction::FocusWindow => json!({
             "delivery": request.delivery,
             "verify": request.verify,
@@ -1856,7 +1991,13 @@ fn action_input(request: &ActionRequest, action: &DriverAction) -> Value {
             "start": start,
             "end": end,
         }),
+    };
+    if let Some(object) = input.as_object_mut() {
+        object
+            .entry("window_id")
+            .or_insert_with(|| json!(request.window.id.clone()));
     }
+    input
 }
 
 fn append_action_event(
@@ -1864,18 +2005,31 @@ fn append_action_event(
     event: &str,
     session_id: &str,
     method: &str,
+    parent_event_id: Option<&str>,
     payload: Value,
-) -> Result<(), ErrorInfo> {
+) -> Result<String, ErrorInfo> {
+    let context = state.sessions.active_cell_event_context(session_id)?;
+    let parent_event_id = parent_event_id.map(ToOwned::to_owned).or_else(|| {
+        context
+            .as_ref()
+            .and_then(|value| value.start_event_id.clone())
+    });
     state
         .event_log
-        .append(&json!({
+        .append_with_id(&json!({
             "adh_version": state.identity.adh_version,
             "runtime_id": state.identity.runtime_id,
             "event": event,
             "kind": event,
+            "execution_id": context.as_ref().map(|value| &value.cell_id),
             "session_id": session_id,
+            "cell_id": context.as_ref().map(|value| &value.cell_id),
+            "parent_event_id": parent_event_id,
             "actor": "agent_python",
-            "entry_adapter": "sdk",
+            "entry_adapter": context
+                .as_ref()
+                .and_then(|value| value.entry_adapter)
+                .map_or(Value::Null, |value| json!(value)),
             "tool": method,
             "payload": payload,
         }))
@@ -2166,6 +2320,8 @@ mod tests {
             text_truncated: false,
             structure_stable: Some(true),
             capture_attempts: 2,
+            capture_scope: CaptureScope::Window,
+            capture_failures: vec![],
             artifacts: vec![],
         }
     }

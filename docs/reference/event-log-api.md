@@ -202,7 +202,7 @@ Robot keyword event 使用 `actor=robot`、`entry_adapter=robot`、`cell_id=null
 
 ### 8.1 Physical streams and derived outputs
 
-主流程的 daemon-owned canonical stream 位于 `<ADH_DATA_ROOT>/logs/events-stage2.jsonl`。RPA output 目录中的 `adh-rpa-events.jsonl` 使用完全相同的 envelope、event kind、identity、parent-child 和 ArtifactRef 合同，并按单个 `execution_id` 提供 portable stream。物理位置不同不构成两套证据语义。
+主流程的 daemon-owned canonical stream 按 UTC 日期写入 `<ADH_DATA_ROOT>/logs/events/YYYY/MM/DD/events-YYYYMMDD.jsonl`。daemon 在每次 append 时根据当前 UTC 日期选择分区，因此跨 UTC 午夜不需要重启；历史分区不覆盖，本阶段不压缩。RPA 的 `output_dir` 是输出根目录，每次运行在其下创建 `YYYY/MM/DD/YYYYMMDDTHHMMSS.mmmZ-<run_id>/adh-rpa-events.jsonl`，同一输出根连续运行不会覆盖既有事件、Robot 报告或失败 Artifact。两类 stream 使用完全相同的 envelope、event kind、identity、parent-child 和 ArtifactRef 合同；物理位置和分区策略不同不构成两套证据语义。
 
 `adh-rpa-run.json`、Robot `output.xml`、`log.html` 和 `report.html` 是从执行结果生成的摘要或表现层，不是 canonical execution fact。不得生成 `adh-rpa-evidence.json`，也不得把 `failure.json` 作为并行元数据来源。
 
@@ -226,7 +226,11 @@ Robot keyword event 使用 `actor=robot`、`entry_adapter=robot`、`cell_id=null
 }
 ```
 
-`event_excerpt` 最多返回 12 条事件，默认只投影失败事件及其父链、已完成 action、cleanup、failure evidence 和相关 artifact events。大对象不进入 excerpt，只通过 ArtifactRef 返回。Agent 不应直接读取全量 JSONL；只有 bounded projection 不足以定位基础设施故障时，才使用 `log_ref` 或 runtime diagnostics。
+`event_excerpt` 最多返回 8 条事件。失败的 RPA 优先保留最终未处理失败、同一 Task 中最近且最深的底层 keyword failure、不同原始消息的最近失败、对应父链、failure evidence 与 artifact events，并在容量允许时加入最近一次 Observation、最后完成的 action、Task terminal 和 cleanup。被 Robot 控制结构处理过的失败仍保留在 canonical JSONL；只有最终运行失败时才用于失败导航，最终成功的运行不会因此产生 `failure_event_id`。被选中的 event 原样返回，不改写 envelope 或 payload、不总结原因、不生成恢复建议。大对象不进入 excerpt，只通过 ArtifactRef 返回；`diagnostics.artifacts` 只汇总日志中已经存在并被 excerpt 关联的 Artifact，不触发新的观察或截图。
+
+MCP `run_rpa`、CLI `adh rpa run --json` 和 `adh-rpa-run.json` 使用同一 runner 结果与 diagnostics 投影，因而提供一致的 execution identity、failure navigation、action count 和 partial-effects 字段。一次 execution 跨 UTC 午夜时，diagnostics 按 identity 合并相邻分区，并通过 `log_ref.kind=jsonl_segments` 返回涉及的有序 `paths`。Agent 先读 bounded projection 和相关 Artifact；不足以判断时，继续读取 `log_ref` 指向的 canonical JSONL，并按 execution/cell/event identity 过滤。只有事实指向 runtime、driver、worker、installation 或 crash 层时，才读取对应的 runtime diagnostics。
+
+MCP `read_log_events` 接受 JSONL path，并可按 `execution_id`、`event_id`、`parent_event_id` 过滤。它默认从最新匹配事件向前返回最多 20 条原始事件；把 `page.previous_cursor` 作为下一次 `cursor` 可继续读取更早事件。单页最多 50 条，工具不重写 payload、不总结原因，也不产生恢复建议。
 
 ## 10. Ordering and durability
 

@@ -184,6 +184,120 @@ def test_unused_selector_is_a_nonblocking_warning(tmp_path: Path) -> None:
     assert scan_rpa_source_health(source).warnings == tuple(result["warnings"])
 
 
+def test_validator_rejects_invalid_literal_key_chord_before_execution(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "task.robot"
+    source.write_text(
+        "*** Settings ***\n"
+        "Library    adh.robot.ADHLibrary\n\n"
+        "*** Tasks ***\n"
+        "Chord Health\n"
+        "    Press Global Key    CTRL+-\n"
+        "    Press Global Key    CTRL+PLUS\n"
+        "    Press Global Key    CTRL+MINUS\n"
+        "    Press Global Key    Win+Shift+T\n",
+        encoding="utf-8",
+    )
+
+    result = validate_robot(source)
+
+    assert result["issues"] == ["invalid_key_chord:task.robot:6"]
+    finding = next(
+        item
+        for item in result["diagnostics"]["source_health"]["findings"]
+        if item["code"] == "invalid_key_chord"
+    )
+    assert finding["line"] == 6
+    assert "PLUS or MINUS" in finding["message"]
+
+
+def test_validator_does_not_guess_dynamic_key_chord(tmp_path: Path) -> None:
+    source = _task(
+        tmp_path,
+        "    ${key}=    Set Variable    CTRL+S\n"
+        "    Press Global Key    ${key}\n",
+    )
+
+    result = validate_robot(source)
+
+    assert not any("key_chord" in issue for issue in result["issues"])
+
+
+def test_validator_rejects_doubled_robot_if_variable_quotes(tmp_path: Path) -> None:
+    source = _task(
+        tmp_path,
+        "    ${status}=    Set Variable    PASS\n"
+        "    IF    ''${status}'' == ''PASS''\n"
+        "        Log    unreachable\n"
+        "    END\n",
+    )
+
+    result = validate_robot(source)
+
+    assert result["issues"] == ["invalid_robot_expression_quoting:task.robot:4"]
+
+
+def test_validator_rejects_element_ref_summary_attribute_access(tmp_path: Path) -> None:
+    source = _task(
+        tmp_path,
+        "    ${observation}=    Evaluate    None\n"
+        "    ${element}=    Find Element    ${observation}    role=button\n"
+        "    Log    ${element.name}\n",
+    )
+
+    result = validate_robot(source)
+
+    assert result["issues"] == ["invalid_element_ref_attribute:task.robot:5"]
+    finding = next(
+        item
+        for item in result["diagnostics"]["source_health"]["findings"]
+        if item["code"] == "invalid_element_ref_attribute"
+    )
+    assert "Get Element Details" in finding["message"]
+
+
+def test_validator_allows_element_ref_identity_fields_and_element_details(tmp_path: Path) -> None:
+    source = tmp_path / "task.robot"
+    source.write_text(
+        "*** Settings ***\n"
+        "Library    adh.robot.ADHLibrary\n\n"
+        "*** Tasks ***\n"
+        "Health Check\n"
+        "    ${observation}=    Evaluate    None\n"
+        "    ${element}=    Find Element    ${observation}    role=button\n"
+        "    Log    ${element.snapshot_id}:${element.element_index}\n"
+        "    ${details}=    Get Element Details    ${observation}    ${element}\n"
+        "    Log    ${details.name}\n",
+        encoding="utf-8",
+    )
+
+    result = validate_robot(source)
+
+    assert result["ok"] is True
+    assert result["issues"] == []
+
+
+def test_python_helper_missing_common_module_import_is_a_warning(tmp_path: Path) -> None:
+    _task(tmp_path)
+    (tmp_path / "helper.py").write_text(
+        "def wait_briefly():\n    time.sleep(0.1)\n",
+        encoding="utf-8",
+    )
+
+    result = validate_robot(tmp_path)
+
+    assert result["ok"] is True
+    assert result["warnings"] == ["possible_undefined_python_name:helper.py:2"]
+    finding = next(
+        item
+        for item in result["diagnostics"]["source_health"]["findings"]
+        if item["code"] == "possible_undefined_python_name"
+    )
+    assert finding["severity"] == "warning"
+    assert finding["message"] == "'time' is used as a module but is not imported"
+
+
 def test_nonblocking_warning_is_recorded_by_successful_run(tmp_path: Path) -> None:
     source = tmp_path / "task.robot"
     source.write_text(
@@ -202,5 +316,7 @@ def test_nonblocking_warning_is_recorded_by_successful_run(tmp_path: Path) -> No
 
     assert result["ok"] is True
     assert result["warnings"] == ["unused_ui_selector:task.robot:3"]
-    summary = json.loads((output / "adh-rpa-run.json").read_text(encoding="utf-8"))
+    summary = json.loads(
+        (Path(result["output_dir"]) / "adh-rpa-run.json").read_text(encoding="utf-8")
+    )
     assert summary["validation_warnings"] == result["warnings"]

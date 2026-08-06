@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 import re
 from dataclasses import dataclass
@@ -36,6 +37,8 @@ _OBSERVATION_KEYWORDS = frozenset({"observe window"})
 _GEOMETRY_KEYWORDS = frozenset({"get element bounds", "get element center"})
 _VARIABLE = re.compile(r"^\$\{([^}.]+)(?:\.[^}]*)?\}\s*=?$")
 _VARIABLE_REFERENCE = re.compile(r"\$\{([^}.]+)(?:\.[^}]*)?\}")
+_VARIABLE_ATTRIBUTE_REFERENCE = re.compile(r"\$\{([^}.]+)\.([^}.]+)(?:\.[^}]*)?\}")
+_ELEMENT_REF_FIELDS = frozenset({"snapshot_id", "element_index"})
 _EPHEMERAL_ASSIGNMENT = re.compile(
     r"(?i)(?<!\.)\b(?:snapshot_id|element_index)\b\s*(?::[^=\n]+)?=\s*(?:[\"']|[-+]?\d)"
 )
@@ -48,6 +51,20 @@ _EPHEMERAL_SNAPSHOT_LITERAL = re.compile(
 _POSSIBLE_SECRET = re.compile(
     r"(?i)(password|secret|api[_-]?key|token)\s*[:=]\s*[^\s#]+"
 )
+_ROBOT_DOUBLE_QUOTED_VARIABLE = re.compile(r"(['\"])\1\$\{[^}]+\}\1\1")
+_KEY_TOKENS = frozenset({
+    "control", "control_l", "ctrl", "control_r",
+    "shift", "shift_l", "shift_r", "alt", "alt_l", "alt_r",
+    "win", "win_l", "meta", "win_r", "return", "enter", "escape", "esc",
+    "tab", "space", "backspace", "delete", "insert", "home", "end",
+    "page_up", "pageup", "page_down", "pagedown", "left", "up", "right", "down",
+    "plus", "equal", "equals", "oem_plus", "minus", "oem_minus",
+    "numpad_add", "add", "numpad_subtract", "subtract",
+})
+_COMMON_PYTHON_MODULES = frozenset({
+    "csv", "datetime", "hashlib", "json", "math", "os", "pathlib", "re",
+    "shutil", "subprocess", "tempfile", "time", "uuid",
+})
 
 
 class SourceFinding(TypedDict):
@@ -254,6 +271,72 @@ def _click_arguments(arguments: tuple[str, ...]) -> tuple[str | None, str | None
     return observation, x, y
 
 
+def _literal_key_argument(keyword: str, arguments: tuple[str, ...]) -> str | None:
+    named: dict[str, str] = {}
+    positional: list[str] = []
+    for argument in arguments:
+        if "=" in argument and not argument.lstrip().startswith(("${", "@{", "&{")):
+            name, value = argument.split("=", 1)
+            named[name.strip().casefold()] = value.strip()
+        else:
+            positional.append(argument)
+    value = named.get("key")
+    if value is None:
+        index = 1 if keyword == "press key" else 0
+        value = positional[index] if len(positional) > index else None
+    if value is None or any(marker in value for marker in ("${", "@{", "&{")):
+        return None
+    return value
+
+
+def _valid_key_token(value: str) -> bool:
+    normalized = value.strip().casefold()
+    if len(normalized) == 1 and normalized.isascii() and normalized.isalnum():
+        return True
+    if normalized in _KEY_TOKENS:
+        return True
+    return normalized.startswith("f") and normalized[1:].isdigit() and 1 <= int(normalized[1:]) <= 24
+
+
+def _python_health(path: str, text: str) -> tuple[SourceFinding, ...]:
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return ()
+    imported: set[str] = set()
+    bound: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update((alias.asname or alias.name.split(".", 1)[0]) for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            imported.update(alias.asname or alias.name for alias in node.names)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            bound.add(node.id)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+    bound.update(imported)
+    findings: list[SourceFinding] = []
+    seen: set[tuple[str, int]] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Attribute) or not isinstance(node.value, ast.Name):
+            continue
+        name = node.value.id
+        identity = (name, node.lineno)
+        if name not in _COMMON_PYTHON_MODULES or name in bound or identity in seen:
+            continue
+        seen.add(identity)
+        findings.append(_finding(
+            "warning",
+            "possible_undefined_python_name",
+            path,
+            node.lineno,
+            f"{name!r} is used as a module but is not imported",
+        ))
+    return tuple(findings)
+
+
 def _robot_health(path: str, text: str) -> tuple[SourceFinding, ...]:
     statements = _robot_statements(text)
     assignments: dict[str, list[tuple[str, tuple[str, ...], _RobotStatement]]] = {}
@@ -261,8 +344,30 @@ def _robot_health(path: str, text: str) -> tuple[SourceFinding, ...]:
     reference_counts: dict[str, int] = {}
     selector_assignments: list[tuple[str, _RobotStatement]] = []
     clicks: list[tuple[_RobotStatement, tuple[str, ...]]] = []
+    findings: list[SourceFinding] = []
     for statement in statements:
         variables, keyword, arguments = _assignment(statement)
+        if keyword in {"press key", "press global key"}:
+            chord = _literal_key_argument(keyword, arguments)
+            if chord is not None and (
+                not chord.strip()
+                or any(not _valid_key_token(token) for token in chord.split("+"))
+            ):
+                findings.append(_finding(
+                    "error",
+                    "invalid_key_chord",
+                    path,
+                    statement.line,
+                    f"unknown key token in {chord!r}; use named PLUS or MINUS tokens inside a chord",
+                ))
+        if keyword == "if" and _ROBOT_DOUBLE_QUOTED_VARIABLE.search(statement.text):
+            findings.append(_finding(
+                "error",
+                "invalid_robot_expression_quoting",
+                path,
+                statement.line,
+                "Robot IF expression double-quotes a variable substitution; use $variable expression syntax",
+            ))
         if keyword == "[arguments]":
             argument_variables.update(
                 name for item in arguments if (name := _variable_name(item)) is not None
@@ -277,8 +382,6 @@ def _robot_health(path: str, text: str) -> tuple[SourceFinding, ...]:
         if keyword == "click observed point":
             clicks.append((statement, arguments))
 
-    findings: list[SourceFinding] = []
-
     def assignment_before(
         variable: str,
         line: int,
@@ -287,6 +390,29 @@ def _robot_health(path: str, text: str) -> tuple[SourceFinding, ...]:
             item for item in assignments.get(variable, ()) if item[2].line < line
         ]
         return None if not candidates else max(candidates, key=lambda item: item[2].line)
+
+    invalid_element_attributes: set[tuple[int, str, str]] = set()
+    for statement in statements:
+        for cell in statement.cells:
+            for matched in _VARIABLE_ATTRIBUTE_REFERENCE.finditer(cell):
+                variable = matched.group(1).strip().casefold()
+                attribute = matched.group(2).strip().casefold()
+                if attribute in _ELEMENT_REF_FIELDS:
+                    continue
+                source = assignment_before(variable, statement.line)
+                if source is None or source[0] not in _SELECTOR_KEYWORDS:
+                    continue
+                identity = (statement.line, variable, attribute)
+                if identity in invalid_element_attributes:
+                    continue
+                invalid_element_attributes.add(identity)
+                findings.append(_finding(
+                    "error",
+                    "invalid_element_ref_attribute",
+                    path,
+                    statement.line,
+                    f"${{{variable}}} is an ElementRef and has no {attribute!r} attribute; use Get Element Details or the source Observation's element summary",
+                ))
 
     for variable, statement in selector_assignments:
         if reference_counts.get(variable, 0) <= 1:
@@ -412,6 +538,8 @@ def scan_rpa_source_health(
                 ))
         if source.suffix.casefold() == ".robot":
             findings.extend(_robot_health(label, text))
+        elif source.suffix.casefold() == ".py":
+            findings.extend(_python_health(label, text))
 
     unique_findings: list[SourceFinding] = []
     seen: set[tuple[str, str, int, str]] = set()

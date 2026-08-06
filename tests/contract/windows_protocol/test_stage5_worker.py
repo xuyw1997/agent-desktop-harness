@@ -55,9 +55,49 @@ def test_emitted_output_is_deduplicated_and_has_a_utf8_byte_budget() -> None:
     assert result["emitted_duplicate_count"] == 1
     assert result["emitted_dropped_count"] == 1
     assert result["emitted_truncated"] is True
-    assert result["emitted_bytes"] <= result["emitted_limit_bytes"] == 64 * 1024
+    assert result["emitted_bytes"] <= result["emitted_limit_bytes"] == 32 * 1024
     assert result["emitted_original_bytes"] > result["emitted_limit_bytes"]
+    assert result["emitted_preview"].startswith("[")
     assert len(json.dumps(result, ensure_ascii=False).encode("utf-8")) < 16 * 1024 * 1024
+
+
+def test_oversized_emitted_json_is_preserved_as_a_daemon_artifact() -> None:
+    class ArtifactCapability:
+        completed_action_count = 0
+        child_event_ids: list[str] = []
+
+        def __init__(self) -> None:
+            self.artifacts: list[dict[str, object]] = []
+            self.value: object = None
+
+        def call(self, method: str, params: dict[str, object]) -> dict[str, object]:
+            assert method == "artifact.write_worker_json"
+            self.value = params["value"]
+            artifact = {
+                "id": "artifact-emitted",
+                "kind": "file",
+                "media_type": "application/json",
+                "path": r"C:\ADH\artifacts\artifact-emitted.json",
+            }
+            self.artifacts.append(artifact)
+            return {"artifacts": [artifact]}
+
+    capability = ArtifactCapability()
+    current = TrustedWorker(
+        adh_version="0.1.0",
+        runtime_id="adh-runtime-test",
+        session_id="session-test",
+        generation=1,
+        capability=capability,  # type: ignore[arg-type]
+    )
+
+    result = current.execute(CellRequest("emit({'tree': '大' * 40000})"))
+
+    assert result["status"] == "ok"
+    assert result["emitted"] == []
+    assert result["emitted_overflow_artifact_id"] == "artifact-emitted"
+    assert result["artifacts"] == capability.artifacts
+    assert capability.value == [{"type": "json", "value": {"tree": "大" * 40000}}]
 
 
 def test_worker_prebinds_adh_and_serializes_failures() -> None:

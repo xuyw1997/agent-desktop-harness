@@ -192,7 +192,7 @@ Stage 3–4 的 direct SDK harness 可以由仓库 Python 3.12 运行，但它�
 - `include_tree` / `include_screenshot` 精确控制采集与 artifact 创建。
 - `Observation.element(index)` 只创建绑定当前 snapshot 的 `ElementRef`，不要求 index 出现在 compact view。
 - daemon 保存完整 snapshot；native UIA handle 不进入 protocol。
-- tree capture 不跨轮拼接；请求 tree 时必须返回 `structure_stable` 与 `capture_attempts`。持续结构变化不是无限等待条件，最多三轮后返回最后一轮完整快照并标记不稳定；单轮 cache 构建失败则返回 `observation_failed`。
+- tree capture 不跨轮拼接；请求 tree 时必须返回 `structure_stable`、`capture_attempts` 与 `capture_failures`。持续结构变化不是无限等待条件，最多三轮成功采集后返回最后一轮完整快照并标记不稳定；provider/cache 构建失败最多额外重试一次，恢复成功时保留失败 attempt，仍失败则返回 `uia_observation_provider_failed` 和原始 provider facts。
 - active snapshot 默认 TTL 30 分钟、每 desktop session 最多 128 个并按 LRU 淘汰；accepted action 在完成前 pin snapshot。artifact retention 独立默认 30 天。该正式 contract 使用 deterministic unit/integration tests，不恢复已删除的 S2 smoke。
 
 ### 6.4 Exit gate
@@ -600,7 +600,7 @@ Stage 11 exit gate：
 
 合同：
 
-- `CellResult.emitted` 使用 64 KiB UTF-8 compact JSON 硬预算。worker 在安全序列化后按 canonical JSON 对完全相同的 emit item 去重，保留首次出现顺序；超过预算时只返回能完整装入的 item，不产生无效 JSON 或截断半个对象。
+- `CellResult.emitted` 使用 32 KiB UTF-8 compact JSON 硬预算。worker 在安全序列化后按 canonical JSON 对完全相同的 emit item 去重，保留首次出现顺序；超过预算时只返回能完整装入的 item，不产生无效 JSON 或截断半个对象，并通过 daemon 私有 Artifact writer 保存完整 emitted JSON，MCP 仅返回有界预览、大小和 ArtifactRef。
 - `CellResult` 增加 `emitted_truncated`、`emitted_bytes`、`emitted_original_bytes`、`emitted_dropped_count`、`emitted_duplicate_count` 与 `emitted_limit_bytes`。预算丢弃不会把成功 cell 改成失败；调用者通过这些协议字段明确知道结果不完整。stdout/stderr 的既有独立预算保持不变。
 - `window_ambiguous` / `app_ambiguous` 的 `details.candidates` 最多 8 项，只含 canonical id、name/app、title、pid 等决策字段；同时返回 `candidate_count`、`candidates_truncated=true|false` 与 `retry_same_query=false`。字符串有独立 compact 上限，禁止错误结果携带完整窗口/应用状态。
 - `app_not_found`、`launch_failed` 和 `window_not_found` 返回 query/resolution stage、已尝试 launch kind、可执行 recovery 与 `retry_same_query=false`；相同失败不得建议盲重跑完整 workflow。

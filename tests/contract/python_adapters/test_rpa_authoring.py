@@ -35,6 +35,7 @@ def test_cli_and_mcp_expose_the_same_rpa_init_validate_and_run_capabilities() ->
         "init_rpa",
         "validate_rpa",
         "run_rpa",
+        "read_log_events",
     }
     for command in execution_commands:
         argv = [command]
@@ -135,7 +136,10 @@ def test_agent_authored_robot_can_run_and_emit_standard_artifacts(tmp_path: Path
         "adh-rpa-events.jsonl",
         "adh-rpa-run.json",
     }
-    events = (tmp_path / "out" / "adh-rpa-events.jsonl").read_text(encoding="utf-8")
+    run_output = Path(result["output_dir"])
+    assert run_output.parents[3] == tmp_path / "out"
+    assert run_output.name.endswith(result["run_id"])
+    events = (run_output / "adh-rpa-events.jsonl").read_text(encoding="utf-8")
     assert "robot.run.start" in events
     assert "robot.run.end" in events
     assert "robot.task.start" in events
@@ -149,6 +153,29 @@ def test_agent_authored_robot_can_run_and_emit_standard_artifacts(tmp_path: Path
     assert all(event["event_id"].startswith("rpa-event-") for event in parsed)
     assert all(event["execution_id"] == result["run_id"] for event in parsed)
     assert all(event["actor"] == "robot" for event in parsed)
+
+
+def test_repeated_runs_under_one_output_base_use_distinct_time_partitions(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "task.robot"
+    source.write_text("*** Tasks ***\nSmoke\n    Log    hello\n", encoding="utf-8")
+    output_base = tmp_path / "runs"
+
+    first = run_robot(source, output_dir=output_base, output_root=tmp_path)
+    second = run_robot(source, output_dir=output_base, output_root=tmp_path)
+
+    first_dir = Path(first["output_dir"])
+    second_dir = Path(second["output_dir"])
+    assert first["ok"] is True
+    assert second["ok"] is True
+    assert first["output_base"] == second["output_base"] == str(output_base.resolve())
+    assert first_dir != second_dir
+    assert first_dir.parents[3] == second_dir.parents[3] == output_base
+    assert (first_dir / "adh-rpa-events.jsonl").is_file()
+    assert (second_dir / "adh-rpa-events.jsonl").is_file()
+    assert first["started_at"].endswith("Z")
+    assert second["finished_at"].endswith("Z")
 
 
 def test_selected_task_and_tags_drive_dry_run_execution_and_run_report(tmp_path: Path) -> None:
@@ -191,9 +218,10 @@ def test_selected_task_and_tags_drive_dry_run_execution_and_run_report(tmp_path:
 
     assert result["ok"] is True
     assert result["selection"] == selection
+    run_output = Path(result["output_dir"])
     events = [
         json.loads(line)
-        for line in (output / "adh-rpa-events.jsonl").read_text(encoding="utf-8").splitlines()
+        for line in (run_output / "adh-rpa-events.jsonl").read_text(encoding="utf-8").splitlines()
     ]
     assert [
         event["payload"]["name"]
@@ -202,7 +230,7 @@ def test_selected_task_and_tags_drive_dry_run_execution_and_run_report(tmp_path:
     ] == [
         "Single Invoice Smoke"
     ]
-    summary = json.loads((output / "adh-rpa-run.json").read_text(encoding="utf-8"))
+    summary = json.loads((run_output / "adh-rpa-run.json").read_text(encoding="utf-8"))
     assert summary["selection"] == selection
 
 
@@ -263,15 +291,18 @@ def test_failed_agent_keyword_emits_failure_evidence(tmp_path: Path) -> None:
     result = run_robot(source, output_dir=tmp_path / "out", output_root=tmp_path)
 
     assert result["ok"] is False
-    events = (tmp_path / "out" / "adh-rpa-events.jsonl").read_text(encoding="utf-8")
+    run_output = Path(result["output_dir"])
+    events = (run_output / "adh-rpa-events.jsonl").read_text(encoding="utf-8")
     assert "robot.keyword.error" in events
     assert '"status": "FAIL"' in events
-    assert not (tmp_path / "out" / "adh-rpa-evidence.json").exists()
+    assert not (run_output / "adh-rpa-evidence.json").exists()
     parsed = [json.loads(line) for line in events.splitlines()]
     summary = next(event for event in parsed if event["kind"] == "robot.run.summary")
     assert summary["payload"]["status"] == "failed"
     assert summary["payload"]["partial_effects"] is False
     assert result["diagnostics"]["failure_event_id"]
+    run_summary = json.loads((run_output / "adh-rpa-run.json").read_text(encoding="utf-8"))
+    assert run_summary["diagnostics"] == result["diagnostics"]
 
 
 def test_variables_are_validated_against_workspace_schema(tmp_path: Path) -> None:

@@ -5,8 +5,10 @@ import io
 import json
 import struct
 import sys
+from argparse import Namespace
 from pathlib import Path
 
+from adh.cli import handle_execution
 from adh.mcp.server import MCPExecutionServer, TOOL_NAMES, serve_stdio
 from adh.python_runtime.execution_service import PythonExecutionService
 
@@ -19,6 +21,44 @@ def _json_content(call: dict[str, object]) -> dict[str, object]:
     assert isinstance(content, list)
     text = next(item for item in content if isinstance(item, dict) and item.get("type") == "text")
     return json.loads(str(text["text"]))
+
+
+def test_cli_run_python_adds_the_same_failure_diagnostics_as_mcp(monkeypatch) -> None:
+    result = {
+        "status": "error",
+        "session_id": "session-1",
+        "cell_id": "cell-1",
+        "partial_effects": True,
+    }
+    emitted: list[dict[str, object]] = []
+
+    class FakeService:
+        def current_session(self) -> dict[str, str]:
+            return {"session_id": "session-1"}
+
+        def run_python(self, **_: object) -> dict[str, object]:
+            return result
+
+    diagnostics = {
+        "execution_id": "cell-1",
+        "failure_event_id": "event-1",
+        "event_excerpt": [{"event_id": "event-1", "kind": "python.cell.error"}],
+        "log_ref": {"kind": "jsonl", "path": "events.jsonl"},
+    }
+    monkeypatch.setattr("adh.python_runtime.PythonExecutionService", FakeService)
+    monkeypatch.setattr("adh.execution_diagnostics.diagnostics_for_cell", lambda _: diagnostics)
+    monkeypatch.setattr("adh.cli.emit", lambda value, **_: emitted.append(value))
+
+    exit_code = handle_execution(Namespace(
+        command="run_python",
+        code="raise RuntimeError()",
+        file=None,
+        session_id=None,
+        timeout_ms=30_000,
+    ))
+
+    assert exit_code == 1
+    assert emitted == [{**result, "diagnostics": diagnostics}]
 
 
 def test_mcp_inventory_includes_python_session_and_rpa_tools() -> None:
@@ -34,6 +74,7 @@ def test_mcp_inventory_includes_python_session_and_rpa_tools() -> None:
         "init_rpa",
         "validate_rpa",
         "run_rpa",
+        "read_log_events",
     )
     tools_by_name = {tool["name"]: tool for tool in response["result"]["tools"]}
     for name in ("validate_rpa", "run_rpa"):
@@ -120,6 +161,43 @@ def test_mcp_validate_rpa_returns_structured_validation(tmp_path: Path) -> None:
         "include_tags": [],
         "exclude_tags": [],
     }
+
+
+def test_mcp_reads_bounded_raw_log_pages(tmp_path: Path) -> None:
+    log = tmp_path / "adh-rpa-events.jsonl"
+    log.write_text(
+        "".join(
+            json.dumps({
+                "event_id": f"event-{index}",
+                "execution_id": "run-1" if index < 5 else "run-2",
+                "parent_event_id": "parent-1" if index in {2, 3} else None,
+                "kind": "robot.keyword.end",
+                "payload": {"index": index},
+            }) + "\n"
+            for index in range(7)
+        ),
+        encoding="utf-8",
+    )
+    server = MCPExecutionServer(service())
+
+    newest = _json_content(server.call_tool(
+        "read_log_events",
+        {"path": str(log), "execution_id": "run-1", "limit": 2},
+    ))
+    older = _json_content(server.call_tool(
+        "read_log_events",
+        {
+            "path": str(log),
+            "execution_id": "run-1",
+            "cursor": newest["page"]["previous_cursor"],
+            "limit": 2,
+        },
+    ))
+
+    assert [item["event_id"] for item in newest["events"]] == ["event-3", "event-4"]
+    assert [item["event_id"] for item in older["events"]] == ["event-1", "event-2"]
+    assert newest["events"][0]["payload"] == {"index": 3}
+    assert newest["source_truncated"] is False
 
 
 def test_mcp_validate_rpa_preserves_nonblocking_source_health_warnings(
@@ -351,13 +429,22 @@ def test_mcp_run_python_only_returns_non_default_execution_metadata() -> None:
         "partial_effects": True,
         "emitted": [],
         "emitted_truncated": True,
+        "emitted_original_bytes": 70000,
+        "emitted_limit_bytes": 32768,
+        "emitted_preview": "[{\"type\":\"json\"",
+        "emitted_overflow_artifact_id": "artifact-emitted",
         "emitted_dropped_count": 3,
         "emitted_duplicate_count": 1,
         "stdout": "",
         "stderr": "trace",
         "stdout_truncated": False,
         "stderr_truncated": True,
-        "artifacts": [],
+        "artifacts": [{
+            "id": "artifact-emitted",
+            "kind": "file",
+            "media_type": "application/json",
+            "path": r"C:\ADH\artifacts\artifact-emitted.json",
+        }],
         "error": {"code": "worker_crashed", "message": "failed"},
         "adh_version": "0.1.0",
         "runtime_id": "runtime-test",
@@ -379,8 +466,18 @@ def test_mcp_run_python_only_returns_non_default_execution_metadata() -> None:
         "partial_effects": True,
         "stderr": "trace",
         "error": {"code": "worker_crashed", "message": "failed"},
+        "artifacts": [{
+            "id": "artifact-emitted",
+            "kind": "file",
+            "media_type": "application/json",
+            "path": r"C:\ADH\artifacts\artifact-emitted.json",
+        }],
         "truncation": {
             "emitted_dropped_count": 3,
+            "emitted_original_bytes": 70000,
+            "emitted_limit_bytes": 32768,
+            "emitted_preview": "[{\"type\":\"json\"",
+            "complete_output_artifact_id": "artifact-emitted",
             "emitted_duplicate_count": 1,
             "stderr": True,
         },

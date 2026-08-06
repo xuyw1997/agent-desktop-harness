@@ -156,6 +156,8 @@ class DesktopObservation:
     display: DisplayRef
     screen: ScreenInfo
     artifacts: tuple[ArtifactRef, ...]
+    capture_scope: Literal["display"] = "display"
+    foreground_window: WindowRef | None = None
 
 @dataclass(frozen=True)
 class LaunchResult:
@@ -229,11 +231,17 @@ class Observation:
     raw_node_count: int
     text_truncated: bool
     artifacts: tuple[ArtifactRef, ...]
+    structure_stable: bool | None = None
+    capture_attempts: int = 0
+    capture_scope: Literal["window"] = "window"
+    capture_failures: tuple[Mapping[str, JSONValue], ...] = ()
 
     def element(self, index: int) -> ElementRef: ...
     def element_summary(self, element: ElementRef | int) -> ElementSummary: ...
     def parent(self, element: ElementRef | int) -> ElementSummary | None: ...
     def ancestors(self, element: ElementRef | int) -> tuple[ElementSummary, ...]: ...
+    def candidate_details(self, element: ElementRef | int, *, ancestor_limit: int = 4) -> dict[str, JSONValue]: ...
+    def element_details(self, element: ElementRef | int) -> dict[str, JSONValue]: ...
     def descendants(
         self,
         element: ElementRef | int,
@@ -241,6 +249,8 @@ class Observation:
         role: str | None = None,
         name: str | None = None,
         value: str | None = None,
+        automation_id: str | None = None,
+        class_name: str | None = None,
         enabled: bool | None = None,
         visible: bool | None = None,
         exact: bool = True,
@@ -253,6 +263,8 @@ class Observation:
         role: str | None = None,
         name: str | None = None,
         value: str | None = None,
+        automation_id: str | None = None,
+        class_name: str | None = None,
         contains: str | None = None,
         enabled: bool | None = None,
         visible: bool | None = True,
@@ -288,11 +300,13 @@ role/name relocation。无法安全计算时抛出 `ADHError`，稳定错误码�
 
 active snapshot 默认 TTL 30 分钟、每个 desktop session 最多 128 个并按 LRU 淘汰；daemon 已接受的 action 在完成前临时 pin 对应 snapshot。TTL/LRU eviction 后 ElementRef 抛 `missing_snapshot`。artifact retention 与 active store 独立，默认 30 天。
 
-`Observation.find(...)` 只搜索当前 observation；完整匹配大小写不敏感，`contains` 对 name、value 和 tree line 做包含匹配。无结果返回 `selector_not_found`；多个同分最高候选返回 `ambiguous_selector`，不得默认取第一个。
+`Observation.find(...)` 只搜索当前 observation；完整匹配大小写不敏感，`contains` 对 name、value 和 tree line 做包含匹配。无结果返回 `selector_not_found`；多个同分最高候选返回 `ambiguous_selector`，不得默认取第一个。歧义错误中的有界 `candidates` 直接包含 `automation_id`、`class_name`、父级/深度、bounds、states 和祖先摘要；调用方可用这些事实增加 selector 条件。`candidate_details()` 和 `element_details()` 只读取当前 Observation，不访问 live UIA，也不会扩大所有元素的默认投影。
 
 `Observation` 在 worker 内始终保留完整 `elements`。整体对象传给 `emit` 时使用 agent projection：省略 `elements`，保留 `tree`、`element_count`、snapshot/window identity 和 artifact references，并增加 `elements_omitted=true` 与 `element_filter_hint`。显式 emit 过滤后的 `ElementSummary`、字段字典或列表时不省略。tree 中的 index 可直接交给同一 observation 的 `element(index)`；需要 element metadata 或 secondary action 时先筛选 `observation.elements`。
 
-Windows `Observation` 还包含 `structure_stable: bool | None` 与 `capture_attempts: int`。请求 tree 时，driver 使用 CUIAutomation8 Raw View cache 并有界比较结构拓扑；连续两轮一致时 `structure_stable=true`，最多三轮仍变化时返回最后一轮完整树并设置为 `false`。未请求 tree 时二者分别为 `None` 和 `0`。该标记不因播放进度、name/value 或 bounds 等非结构属性变化而变为 false。
+Windows `Observation` 还包含 `structure_stable: bool | None`、`capture_attempts: int` 与 `capture_failures`。请求 tree 时，driver 使用 CUIAutomation8 Raw View cache 并有界比较结构拓扑；连续两轮一致时 `structure_stable=true`，最多三轮仍变化时返回最后一轮完整树并设置为 `false`。UIA provider/cache 采集失败最多额外重试一次；成功恢复时，原始 attempt、stage、provider message 和可提取的 HRESULT 保留在 `capture_failures`，最终仍失败时通过 `uia_observation_provider_failed` 返回同样的事实。未请求 tree 时一致性字段分别为 `None`、`0` 和空列表。该标记不因播放进度、name/value 或 bounds 等非结构属性变化而变为 false。
+
+`Observation.capture_scope="window"` 表示截图像素只属于目标窗口的窗口截图坐标系，不承诺包含遮挡在该窗口上方的其他顶层窗口或系统覆盖层。`DesktopObservation.capture_scope="display"` 表示截图属于指定 display；同时保留 display identity、topology generation、DPI、屏幕区域和采集时的 `foreground_window`。Windows Text Extractor 读取的是最终合成的桌面像素，因此 Window Observation 不能证明目标区域在桌面上未被其他窗口遮挡；需要验证全局可见像素时应显式使用 Desktop Observation。Robot Library 直接返回同一 SDK DTO，不定义另一套 capture scope 语义。
 
 ### 3.5 结果与错误
 
@@ -627,7 +641,7 @@ Windows resolver 按 canonical id/target、executable filename、stem、显示�
 - `include_tree=True`：遍历 accessibility tree，返回 compact tree/elements，并保存完整可搜索 tree artifact；为 `False` 时不遍历 tree、不生成 tree/elements artifact，`tree=None`、`elements=()`、两个 node count 均为 `0`。
 - `include_actions=True`：在 element summaries 中采集并披露 secondary actions；它要求 `include_tree=True`，否则抛 `ValueError`。
 - 返回：新的 `Observation` 和 `snapshot_id`。
-- 主要错误：`window_not_found`、`permission_denied`、`capture_unavailable`、`observation_failed`。
+- 主要错误：`window_not_found`、`permission_denied`、`capture_unavailable`、`observation_failed`、`uia_observation_provider_failed`。
 
 每次调用仍生成新的 metadata `snapshot_id`，但 snapshot store 只保存本次 flags 明确要求采集的数据。tree 被截断时，`text_truncated=True`，`raw_node_count` 保留原始数量，`artifacts` 必须包含完整 tree 或 elements JSONL。截断不得改变 element index，也不阻止通过 `state.element(index)` 创建延迟引用。
 
@@ -796,6 +810,7 @@ DTO 不得包含 live native handle、Python object repr、未声明二进制数
   "session_id": "s_001",
   "snapshot_id": "snap_000123",
   "platform": "windows",
+  "capture_scope": "window",
   "window": {
     "app": "notepad.exe",
     "id": 5678,
@@ -825,6 +840,16 @@ DTO 不得包含 live native handle、Python object repr、未声明二进制数
   "element_count": 1,
   "raw_node_count": 842,
   "text_truncated": true,
+  "structure_stable": true,
+  "capture_attempts": 3,
+  "capture_failures": [
+    {
+      "attempt": 1,
+      "stage": "build_updated_cache",
+      "message": "provider cache failed (0x80004005)",
+      "hresult": "0x80004005"
+    }
+  ],
   "artifacts": [
     {
       "id": "img_000123",
@@ -883,6 +908,7 @@ DTO 不得包含 live native handle、Python object repr、未声明二进制数
 | `desktop_locked` | 桌面不可交互 | 请用户解锁 |
 | `capture_unavailable` | 窗口不能截图 | 检查权限/恢复窗口 |
 | `observation_failed` | observation 失败 | 重新取得窗口并重试一次 |
+| `uia_observation_provider_failed` | UIA provider/cache 在有界重试后仍无法提供完整 tree | 读取 `details.capture_attempts` 与 `details.provider_failures` 后决定是否重新观察 |
 | `timeout` | cell 或动作超时 | 检查 partial effects |
 | `daemon_unavailable` | adhd 不可连接 | doctor/restart |
 | `driver_unavailable` | platform driver 不可连接 | doctor/repair |
@@ -965,6 +991,9 @@ class CellResult:
     emitted_dropped_count: int
     emitted_duplicate_count: int
     emitted_limit_bytes: int
+    emitted_preview: str | None
+    emitted_overflow_artifact_id: str | None
+    emitted_overflow_artifact_error: str | None
     stdout: str
     stderr: str
     stdout_truncated: bool
@@ -987,7 +1016,7 @@ class ResetResult:
 - `completed_action_count` 只统计有 completed `action.end` child event 的有副作用方法；discovery 与 `observe` 不计入。
 - `emit(value)` 是唯一的 cell 结果通道；末尾 expression 会正常执行，但其值被丢弃。
 - `emitted` 只包含显式 `emit(...)` 的安全 JSON 序列化结果；完全相同的 JSON 值只保留第一次出现，顺序不变。
-- 整个 compact JSON `emitted` 数组受 `emitted_limit_bytes=65536` 的 UTF-8 硬预算约束。超出预算的完整 item 被丢弃，后续较小 item 仍可进入结果，不生成非法半截 JSON。
+- 整个 compact JSON `emitted` 数组受 `emitted_limit_bytes=32768` 的 UTF-8 硬预算约束。超出预算的完整 item 不进入 MCP 上下文，后续较小 item 仍可进入结果，不生成非法半截 JSON。worker 通过 daemon 私有能力把完整 emitted 数组写成注册 Artifact；MCP 返回最多 2 KiB 的 `emitted_preview`、原始大小和 `complete_output_artifact_id`。Artifact 写入失败不改变 cell 的业务状态，但会返回 `complete_output_artifact_error`。
 - `emitted_bytes` 是最终数组字节数，`emitted_original_bytes` 是去重前所有 item 的 compact JSON 字节总量；`emitted_duplicate_count` 记录去重数，`emitted_dropped_count` 记录预算丢弃数，且 `emitted_truncated == (emitted_dropped_count > 0)`。
 - partial effects 后必须重新 observe，不能自动重跑整个 cell。
 - 未被 Python `try/except` 捕获的 `ADHActionError` 令 `status="error"`，并把异常的 `ErrorInfo` 写入 `CellResult.error`；已经完成的动作决定 `has_side_effects` 和 `partial_effects`。
@@ -995,7 +1024,7 @@ class ResetResult:
 
 ## 10. MCP API
 
-MCP 默认只广告四个 execution tools。桌面操作仍通过 `run_python` 内的 `computer.*` 完成，不为每个动作创建独立 tool。
+MCP 广告八个工具：四个 session/Python 工具、三个 RPA 工具和一个原始日志分页工具。桌面操作仍通过 `run_python` 内的 `computer.*` 完成，不为每个动作创建独立 tool。
 
 ### 10.1 `start_session`
 

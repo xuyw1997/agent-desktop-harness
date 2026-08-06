@@ -23,7 +23,10 @@ def build_parser() -> argparse.ArgumentParser:
     start_session = sub.add_parser("start_session", help="Start a persistent ADH execution session.")
     start_session.add_argument("--json", action="store_true", dest="json_output")
 
-    run_python = sub.add_parser("run_python", help="Run trusted Python through the ADH execution service.")
+    run_python = sub.add_parser(
+        "run_python",
+        help="Run trusted Python; failures include a bounded event excerpt and canonical log reference.",
+    )
     source = run_python.add_mutually_exclusive_group(required=True)
     source.add_argument("--code")
     source.add_argument("--file", type=Path)
@@ -88,7 +91,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = rpa_sub.add_parser("run")
     p.add_argument("path", type=Path)
     p.add_argument("--vars", type=Path, dest="variables")
-    p.add_argument("--output-dir", type=Path, default=Path("out"))
+    p.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("out"),
+        help="Root for UTC-partitioned per-run output directories (defaults to ./out).",
+    )
     p.add_argument(
         "--output-root",
         type=Path,
@@ -198,6 +206,7 @@ def main(argv: list[str] | None = None) -> None:
 
 
 def handle_execution(args: argparse.Namespace) -> int:
+    from .execution_diagnostics import diagnostics_for_cell
     from .python_runtime import PythonExecutionService
     from .sdk.errors import ADHError
 
@@ -221,6 +230,9 @@ def handle_execution(args: argparse.Namespace) -> int:
                 timeout_ms=args.timeout_ms,
                 entry_adapter="cli",
             )
+            if result.get("status") != "ok" or bool(result.get("partial_effects", False)):
+                result = dict(result)
+                result["diagnostics"] = diagnostics_for_cell(result)
             emit(result, as_json=True)
             return 0 if result["status"] == "ok" else 124 if result["status"] == "timeout" else 1
         if args.command == "reset_python":

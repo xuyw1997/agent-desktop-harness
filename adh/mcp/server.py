@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from typing import Any, TextIO
 
-from adh.execution_diagnostics import diagnostics_for_cell
+from adh.execution_diagnostics import diagnostics_for_cell, read_event_page
 from adh.python_runtime import PythonExecutionService
 from adh.rpa import init_rpa_workspace, run_robot, validate_robot
 from adh.sdk.errors import ADHError, SESSION_NOT_FOUND
@@ -21,6 +21,7 @@ TOOL_NAMES = (
     "init_rpa",
     "validate_rpa",
     "run_rpa",
+    "read_log_events",
 )
 
 
@@ -45,7 +46,8 @@ TOOLS = (
         "name": "run_python",
         "description": (
             "Run trusted Python with prebound computer, session, and emit values. "
-            "When session_id is omitted, reuse the connection-default session or create one automatically."
+            "When session_id is omitted, reuse the connection-default session or create one automatically. "
+            "Failures and partial effects include unchanged canonical event excerpts, ArtifactRefs, and log paths for agent-led debugging."
         ),
         "inputSchema": _schema(
             {
@@ -89,7 +91,10 @@ TOOLS = (
             {
                 "path": {"type": "string", "minLength": 1},
                 "variables": {"type": ["string", "null"]},
-                "output_dir": {"type": ["string", "null"]},
+                "output_dir": {
+                    "type": ["string", "null"],
+                    "description": "Root for UTC-partitioned per-run output directories.",
+                },
                 "output_root": {"type": ["string", "null"]},
                 "task": {"type": ["string", "null"], "minLength": 1},
                 "include_tags": {
@@ -109,13 +114,17 @@ TOOLS = (
         "description": (
             "Run validated agent-authored Robot Framework RPA source with ADH's fixed runtime. "
             "Optionally selects one task and include/exclude tag expressions. Returns the run "
-            "status, effective selection, Robot reports, ADH event log, and final screenshot when produced."
+            "status, effective selection, Robot reports, ADH event log, and final screenshot when produced. "
+            "Failures include unchanged canonical event excerpts, ArtifactRefs, and the per-run log path for agent-led debugging."
         ),
         "inputSchema": _schema(
             {
                 "path": {"type": "string", "minLength": 1},
                 "variables": {"type": ["string", "null"]},
-                "output_dir": {"type": ["string", "null"]},
+                "output_dir": {
+                    "type": ["string", "null"],
+                    "description": "Root for UTC-partitioned per-run output directories.",
+                },
                 "output_root": {"type": ["string", "null"]},
                 "task": {"type": ["string", "null"], "minLength": 1},
                 "include_tags": {
@@ -126,6 +135,25 @@ TOOLS = (
                     "type": ["array", "null"],
                     "items": {"type": "string", "minLength": 1},
                 },
+            },
+            ["path"],
+        ),
+    },
+    {
+        "name": "read_log_events",
+        "description": (
+            "Read a bounded page of unchanged canonical JSONL events for agent-led debugging. "
+            "Filter by execution, event, or parent event identity; use previous_cursor to page "
+            "toward older matching events. This tool does not summarize or infer a cause."
+        ),
+        "inputSchema": _schema(
+            {
+                "path": {"type": "string", "minLength": 1},
+                "execution_id": {"type": ["string", "null"], "minLength": 1},
+                "event_id": {"type": ["string", "null"], "minLength": 1},
+                "parent_event_id": {"type": ["string", "null"], "minLength": 1},
+                "cursor": {"type": ["integer", "null"], "minimum": 0},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
             },
             ["path"],
         ),
@@ -155,7 +183,8 @@ class MCPExecutionServer:
                         "and session_id only when isolation or parallel sessions are needed. Emit only compact "
                         "task-relevant values, and close_session when finished. "
                         "run_python returns compact JSON as text content and may append one screenshot as image content. "
-                        "Use init_rpa, validate_rpa, and run_rpa for reusable agent-authored Robot Framework workflows."
+                        "Use init_rpa, validate_rpa, and run_rpa for reusable agent-authored Robot Framework workflows. "
+                        "Use read_log_events to page unchanged canonical events only when bounded diagnostics are insufficient."
                     ),
                 }
             elif method == "ping":
@@ -207,7 +236,7 @@ class MCPExecutionServer:
                 include_tags=arguments.get("include_tags"),
                 exclude_tags=arguments.get("exclude_tags"),
             )
-        else:
+        elif name == "run_rpa":
             variables = arguments.get("variables")
             output_dir = arguments.get("output_dir")
             output_root = arguments.get("output_root")
@@ -219,6 +248,15 @@ class MCPExecutionServer:
                 task=arguments.get("task"),
                 include_tags=arguments.get("include_tags"),
                 exclude_tags=arguments.get("exclude_tags"),
+            )
+        else:
+            structured = read_event_page(
+                Path(str(arguments["path"])),
+                execution_id=arguments.get("execution_id"),
+                event_id=arguments.get("event_id"),
+                parent_event_id=arguments.get("parent_event_id"),
+                cursor=arguments.get("cursor"),
+                limit=int(arguments.get("limit", 20)),
             )
         status = structured.get("status")
         if name == "run_python" and (
@@ -252,7 +290,7 @@ class MCPExecutionServer:
             "isError": bool(
                 (name == "run_python" and status != "ok")
                 or (
-                    name in {"init_rpa", "validate_rpa", "run_rpa"}
+                    name in {"init_rpa", "validate_rpa", "run_rpa", "read_log_events"}
                     and structured.get("ok") is not True
                 )
             ),
@@ -360,7 +398,11 @@ def _content_payload(
             "selection",
             "warnings",
             "output_dir",
+            "output_base",
             "output_root",
+            "started_at",
+            "finished_at",
+            "duration_ms",
             "artifacts",
             "completed_action_count",
             "has_side_effects",
@@ -370,6 +412,16 @@ def _content_payload(
             "diagnostics",
             "stdout",
             "stderr",
+        )
+    if name == "read_log_events":
+        return _selected(
+            structured,
+            "ok",
+            "path",
+            "filters",
+            "events",
+            "page",
+            "source_truncated",
         )
     if name != "run_python":
         return {"status": status or "ok"}
@@ -394,6 +446,17 @@ def _content_payload(
     truncation: dict[str, Any] = {}
     if bool(structured.get("emitted_truncated", False)):
         truncation["emitted_dropped_count"] = int(structured.get("emitted_dropped_count", 0))
+        truncation["emitted_original_bytes"] = int(structured.get("emitted_original_bytes", 0))
+        truncation["emitted_limit_bytes"] = int(structured.get("emitted_limit_bytes", 0))
+        preview = structured.get("emitted_preview")
+        if isinstance(preview, str) and preview:
+            truncation["emitted_preview"] = preview
+        artifact_id = structured.get("emitted_overflow_artifact_id")
+        if isinstance(artifact_id, str) and artifact_id:
+            truncation["complete_output_artifact_id"] = artifact_id
+        artifact_error = structured.get("emitted_overflow_artifact_error")
+        if isinstance(artifact_error, str) and artifact_error:
+            truncation["complete_output_artifact_error"] = artifact_error
     duplicate_count = int(structured.get("emitted_duplicate_count", 0))
     if duplicate_count:
         truncation["emitted_duplicate_count"] = duplicate_count

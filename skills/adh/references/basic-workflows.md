@@ -128,6 +128,82 @@ selecting any app window:
    diagnostic observation; do not repeatedly inspect the same stale evidence
    or close a window whose identity was never confirmed.
 
+### Popup and overlay selector safety
+
+Before dismissing a popup, dialog, coach mark, banner, or overlay, classify it as exactly one of:
+
+1. A separate `WindowRef`.
+2. An in-window overlay contained in the target window's UIA tree.
+
+Never use one generic dismiss-button selector for both classes.
+
+For a separate popup window:
+
+- Rediscover it with `list_windows()` and verify that its app, PID relationship, window ID, and title identify the expected popup.
+- Focus and observe the popup window itself. Select only from that popup's observation and require exactly one matching enabled button.
+- After clicking, call `list_windows()` again. Verify that the popup disappeared and that the target window still exists and shows its expected content marker.
+
+For an overlay inside the target window:
+
+- Observe the target window and locate the overlay's unique content marker or container before locating a button.
+- Search only that container's descendants. Prefer overlay-specific labels such as `Got it`, `Not now`, `明白`, or `以后再说`.
+- Never treat `Close` or `关闭` alone as proof of an overlay dismiss control. Exclude title-bar, system-menu, browser-chrome, toolbar, and tab controls by role, ancestry, automation ID, or class name when those fields are available.
+- If no unique overlay container exists, stop and inspect the candidate controls. Never choose the first item from a broad list.
+
+A dismiss selector must resolve to exactly one enabled control using window identity, overlay ancestry, semantic name, state, and, when available, automation ID or class name. Before clicking `Close` or `关闭`, prove that the control belongs to the intended popup or overlay; never click it when it belongs to the target window's title bar.
+
+After every dismiss action, verify both postconditions:
+
+1. The intended popup or overlay is gone.
+2. The target application window still exists and still shows the expected content marker.
+
+Unsafe—this can select the target window's title-bar Close button first:
+
+```python
+buttons = [
+    item
+    for item in state.elements
+    if item.role == "button"
+    and item.name in {"关闭", "Close", "明白", "Got it"}
+]
+computer.click(window, element=state.element(buttons[0].element_index))
+```
+
+Safer—identify the overlay first, then query only its descendants:
+
+```python
+overlay = state.find(
+    role="pane",
+    name="Welcome to Microsoft Edge",
+    exact=True,
+)
+dismiss = [
+    item
+    for item in state.descendants(
+        overlay,
+        role="button",
+        enabled=True,
+        visible=True,
+    )
+    if item.name in {"明白", "Got it", "以后再说", "Not now"}
+    and item.class_name != "EdgeWindowsCaptionButton"
+    and not any(
+        ancestor.role in {"titlebar", "menu", "toolbar", "tab", "tabitem"}
+        for ancestor in state.ancestors(item.element_index)
+        if ancestor.element_index != overlay.element_index
+    )
+]
+if len(dismiss) != 1:
+    raise RuntimeError(
+        f"expected one overlay dismiss button, found {len(dismiss)}"
+    )
+
+computer.click(
+    window,
+    element=state.element(dismiss[0].element_index),
+)
+```
+
 ## Select and act
 
 Prefer a unique semantic selector:
@@ -191,10 +267,11 @@ task-specific filtered element projection only when extra metadata is required.
 
 On any action failure or timeout:
 
-1. Inspect `status`, `error`, `completed_action_count`, and `partial_effects`.
-2. Run a new cell that observes the window.
-3. Resolve a new element reference from the new snapshot.
-4. Continue only the unfinished portion.
+1. Inspect `status`, `error`, `completed_action_count`, `partial_effects`, and `diagnostics.event_excerpt`.
+2. Open only the ArtifactRefs relevant to the question being investigated.
+3. If the bounded excerpt is insufficient, inspect the canonical JSONL segment or segments named by `diagnostics.log_ref`.
+4. Observe the current desktop state when the evidence does not establish that the prior state is still valid.
+5. Form and test the smallest next hypothesis, then continue only the unfinished portion.
 
 Catch `ADHActionError` only when the workflow has an explicit alternate path.
 Do not catch it merely to report success or repeat the same action.

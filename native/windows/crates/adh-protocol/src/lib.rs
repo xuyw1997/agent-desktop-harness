@@ -39,9 +39,9 @@ pub use execution::{
     WorkerCellRequest, WorkerChildRequest, WorkerChildResult,
 };
 pub use observation::{
-    AppRef, ArtifactRef, ArtifactType, CoordinateSpace, DesktopObservation, DesktopRegion,
-    DisplayRef, LaunchResult, Observation, Platform, Point, Rect, ScreenInfo, SessionInfo,
-    SessionStatus, WindowId, WindowRef,
+    AppRef, ArtifactRef, ArtifactType, CaptureScope, CoordinateSpace, DesktopObservation,
+    DesktopRegion, DisplayRef, LaunchResult, Observation, Platform, Point, Rect, ScreenInfo,
+    SessionInfo, SessionStatus, WindowId, WindowRef,
 };
 pub use response::ResponseEnvelope;
 pub use session::{

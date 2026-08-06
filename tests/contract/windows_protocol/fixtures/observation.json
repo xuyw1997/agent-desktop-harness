@@ -2,6 +2,8 @@
   "session_id": "s_001",
   "snapshot_id": "snap_000123",
   "platform": "windows",
+  "capture_scope": "window",
+  "capture_failures": [],
   "window": {"app": "notepad.exe", "id": 5678, "title": "Untitled - Notepad", "pid": 1234},
   "screen": {
     "coordinate_space": "window_screenshot",

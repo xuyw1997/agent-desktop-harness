@@ -96,9 +96,10 @@ instead of continuing with fragile desktop coordinates.
 delivery, explicit tree verification, and screenshot verification remain
 unavailable in this release.
 
-After the first `stale_element` from a transient control, take one fresh
-screenshot and switch to an observation-guarded point instead of looping the
-same semantic action:
+`stale_element` means that the old `ElementRef` can no longer be used. It does
+not identify the cause or prescribe semantic versus coordinate interaction.
+If current evidence supports a point interaction, bind it to a fresh screenshot
+with an observation guard:
 
 ```python
 computer.focus_window(window)
@@ -158,8 +159,10 @@ Create an `ElementRef` with either:
 
 ```python
 state.element(index)
-state.find(role=None, name=None, value=None, contains=None,
+state.find(role=None, name=None, value=None, automation_id=None,
+           class_name=None, contains=None,
            enabled=None, visible=True, exact=True)
+state.element_details(element)
 ```
 
 For an observation-guarded coordinate fallback, use
@@ -169,12 +172,15 @@ window screenshot, and never relocate by role or name. They raise
 `element_bounds_unavailable` when the coordinate cannot be derived safely.
 
 `find` must match exactly one element. Zero matches raise `selector_not_found`;
-multiple matches raise `ambiguous_selector`. Inspect `state.elements` and refine
-the selector instead of choosing an arbitrary candidate.
+multiple matches raise `ambiguous_selector` with a bounded candidate projection
+containing automation/class identity, hierarchy, bounds, and states. Refine the
+selector instead of choosing an arbitrary candidate. Use
+`state.element_details(element)` only when one captured element needs fuller
+metadata.
 
 ## MCP tools
 
-ADH exposes only seven MCP tools:
+ADH exposes only eight MCP tools:
 
 - `start_session({})`
 - `run_python({code, session_id?, timeout_ms?})`
@@ -183,6 +189,7 @@ ADH exposes only seven MCP tools:
 - `init_rpa({out, name})`
 - `validate_rpa({path, variables?, output_dir?, output_root?, task?, include_tags?, exclude_tags?})`
 - `run_rpa({path, variables?, output_dir?, output_root?, task?, include_tags?, exclude_tags?})`
+- `read_log_events({path, execution_id?, event_id?, parent_event_id?, cursor?, limit?})`
 
 `start_session` is optional. Without `session_id`, `run_python` reuses the
 connection-default session or creates one when none is live.
@@ -191,8 +198,9 @@ connection-default session or creates one when none is live.
 The destination must be absent or empty; it never overwrites agent source or
 generates business steps. `validate_rpa` and `run_rpa` likewise share their
 implementation and structured results with the corresponding CLI commands.
-For a focused debug run, pass the same optional `task`, `include_tags`, and
-`exclude_tags` selection to validation and execution. `include_tags` and
+When explicit validation is useful, pass the same optional `task`, `include_tags`, and
+`exclude_tags` selection that the focused execution will use. Do not add a separate
+validation call mechanically before every run because `run_rpa` validates internally. `include_tags` and
 `exclude_tags` are arrays of Robot tag expressions. Results expose the
 normalized effective filters as `selection`.
 
@@ -202,6 +210,11 @@ Each tool returns compact JSON in a text content block; ADH does not duplicate
 the result in `structuredContent`. `run_python` always includes `status` and
 `emitted`. Non-default action counts, partial effects, output, errors,
 truncation metadata, and unreferenced artifacts appear only when relevant.
+Failed or partially completed `run_python` and `run_rpa` calls include
+`diagnostics.event_excerpt`, `diagnostics.artifacts`, and
+`diagnostics.log_ref`. Read them in that order; use the referenced canonical
+JSONL when the bounded unchanged event slice is insufficient. These fields
+provide evidence access and do not diagnose the UI-specific cause.
 
 When a cell creates screenshot artifacts, MCP returns at most the latest
 non-redacted screenshot as an image content block. Windows BMP capture is
@@ -211,14 +224,17 @@ and, when the observation was emitted, snapshot id. If image conversion or
 reading fails, use the returned textual tree fallback and do not retry the same
 artifact path.
 
-`emitted` has a 64 KiB compact UTF-8 budget. Exact duplicate JSON values are
-kept once; oversized whole items are dropped and reported through the emitted
-metadata. If `truncation.emitted_dropped_count` is present, narrow the next
-projection/filter; do not retry the same broad emit.
+`emitted` has a 32 KiB compact UTF-8 budget. Exact duplicate JSON values are
+kept once. When oversized whole items do not fit, the response contains a
+bounded JSON preview and the complete emitted value is stored as a daemon-owned
+JSON Artifact. Use `truncation.complete_output_artifact_id` only when the compact
+projection is insufficient; narrow the next projection/filter instead of
+retrying the same broad emit. `read_log_events` pages unchanged canonical events
+backward from the newest matching event and never summarizes their payloads.
 
 ## CLI-only execution
 
-Use the CLI only when the seven host-managed MCP tools are unavailable and
+Use the CLI only when the eight host-managed MCP tools are unavailable and
 `platform-diagnostics.md` confirms the installed CLI path is appropriate. Its
 execution command names are identical to MCP:
 

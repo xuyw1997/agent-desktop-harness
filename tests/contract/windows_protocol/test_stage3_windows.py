@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from adh.ipc.windows_client import FakeTransport, WindowsPipeClient
 from adh.sdk import Computer, Observation, WindowRef
+from adh.sdk.errors import ADHError
 from adh.sdk.protocol import VersionIdentity, decode_request, encode_json
 
 
@@ -18,6 +21,17 @@ def response(request: Any, result: Any) -> bytes:
         "ok": True,
         "result": result,
         "error": None,
+    })
+
+
+def error_response(request: Any, error: dict[str, object]) -> bytes:
+    return encode_json({
+        "id": request.id,
+        "adh_version": IDENTITY.adh_version,
+        "runtime_id": IDENTITY.runtime_id,
+        "ok": False,
+        "result": None,
+        "error": error,
     })
 
 
@@ -58,6 +72,19 @@ def observation(include_screenshot: bool, include_tree: bool) -> dict[str, objec
         "session_id": "session-stage3",
         "snapshot_id": "snapshot-stage3",
         "platform": "windows",
+        "capture_scope": "window",
+        "capture_failures": (
+            [
+                {
+                    "attempt": 1,
+                    "stage": "build_updated_cache",
+                    "message": "transient provider cache failure (0x80004005)",
+                    "hresult": "0x80004005",
+                }
+            ]
+            if include_tree
+            else []
+        ),
         "window": window(),
         "screen": {
             "coordinate_space": "window_screenshot",
@@ -162,6 +189,7 @@ def test_stage3_observe_supports_all_four_artifact_flag_combinations() -> None:
         )
         observations[(screenshot, tree)] = observed
         assert (observed.screen is not None) is screenshot
+        assert observed.capture_scope == "window"
         assert (observed.tree is not None) is tree
         assert any(item.kind == "image" for item in observed.artifacts) is screenshot
         assert any(item.kind == "tree" for item in observed.artifacts) is tree
@@ -189,3 +217,48 @@ def test_stage3_observe_supports_all_four_artifact_flag_combinations() -> None:
     assert tree_only.elements == screenshot_and_tree.elements
     assert tree_only.structure_stable == screenshot_and_tree.structure_stable
     assert tree_only.capture_attempts == screenshot_and_tree.capture_attempts
+    assert tree_only.capture_failures[0]["attempt"] == 1
+
+
+def test_stage3_observe_preserves_bounded_uia_provider_failure_facts() -> None:
+    def handler(raw: bytes, timeout_ms: int) -> bytes:
+        del timeout_ms
+        request = decode_request(raw)
+        return error_response(request, {
+            "code": "uia_observation_provider_failed",
+            "message": "UIA provider/cache capture failed after 2 attempt(s)",
+            "recovery": "observe_again",
+            "retryable": True,
+            "details": {
+                "capture_attempts": 2,
+                "provider_failures": [
+                    {
+                        "attempt": 1,
+                        "stage": "build_updated_cache",
+                        "message": "Malformed Cacheresponse pTreeStructure String (0x80004005)",
+                        "hresult": "0x80004005",
+                    },
+                    {
+                        "attempt": 2,
+                        "stage": "walk_cached_tree",
+                        "message": "provider cache traversal failed (0x80004005)",
+                        "hresult": "0x80004005",
+                    },
+                ],
+            },
+        })
+
+    computer = Computer(
+        WindowsPipeClient(FakeTransport(handler), IDENTITY),
+        "session-stage3",
+    )
+
+    with pytest.raises(ADHError) as raised:
+        computer.observe(WindowRef(**window()))
+
+    assert raised.value.info.code == "uia_observation_provider_failed"
+    assert raised.value.info.retryable is True
+    assert raised.value.info.details["capture_attempts"] == 2
+    failures = raised.value.info.details["provider_failures"]
+    assert isinstance(failures, list)
+    assert failures[0]["hresult"] == "0x80004005"

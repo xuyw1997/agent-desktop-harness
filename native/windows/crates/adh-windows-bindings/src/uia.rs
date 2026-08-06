@@ -1,4 +1,4 @@
-use std::io;
+use std::{fmt, io};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
@@ -33,9 +33,62 @@ use crate::{screen_rect_to_screenshot, NativeRect, PixelRect};
 
 const MAX_NODES: usize = 10_000;
 // Leave room for observation identity, artifact metadata, and JSON escaping
-// inside the worker's 64 KiB emitted-result budget.
+// inside the worker's 32 KiB emitted-result budget.
 const MAX_COMPACT_TEXT_BYTES: usize = 48 * 1024;
 const MAX_CAPTURE_ATTEMPTS: u32 = 3;
+const MAX_PROVIDER_RETRIES: u32 = 1;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UiCaptureFailure {
+    pub attempt: u32,
+    pub stage: String,
+    pub message: String,
+    pub hresult: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct UiTreeError {
+    pub capture_attempts: u32,
+    pub failures: Vec<UiCaptureFailure>,
+}
+
+impl UiTreeError {
+    fn initialization(stage: &str, error: io::Error) -> Self {
+        Self {
+            capture_attempts: 0,
+            failures: vec![capture_failure(0, stage, error)],
+        }
+    }
+}
+
+impl fmt::Display for UiTreeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let message = self
+            .failures
+            .last()
+            .map(|failure| failure.message.as_str())
+            .unwrap_or("UIA tree capture failed");
+        write!(
+            formatter,
+            "UIA provider/cache capture failed after {} attempt(s): {message}",
+            self.capture_attempts
+        )
+    }
+}
+
+impl std::error::Error for UiTreeError {}
+
+#[derive(Debug)]
+struct ProviderAttemptError {
+    stage: &'static str,
+    error: io::Error,
+}
+
+impl ProviderAttemptError {
+    fn new(stage: &'static str, error: io::Error) -> Self {
+        Self { stage, error }
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UiSecondaryAction {
@@ -69,70 +122,112 @@ pub struct UiTree {
     pub text_truncated: bool,
     pub structure_stable: bool,
     pub capture_attempts: u32,
+    pub capture_failures: Vec<UiCaptureFailure>,
 }
 
 pub fn read_control_tree(
     hwnd: isize,
     window_bounds: NativeRect,
     include_actions: bool,
-) -> io::Result<UiTree> {
-    let _com = ComApartment::initialize()?;
+) -> Result<UiTree, UiTreeError> {
+    let _com = ComApartment::initialize()
+        .map_err(|error| UiTreeError::initialization("initialize_com", error))?;
     // SAFETY: COM is initialized and the class/interface pairing is documented.
     let automation: IUIAutomation = unsafe {
-        CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).map_err(windows_error)?
+        CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+            .map_err(windows_error)
+            .map_err(|error| UiTreeError::initialization("create_automation", error))?
     };
     // SAFETY: hwnd is a current window handle.
     let root = unsafe {
         automation
             .ElementFromHandle(HWND(hwnd as *mut _))
-            .map_err(windows_error)?
+            .map_err(windows_error)
+            .map_err(|error| UiTreeError::initialization("element_from_handle", error))?
     };
     // A true condition is the Raw View condition. Build the complete subtree and
     // all properties in one cache request so a returned tree never combines live
     // per-node property reads from different moments.
-    let condition = unsafe { automation.CreateTrueCondition().map_err(windows_error)? };
-    let cache = unsafe { automation.CreateCacheRequest().map_err(windows_error)? };
-    unsafe {
-        cache
-            .SetTreeScope(TreeScope_Subtree)
-            .map_err(windows_error)?;
-        cache.SetTreeFilter(&condition).map_err(windows_error)?;
-        for property in [
-            UIA_ControlTypePropertyId,
-            UIA_NamePropertyId,
-            UIA_AutomationIdPropertyId,
-            UIA_ClassNamePropertyId,
-            UIA_BoundingRectanglePropertyId,
-            UIA_IsEnabledPropertyId,
-            UIA_IsOffscreenPropertyId,
-            UIA_IsKeyboardFocusablePropertyId,
-            UIA_HasKeyboardFocusPropertyId,
-        ] {
-            cache.AddProperty(property).map_err(windows_error)?;
-        }
-        cache
-            .AddPattern(UIA_ValuePatternId)
-            .map_err(windows_error)?;
-        cache.AddPattern(UIA_TextPatternId).map_err(windows_error)?;
-        if include_actions {
-            for pattern in [
-                UIA_InvokePatternId,
-                UIA_TogglePatternId,
-                UIA_ExpandCollapsePatternId,
-                UIA_SelectionItemPatternId,
+    let condition = unsafe { automation.CreateTrueCondition().map_err(windows_error) }
+        .map_err(|error| UiTreeError::initialization("create_true_condition", error))?;
+    let cache = unsafe { automation.CreateCacheRequest().map_err(windows_error) }
+        .map_err(|error| UiTreeError::initialization("create_cache_request", error))?;
+    let configure_cache = (|| -> io::Result<()> {
+        unsafe {
+            cache
+                .SetTreeScope(TreeScope_Subtree)
+                .map_err(windows_error)?;
+            cache.SetTreeFilter(&condition).map_err(windows_error)?;
+            for property in [
+                UIA_ControlTypePropertyId,
+                UIA_NamePropertyId,
+                UIA_AutomationIdPropertyId,
+                UIA_ClassNamePropertyId,
+                UIA_BoundingRectanglePropertyId,
+                UIA_IsEnabledPropertyId,
+                UIA_IsOffscreenPropertyId,
+                UIA_IsKeyboardFocusablePropertyId,
+                UIA_HasKeyboardFocusPropertyId,
             ] {
-                cache.AddPattern(pattern).map_err(windows_error)?;
+                cache.AddProperty(property).map_err(windows_error)?;
+            }
+            cache
+                .AddPattern(UIA_ValuePatternId)
+                .map_err(windows_error)?;
+            cache.AddPattern(UIA_TextPatternId).map_err(windows_error)?;
+            if include_actions {
+                for pattern in [
+                    UIA_InvokePatternId,
+                    UIA_TogglePatternId,
+                    UIA_ExpandCollapsePatternId,
+                    UIA_SelectionItemPatternId,
+                ] {
+                    cache.AddPattern(pattern).map_err(windows_error)?;
+                }
             }
         }
-    }
+        Ok(())
+    })();
+    configure_cache
+        .map_err(|error| UiTreeError::initialization("configure_cache_request", error))?;
 
+    capture_stable_tree(|| {
+        let cached_root = unsafe { root.BuildUpdatedCache(&cache).map_err(windows_error) }
+            .map_err(|error| ProviderAttemptError::new("build_updated_cache", error))?;
+        cached_tree(&cached_root, window_bounds, include_actions)
+            .map_err(|error| ProviderAttemptError::new("walk_cached_tree", error))
+    })
+}
+
+fn capture_stable_tree(
+    mut capture: impl FnMut() -> Result<UiTree, ProviderAttemptError>,
+) -> Result<UiTree, UiTreeError> {
     let mut previous_fingerprint = None;
     let mut latest = None;
-    for attempt in 1..=MAX_CAPTURE_ATTEMPTS {
-        let cached_root = unsafe { root.BuildUpdatedCache(&cache).map_err(windows_error)? };
-        let mut tree = cached_tree(&cached_root, window_bounds, include_actions)?;
+    let mut capture_failures = Vec::new();
+    let mut total_attempts = 0;
+    let mut successful_attempts = 0;
+    while successful_attempts < MAX_CAPTURE_ATTEMPTS
+        && total_attempts < MAX_CAPTURE_ATTEMPTS + MAX_PROVIDER_RETRIES
+    {
+        total_attempts += 1;
+        let mut tree = match capture() {
+            Ok(tree) => tree,
+            Err(error) => {
+                capture_failures.push(capture_failure(total_attempts, error.stage, error.error));
+                if capture_failures.len() as u32 > MAX_PROVIDER_RETRIES {
+                    return Err(UiTreeError {
+                        capture_attempts: total_attempts,
+                        failures: capture_failures,
+                    });
+                }
+                continue;
+            }
+        };
+        successful_attempts += 1;
         let fingerprint = structural_fingerprint(&tree.elements);
-        tree.capture_attempts = attempt;
+        tree.capture_attempts = total_attempts;
+        tree.capture_failures.clone_from(&capture_failures);
         tree.structure_stable = previous_fingerprint.as_ref() == Some(&fingerprint);
         if tree.structure_stable {
             return Ok(tree);
@@ -140,7 +235,29 @@ pub fn read_control_tree(
         previous_fingerprint = Some(fingerprint);
         latest = Some(tree);
     }
-    Ok(latest.expect("at least one UIA capture attempt"))
+    latest.ok_or(UiTreeError {
+        capture_attempts: total_attempts,
+        failures: capture_failures,
+    })
+}
+
+fn capture_failure(attempt: u32, stage: &str, error: io::Error) -> UiCaptureFailure {
+    let message = error.to_string();
+    UiCaptureFailure {
+        attempt,
+        stage: stage.to_owned(),
+        hresult: hresult_from_message(&message),
+        message,
+    }
+}
+
+fn hresult_from_message(message: &str) -> Option<String> {
+    let start = message.rfind("0x")?;
+    let value = message[start..]
+        .chars()
+        .take_while(|character| character.is_ascii_hexdigit() || *character == 'x')
+        .collect::<String>();
+    (value.len() == 10).then(|| value.to_ascii_lowercase())
 }
 
 struct WalkState {
@@ -173,6 +290,7 @@ fn cached_tree(
         text_truncated: state.text_truncated,
         structure_stable: false,
         capture_attempts: 0,
+        capture_failures: Vec::new(),
     })
 }
 
@@ -496,14 +614,18 @@ fn windows_error(error: windows::core::Error) -> io::Error {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+    use std::io;
+
     use windows::Win32::UI::Accessibility::{
         UIA_ButtonControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
         UIA_ScrollBarControlTypeId,
     };
 
     use super::{
-        append_compact_with_limit, node_limit_reached, read_control_tree, role_for,
-        structural_fingerprint, UiElement, MAX_NODES,
+        append_compact_with_limit, capture_stable_tree, hresult_from_message, node_limit_reached,
+        read_control_tree, role_for, structural_fingerprint, ProviderAttemptError, UiElement,
+        UiTree, MAX_NODES,
     };
     use crate::NativeRect;
 
@@ -622,5 +744,122 @@ mod tests {
             false,
         )
         .is_err());
+    }
+
+    fn test_tree(name: &str) -> UiTree {
+        UiTree {
+            compact_text: format!("[0] window {name}\n"),
+            elements: vec![UiElement {
+                index: 0,
+                parent_index: None,
+                depth: 0,
+                role: "window".into(),
+                name: Some(name.into()),
+                value: None,
+                automation_id: None,
+                class_name: None,
+                bounds: None,
+                enabled: true,
+                visible: true,
+                keyboard_focusable: false,
+                focused: false,
+                actions: Vec::new(),
+            }],
+            raw_node_count: 1,
+            text_truncated: false,
+            structure_stable: false,
+            capture_attempts: 0,
+            capture_failures: Vec::new(),
+        }
+    }
+
+    fn chromium_shaped_tree(node_count: usize) -> UiTree {
+        let elements = (0..node_count)
+            .map(|index| UiElement {
+                index: index as u64,
+                parent_index: (index > 0).then(|| ((index - 1) / 8) as u64),
+                depth: if index == 0 { 0 } else { 1 },
+                role: if index == 0 { "window" } else { "pane" }.into(),
+                name: Some(format!("Chromium node {index}")),
+                value: None,
+                automation_id: Some(format!("node-{index}")),
+                class_name: Some("Chrome_RenderWidgetHostHWND".into()),
+                bounds: None,
+                enabled: true,
+                visible: true,
+                keyboard_focusable: false,
+                focused: false,
+                actions: Vec::new(),
+            })
+            .collect::<Vec<_>>();
+        UiTree {
+            compact_text: "[0] window Chromium\n".into(),
+            raw_node_count: elements.len() as u64,
+            elements,
+            text_truncated: true,
+            structure_stable: false,
+            capture_attempts: 0,
+            capture_failures: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn large_chromium_shaped_tree_stabilizes_without_unbounded_capture() {
+        let tree = chromium_shaped_tree(5_000);
+        let mut captures = VecDeque::from([Ok(tree.clone()), Ok(tree)]);
+
+        let observed = capture_stable_tree(|| captures.pop_front().expect("capture result"))
+            .expect("large stable tree should succeed");
+
+        assert!(observed.structure_stable);
+        assert_eq!(observed.capture_attempts, 2);
+        assert_eq!(observed.elements.len(), 5_000);
+        assert!(captures.is_empty());
+    }
+
+    #[test]
+    fn provider_cache_failure_is_retried_once_and_retained_on_success() {
+        let mut results = VecDeque::from([
+            Err(ProviderAttemptError::new(
+                "walk_cached_tree",
+                io::Error::other("Malformed Cacheresponse pTreeStructure String (0x80004005)"),
+            )),
+            Ok(test_tree("Stable")),
+            Ok(test_tree("Stable")),
+        ]);
+
+        let tree = capture_stable_tree(|| results.pop_front().expect("capture result"))
+            .expect("retry should recover");
+
+        assert!(tree.structure_stable);
+        assert_eq!(tree.capture_attempts, 3);
+        assert_eq!(tree.capture_failures.len(), 1);
+        assert_eq!(tree.capture_failures[0].attempt, 1);
+        assert_eq!(
+            tree.capture_failures[0].hresult.as_deref(),
+            Some("0x80004005")
+        );
+    }
+
+    #[test]
+    fn second_provider_cache_failure_returns_structured_attempt_history() {
+        let mut results = VecDeque::from([
+            Err(ProviderAttemptError::new(
+                "build_updated_cache",
+                io::Error::other("first provider failure (0x80004005)"),
+            )),
+            Err(ProviderAttemptError::new(
+                "walk_cached_tree",
+                io::Error::other("second provider failure (0x80004005)"),
+            )),
+        ]);
+
+        let error = capture_stable_tree(|| results.pop_front().expect("capture result"))
+            .expect_err("only one provider retry is allowed");
+
+        assert_eq!(error.capture_attempts, 2);
+        assert_eq!(error.failures.len(), 2);
+        assert_eq!(error.failures[1].stage, "walk_cached_tree");
+        assert_eq!(hresult_from_message("no HRESULT"), None);
     }
 }

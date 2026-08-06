@@ -4,8 +4,8 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use adh_protocol::{
-    CloseSessionResult, CloseSessionStatus, ErrorInfo, LeaseOwner, Platform, ResetResult,
-    ResetStatus, SessionInfo, SessionLeaseResult, SessionStatus,
+    CloseSessionResult, CloseSessionStatus, EntryAdapter, ErrorInfo, LeaseOwner, Platform,
+    ResetResult, ResetStatus, SessionInfo, SessionLeaseResult, SessionStatus,
 };
 
 use crate::python_capability::{CapabilityBinding, PythonCapabilityRegistry};
@@ -22,6 +22,15 @@ pub struct PythonCellLease {
 pub struct PythonCellProgress {
     pub completed_action_count: u64,
     pub child_event_ids: Vec<String>,
+    pub start_event_id: Option<String>,
+    pub entry_adapter: Option<EntryAdapter>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PythonCellEventContext {
+    pub cell_id: String,
+    pub start_event_id: Option<String>,
+    pub entry_adapter: Option<EntryAdapter>,
 }
 
 struct SessionRecord {
@@ -225,6 +234,44 @@ impl PythonSessionRegistry {
         Ok(())
     }
 
+    pub fn record_cell_start(
+        &self,
+        lease: &PythonCellLease,
+        event_id: String,
+        entry_adapter: EntryAdapter,
+    ) -> Result<(), ErrorInfo> {
+        let mut sessions = self.sessions.lock().map_err(lock_error)?;
+        let record = sessions
+            .get_mut(&lease.session_id)
+            .ok_or_else(|| session_not_found(&lease.session_id))?;
+        match &record.active_cell {
+            Some(active) if active == lease => {
+                record.active_cell_progress.start_event_id = Some(event_id);
+                record.active_cell_progress.entry_adapter = Some(entry_adapter);
+                Ok(())
+            }
+            _ => Err(capability_denied()),
+        }
+    }
+
+    pub fn active_cell_event_context(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<PythonCellEventContext>, ErrorInfo> {
+        let sessions = self.sessions.lock().map_err(lock_error)?;
+        let record = sessions
+            .get(session_id)
+            .ok_or_else(|| session_not_found(session_id))?;
+        Ok(record
+            .active_cell
+            .as_ref()
+            .map(|active| PythonCellEventContext {
+                cell_id: active.cell_id.clone(),
+                start_event_id: record.active_cell_progress.start_event_id.clone(),
+                entry_adapter: record.active_cell_progress.entry_adapter,
+            }))
+    }
+
     pub fn cell_progress(&self, lease: &PythonCellLease) -> Result<PythonCellProgress, ErrorInfo> {
         let sessions = self.sessions.lock().map_err(lock_error)?;
         let record = sessions
@@ -417,7 +464,7 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, i64, i64) {
 
 #[cfg(test)]
 mod tests {
-    use adh_protocol::LeaseOwner;
+    use adh_protocol::{EntryAdapter, LeaseOwner};
 
     use super::PythonSessionRegistry;
 
@@ -512,6 +559,30 @@ mod tests {
         assert_eq!(progress.child_event_ids, ["event_1", "event_2"]);
         registry.finish_cell(&cell).unwrap();
         assert!(registry.cell_progress(&cell).is_err());
+    }
+
+    #[test]
+    fn active_cell_exposes_only_canonical_event_correlation() {
+        let registry = PythonSessionRegistry::new();
+        let session = registry.create().unwrap();
+        let cell = registry.begin_cell(&session.session_id).unwrap();
+        registry
+            .record_cell_start(&cell, "cell-start-event".into(), EntryAdapter::Mcp)
+            .unwrap();
+
+        let context = registry
+            .active_cell_event_context(&session.session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(context.cell_id, cell.cell_id);
+        assert_eq!(context.start_event_id.as_deref(), Some("cell-start-event"));
+        assert_eq!(context.entry_adapter, Some(EntryAdapter::Mcp));
+
+        registry.finish_cell(&cell).unwrap();
+        assert!(registry
+            .active_cell_event_context(&session.session_id)
+            .unwrap()
+            .is_none());
     }
 
     #[test]

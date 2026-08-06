@@ -197,12 +197,25 @@ def test_agent_skill_is_release_ready() -> None:
     assert "do not wait until the source image is already visible" in skill
     assert "`launched.windows[0]` by position alone" in skill
     assert "This is a general rule for every desktop application" in skill
+    assert "Prefer the host shell, filesystem/network APIs, or ordinary code" in skill
+    assert "cross into ADH only at the visible-UI boundary" in skill
+    assert "classify it as either a separate `WindowRef` or an in-window overlay" in skill
+    assert "Never dismiss from a broad candidate list" in skill
+    assert "solely from the label `Close` / `关闭`" in skill
     assert "establish one execution-environment contract" in skill
     assert "Do not silently substitute an equivalent application" in skill
     assert (
         "one execution-environment contract before exploration and keep it unchanged "
         "through debugging and final execution"
     ) in skill
+    assert "The first `run_rpa` must select exactly one smallest agent-authored Robot Task" in skill
+    assert "Interactive `run_python` exploration is provisional evidence" in skill
+    assert "If the same stage makes no material progress twice" in skill
+    assert "A new `run_python` Observation describes the current desktop" in skill
+    assert "Retry only bounded, side-effect-free state probes" in skill
+    assert "never a click, refresh, navigation, submission, file write" in skill
+    assert "preserve the original `${message}` and stage" in skill
+    assert "close only resources the RPA created or explicitly owns" in skill
     assert not (skill_root / "agents/openai.yaml").exists()
     basic_workflows = (skill_root / "references/basic-workflows.md").read_text(
         encoding="utf-8"
@@ -210,16 +223,28 @@ def test_agent_skill_is_release_ready() -> None:
     assert "candidate evidence, not as proof of target identity" in basic_workflows
     assert "### Application foreground gate" in basic_workflows
     assert "Apply this gate to every GUI application" in basic_workflows
+    assert "### Popup and overlay selector safety" in basic_workflows
+    assert "Never use one generic dismiss-button selector for both classes" in basic_workflows
+    assert "Search only that container's descendants" in basic_workflows
+    assert "title-bar Close button first" in basic_workflows
+    assert "state.descendants(" in basic_workflows
+    assert "item.class_name != \"EdgeWindowsCaptionButton\"" in basic_workflows
+    assert "The target application window still exists" in basic_workflows
     assert 'window = launched.windows[0]' not in basic_workflows
     rpa_authoring = (skill_root / "references/rpa-authoring.md").read_text(
         encoding="utf-8"
     )
     assert "Before discovery, app launch, dependency selection" in rpa_authoring
     assert "Every GUI target in an RPA must pass" in rpa_authoring
+    assert "Use separate Robot keywords for a popup represented by its own `WindowRef`" in rpa_authoring
+    assert "then use `Find Descendant`" in rpa_authoring
+    assert "never route both through one generic dismiss helper" in rpa_authoring
     assert "Explore that exact environment" in rpa_authoring
     assert "the library does not choose a default application" in rpa_authoring
-    assert "If the application, identity/session, resource" in rpa_authoring
+    assert "If any contract field changes" in rpa_authoring
     assert "prove one complete image as the first vertical slice" in rpa_authoring
+    assert "Prefer standard Robot libraries, shell commands" in rpa_authoring
+    assert "standard `Process` Library" in rpa_authoring
     assert "use Robot `Export Observation Fixture`" in rpa_authoring
     assert "Loaded fixture data is inert historical JSON" in rpa_authoring
     assert "diagnostics.source_health.findings" in rpa_authoring
@@ -229,6 +254,15 @@ def test_agent_skill_is_release_ready() -> None:
         "Whether the source uses `Open App` or an existing window, enumerate with "
         "`List Windows`"
     ) in rpa_authoring
+    assert "## Robot vertical-slice gate" in rpa_authoring
+    assert "it cannot replace a successful Robot execution" in rpa_authoring
+    assert "## Failure evidence and iteration" in rpa_authoring
+    assert "If the same isolated stage makes no material progress twice" in rpa_authoring
+    assert "## Error transparency and retry boundaries" in rpa_authoring
+    assert "Use `Wait Until Keyword Succeeds` only around" in rpa_authoring
+    assert "fail with the original `${message}` plus the stage name" in rpa_authoring
+    assert "Launch visible GUI applications through ADH" in rpa_authoring
+    assert "teardown restores only values changed by this RPA" in rpa_authoring
     subskill = skill_root / "subskills/screenshot-text-extraction/SKILL.md"
     subskill_text = subskill.read_text(encoding="utf-8")
     assert subskill_text.startswith(
@@ -240,7 +274,9 @@ def test_agent_skill_is_release_ready() -> None:
     assert "## Reusable Robot RPA" in subskill_text
     assert "`list_windows` -> `List Windows`" in subskill_text
     assert "复制所有文本" in subskill_text
-    assert 'key="CTRL+V"' in subskill_text
+    assert "Get-Clipboard -Raw" in subskill_text
+    assert "Library    Process" in subskill_text
+    assert "Do not launch Notepad" in subskill_text
     subskill_agent = (
         skill_root / "subskills/screenshot-text-extraction/agents/openai.yaml"
     ).read_text(encoding="utf-8")

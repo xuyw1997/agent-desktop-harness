@@ -105,6 +105,8 @@ def test_export_is_self_contained_and_loads_full_tree_without_live_refs(tmp_path
     assert isinstance(observation, dict)
     assert observation["session_id"] == state.session_id
     assert observation["snapshot_id"] == state.snapshot_id
+    assert observation["capture_scope"] == "window"
+    assert observation["capture_failures"] == []
     assert observation["element_count"] == 2
     assert [item["element_index"] for item in observation["elements"]] == [0, 1]
     artifacts = observation["artifacts"]

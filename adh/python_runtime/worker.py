@@ -20,7 +20,8 @@ from adh.sdk.models import CellRequest, WorkerCapabilityContext
 from adh.sdk.protocol import VersionIdentity, worker_cell_request
 
 MAX_OUTPUT_CHARS = 64 * 1024
-MAX_EMITTED_BYTES = 64 * 1024
+MAX_EMITTED_BYTES = 32 * 1024
+MAX_EMITTED_PREVIEW_CHARS = 2 * 1024
 MAX_FRAME_BYTES = 16 * 1024 * 1024
 
 
@@ -89,6 +90,10 @@ class TrustedWorker:
         emitted_original_bytes = 2
         emitted_dropped_count = 0
         emitted_duplicate_count = 0
+        emitted_preview = None
+        emitted_overflow_artifact_id = None
+        emitted_overflow_artifact_error = None
+        full_emitted: list[dict[str, Any]] = []
         try:
             (
                 emitted,
@@ -97,7 +102,22 @@ class TrustedWorker:
                 emitted_original_bytes,
                 emitted_dropped_count,
                 emitted_duplicate_count,
+                emitted_preview,
+                full_emitted,
             ) = _bounded_emitted(bindings.emitted)
+            if emitted_truncated and active_capability is not None:
+                try:
+                    artifact_result = active_capability.call(
+                        "artifact.write_worker_json",
+                        {"value": full_emitted},
+                    )
+                    artifacts = artifact_result.get("artifacts", [])
+                    if artifacts and isinstance(artifacts[0], dict):
+                        emitted_overflow_artifact_id = artifacts[0].get("id")
+                except Exception as exception:
+                    emitted_overflow_artifact_error = (
+                        f"{type(exception).__name__}: {exception}"
+                    )[:512]
         except SerializationError as exception:
             status = "error"
             emitted = []
@@ -128,6 +148,9 @@ class TrustedWorker:
             "emitted_dropped_count": emitted_dropped_count,
             "emitted_duplicate_count": emitted_duplicate_count,
             "emitted_limit_bytes": MAX_EMITTED_BYTES,
+            "emitted_preview": emitted_preview,
+            "emitted_overflow_artifact_id": emitted_overflow_artifact_id,
+            "emitted_overflow_artifact_error": emitted_overflow_artifact_error,
             "stdout": stdout_value,
             "stderr": stderr_value,
             "stdout_truncated": stdout_truncated,
@@ -159,7 +182,7 @@ def _compact_json_bytes(value: Any, *, canonical: bool = False) -> bytes:
 
 def _bounded_emitted(
     values: tuple[dict[str, Any], ...],
-) -> tuple[list[dict[str, Any]], bool, int, int, int, int]:
+) -> tuple[list[dict[str, Any]], bool, int, int, int, int, str | None, list[dict[str, Any]]]:
     serialized = ensure_json_value(list(values))
     original_bytes = len(_compact_json_bytes(serialized))
     unique: list[dict[str, Any]] = []
@@ -184,13 +207,21 @@ def _bounded_emitted(
             used += added
         else:
             dropped_count += 1
+    truncated = dropped_count > 0
+    preview = (
+        _compact_json_bytes(serialized).decode("utf-8")[:MAX_EMITTED_PREVIEW_CHARS]
+        if truncated
+        else None
+    )
     return (
         kept,
-        dropped_count > 0,
+        truncated,
         used,
         original_bytes,
         dropped_count,
         duplicate_count,
+        preview,
+        serialized,
     )
 
 

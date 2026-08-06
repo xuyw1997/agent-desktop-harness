@@ -11,6 +11,7 @@ WindowId: TypeAlias = str | int
 EntryAdapter: TypeAlias = Literal["cli", "mcp"]
 CellStatus: TypeAlias = Literal["ok", "error", "timeout"]
 LeaseOwner: TypeAlias = Literal["sdk", "robot"]
+CaptureScope: TypeAlias = Literal["window", "display"]
 
 
 def _json_value(value: Any) -> JSONValue:
@@ -109,9 +110,12 @@ class DesktopObservation(ModelMixin):
     display: DisplayRef
     screen: ScreenInfo
     artifacts: tuple[ArtifactRef, ...]
+    capture_scope: CaptureScope = "display"
+    foreground_window: WindowRef | None = None
 
     def __post_init__(self) -> None:
         _require_literal("platform", self.platform, ("windows", "macos"))
+        _require_literal("capture_scope", self.capture_scope, ("display",))
         if self.screen.coordinate_space != "display_screenshot":
             raise ValueError("desktop observation requires display_screenshot coordinates")
 
@@ -257,9 +261,12 @@ class Observation(ModelMixin):
     artifacts: tuple[ArtifactRef, ...]
     structure_stable: bool | None = None
     capture_attempts: int = 0
+    capture_scope: CaptureScope = "window"
+    capture_failures: tuple[dict[str, JSONValue], ...] = ()
 
     def __post_init__(self) -> None:
         _require_literal("platform", self.platform, ("windows", "macos"))
+        _require_literal("capture_scope", self.capture_scope, ("window",))
         if self.element_count < 0 or self.raw_node_count < 0:
             raise ValueError("observation counts cannot be negative")
         if self.capture_attempts < 0:
@@ -345,6 +352,51 @@ class Observation(ModelMixin):
             current = self.parent(current.element_index)
         return tuple(result)
 
+    def candidate_details(
+        self,
+        element: ElementRef | int,
+        *,
+        ancestor_limit: int = 4,
+    ) -> dict[str, JSONValue]:
+        """Return compact selector evidence without expanding the whole Observation."""
+        if isinstance(ancestor_limit, bool) or ancestor_limit < 0:
+            raise ValueError("ancestor_limit must be a non-negative integer")
+        item = self.element_summary(element)
+        all_ancestors = self.ancestors(item.element_index)
+        ancestors = all_ancestors[:ancestor_limit]
+        return {
+            "element_index": item.element_index,
+            "role": item.role,
+            "name": item.name,
+            "value": item.value,
+            "automation_id": item.automation_id,
+            "class_name": item.class_name,
+            "parent_index": item.parent_index,
+            "depth": item.depth,
+            "bounds": None if item.bounds is None else item.bounds.model_dump(mode="json"),
+            "states": list(item.states),
+            "ancestors": [
+                {
+                    "element_index": ancestor.element_index,
+                    "role": ancestor.role,
+                    "name": ancestor.name,
+                    "automation_id": ancestor.automation_id,
+                    "class_name": ancestor.class_name,
+                }
+                for ancestor in ancestors
+            ],
+            "ancestors_truncated": len(all_ancestors) > ancestor_limit,
+        }
+
+    def element_details(self, element: ElementRef | int) -> dict[str, JSONValue]:
+        """Return the complete captured summary plus bounded ancestry on demand."""
+        item = self.element_summary(element)
+        value = item.model_dump(mode="json")
+        candidate = self.candidate_details(element)
+        value["ancestors"] = candidate["ancestors"]
+        value["ancestors_truncated"] = candidate["ancestors_truncated"]
+        return value
+
     def descendants(
         self,
         element: ElementRef | int,
@@ -352,6 +404,8 @@ class Observation(ModelMixin):
         role: str | None = None,
         name: str | None = None,
         value: str | None = None,
+        automation_id: str | None = None,
+        class_name: str | None = None,
         enabled: bool | None = None,
         visible: bool | None = None,
         exact: bool = True,
@@ -383,6 +437,10 @@ class Observation(ModelMixin):
             if value is not None and not equal(
                 None if item.value is None else str(item.value), value
             ):
+                continue
+            if automation_id is not None and not equal(item.automation_id, automation_id):
+                continue
+            if class_name is not None and not equal(item.class_name, class_name):
                 continue
             if enabled is not None and (("enabled" in item.states) != enabled):
                 continue
@@ -470,6 +528,8 @@ class Observation(ModelMixin):
         role: str | None = None,
         name: str | None = None,
         value: str | None = None,
+        automation_id: str | None = None,
+        class_name: str | None = None,
         contains: str | None = None,
         enabled: bool | None = None,
         visible: bool | None = True,
@@ -489,6 +549,10 @@ class Observation(ModelMixin):
                 continue
             if value is not None and not equal(None if item.value is None else str(item.value), value):
                 continue
+            if automation_id is not None and not equal(item.automation_id, automation_id):
+                continue
+            if class_name is not None and not equal(item.class_name, class_name):
+                continue
             if enabled is not None and (("enabled" in item.states) != enabled):
                 continue
             if visible is not None and (("visible" in item.states) != visible):
@@ -506,7 +570,13 @@ class Observation(ModelMixin):
                 message="No element matched the selector." if not matches else "Multiple elements matched the selector.",
                 recovery="modify_selector",
                 retryable=True,
-                details={"candidate_count": len(matches)},
+                details={
+                    "candidate_count": len(matches),
+                    "candidates": [
+                        self.candidate_details(item.element_index) for item in matches[:8]
+                    ],
+                    "candidates_truncated": len(matches) > 8,
+                },
             ))
         return self.element(matches[0].element_index)
 
@@ -662,6 +732,9 @@ class CellResult(ModelMixin):
     emitted_dropped_count: int
     emitted_duplicate_count: int
     emitted_limit_bytes: int
+    emitted_preview: str | None
+    emitted_overflow_artifact_id: str | None
+    emitted_overflow_artifact_error: str | None
     stdout: str
     stderr: str
     stdout_truncated: bool
@@ -688,6 +761,12 @@ class CellResult(ModelMixin):
             raise ValueError("emitted bytes cannot exceed the result limit")
         if self.emitted_truncated != (self.emitted_dropped_count > 0):
             raise ValueError("emitted_truncated must match emitted_dropped_count")
+        if not self.emitted_truncated and (
+            self.emitted_preview is not None
+            or self.emitted_overflow_artifact_id is not None
+            or self.emitted_overflow_artifact_error is not None
+        ):
+            raise ValueError("emitted overflow metadata requires truncated output")
         if self.status == "ok" and self.partial_effects:
             raise ValueError("successful CellResult cannot report partial_effects")
         if self.partial_effects and (not self.has_side_effects or self.completed_action_count == 0):

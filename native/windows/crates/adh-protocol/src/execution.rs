@@ -150,6 +150,12 @@ pub struct CellResult {
     pub emitted_duplicate_count: u64,
     #[serde(default)]
     pub emitted_limit_bytes: u64,
+    #[serde(default)]
+    pub emitted_preview: Option<String>,
+    #[serde(default)]
+    pub emitted_overflow_artifact_id: Option<String>,
+    #[serde(default)]
+    pub emitted_overflow_artifact_error: Option<String>,
     pub stdout: String,
     pub stderr: String,
     pub stdout_truncated: bool,

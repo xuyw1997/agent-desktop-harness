@@ -39,6 +39,13 @@
 16. `agent-computer-use-windows-codex-integration-resolution.md`
    - Windows Codex 真实任务暴露的 session、MCP、artifact、sandbox 和性能问题及收口合同。
 
+## 专题实施清单
+
+- `agent-computer-use-rpa-debugging-improvement-todo.md`
+  - 当前有效的 RPA 调试效率改进清单，覆盖原始失败事件导航、UIA Observation、capture scope、validator、Skill 调试门槛和真实评测。
+- `agent-computer-use-rpa-ocr-evaluation-todo.md`
+  - 已过时，仅保留早期 OCR 评测和已完成工作的历史记录；后续实施以新的 RPA 调试效率清单为准。
+
 ## 旁路材料
 
 - `../adh-release-scaffold/`
