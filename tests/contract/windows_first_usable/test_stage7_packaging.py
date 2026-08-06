@@ -324,6 +324,9 @@ def test_unsigned_alpha_is_default_and_future_signing_stays_strict() -> None:
     assert "Cargo version does not match" in build
     assert "vswhere.exe" in build
     assert "Microsoft.VisualStudio.Component.VC.Tools.x86.x64" in build
+    assert "vswhere.exe" in verify
+    assert "Microsoft.VisualStudio.Component.VC.Tools.x86.x64" in verify
+    assert "Visual Studio\\18\\BuildTools" not in verify
     assert "$NativeWorkspace" in build
     assert '"skills\\adh"' in build
     repository_build = (ROOT / "scripts/windows/build.ps1").read_text(encoding="utf-8")

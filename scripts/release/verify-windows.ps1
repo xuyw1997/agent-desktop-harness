@@ -12,7 +12,14 @@ try {
 if (-not $PayloadRoot) { $PayloadRoot = Join-Path $RepoRoot "dist\release\windows\x64" }
 $BootstrapPython = Join-Path $RepoRoot ".venv\Scripts\python.exe"
 if (-not (Test-Path -LiteralPath $BootstrapPython)) { throw "repository Python 3.12 is missing: $BootstrapPython" }
-$DumpBin = Get-ChildItem -LiteralPath "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC" -Filter dumpbin.exe -Recurse -File | Where-Object { $_.FullName -match '\\Host[xX]64\\[xX]64\\dumpbin\.exe$' } | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+$VsWhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+if (-not (Test-Path -LiteralPath $VsWhere -PathType Leaf)) {
+    throw "Visual Studio Installer discovery tool is missing: $VsWhere"
+}
+$VsInstallPath = @(& $VsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)[0]
+if (-not $VsInstallPath) { throw "Visual Studio with the x64 C++ build tools is unavailable" }
+$MsvcRoot = Join-Path $VsInstallPath "VC\Tools\MSVC"
+$DumpBin = Get-ChildItem -LiteralPath $MsvcRoot -Filter dumpbin.exe -Recurse -File | Where-Object { $_.FullName -match '\\Host[xX]64\\[xX]64\\dumpbin\.exe$' } | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
 if (-not $DumpBin) { throw "Visual Studio x64 dumpbin.exe is required" }
 
 $ExpectedVersion = ((Get-Content -LiteralPath (Join-Path $RepoRoot "pyproject.toml") | Select-String '^version = "([^"]+)"$').Matches.Groups[1].Value)
