@@ -122,7 +122,7 @@ def probe_mcp_server(executable: Path, *, timeout_seconds: float = 15.0) -> dict
             "params": {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "adh-probe", "version": "0.1.0"},
+                "clientInfo": {"name": "adh-probe", "version": "0.1.1"},
             },
         },
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},

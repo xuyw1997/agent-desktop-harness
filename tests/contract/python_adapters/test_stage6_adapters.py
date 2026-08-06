@@ -446,7 +446,7 @@ def test_mcp_run_python_only_returns_non_default_execution_metadata() -> None:
             "path": r"C:\ADH\artifacts\artifact-emitted.json",
         }],
         "error": {"code": "worker_crashed", "message": "failed"},
-        "adh_version": "0.1.0",
+        "adh_version": "0.1.1",
         "runtime_id": "runtime-test",
         "session_id": "session-test",
         "cell_id": "cell-test",

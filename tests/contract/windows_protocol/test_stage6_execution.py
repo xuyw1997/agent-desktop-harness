@@ -16,7 +16,7 @@ from adh.sdk.models import AppRef, CellRequest, ElementSummary, Observation, Win
 from adh.sdk.protocol import VersionIdentity
 
 
-IDENTITY = VersionIdentity("0.1.0", "runtime-test")
+IDENTITY = VersionIdentity("0.1.1", "runtime-test")
 
 
 class FakeExecutionDaemon:
