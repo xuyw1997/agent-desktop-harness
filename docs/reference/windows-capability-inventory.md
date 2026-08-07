@@ -2,7 +2,7 @@
 
 <!-- generated; do not edit -->
 
-ADH version: `0.1.1`
+ADH version: `0.1.2`
 
 ## Ready methods
 

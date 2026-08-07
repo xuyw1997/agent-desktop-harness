@@ -10,7 +10,7 @@ from adh.sdk.errors import ADHError
 from adh.sdk.protocol import VersionIdentity, decode_request, encode_json
 
 
-IDENTITY = VersionIdentity("0.1.1", "runtime-stage3")
+IDENTITY = VersionIdentity("0.1.2", "runtime-stage3")
 
 
 def response(request: Any, result: Any) -> bytes:
@@ -50,8 +50,8 @@ def observation(include_screenshot: bool, include_tree: bool) -> dict[str, objec
         artifacts.append({
             "id": "artifact_image",
             "kind": "image",
-            "media_type": "image/bmp",
-            "path": r"C:\ADH\artifacts\image.bmp",
+            "media_type": "image/png",
+            "path": r"C:\ADH\artifacts\image.png",
             "size_bytes": 64,
             "sha256": None,
             "redacted": False,

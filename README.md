@@ -319,7 +319,7 @@ adh mcp status --client codex --scope user
 
 # Daemon-owned artifacts
 adh artifact get <artifact-id>
-adh artifact export <artifact-id> --output .\artifact.bmp
+adh artifact export <artifact-id> --output .\artifact.png
 ```
 
 | CLI area | Purpose |

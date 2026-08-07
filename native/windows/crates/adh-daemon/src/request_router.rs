@@ -1131,7 +1131,7 @@ fn observe(state: &DaemonState, request: ObserveRequest, lease: bool) -> Result<
     with_optional_sdk_lease(state, &request.session_id, lease, || {
         cleanup_artifacts(state)?;
         let screenshot = if request.include_screenshot {
-            Some(state.artifacts.allocate("bmp").map_err(artifact_error)?)
+            Some(state.artifacts.allocate("png").map_err(artifact_error)?)
         } else {
             None
         };
@@ -1165,7 +1165,7 @@ fn observe_desktop(
 ) -> Result<Value, ErrorInfo> {
     with_optional_sdk_lease(state, &request.session_id, lease, || {
         cleanup_artifacts(state)?;
-        let (id, path) = state.artifacts.allocate("bmp").map_err(artifact_error)?;
+        let (id, path) = state.artifacts.allocate("png").map_err(artifact_error)?;
         let params = to_value(DriverObserveDesktopRequest {
             display: request.display.clone(),
             screenshot_path: path.to_string_lossy().into_owned(),

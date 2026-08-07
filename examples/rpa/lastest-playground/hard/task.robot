@@ -30,7 +30,7 @@ Complete Drag And Drop
     END
     Text Should Be Visible    ${window}    Exactly 75    timeout=4s
     All Objectives Should Be Done    ${window}    4
-    Save Completion Screenshot    ${window}    drag-and-drop-complete.bmp
+    Save Completion Screenshot    ${window}    drag-and-drop-complete.png
 
 Complete iFrames
     ${window}=    Open Playground Page    iframes    iFrames    IFRAMES
@@ -48,7 +48,7 @@ Complete iFrames
     Click Named Element    ${window}    button    Verify token
     Text Should Be Visible    ${window}    Token verified    timeout=4s
     All Objectives Should Be Done    ${window}    3
-    Save Completion Screenshot    ${window}    iframes-complete.bmp
+    Save Completion Screenshot    ${window}    iframes-complete.png
 
 Complete Shadow DOM
     ${window}=    Open Playground Page    shadow-dom    Shadow DOM    SHADOW DOM
@@ -61,7 +61,7 @@ Complete Shadow DOM
     Shadow Counter Should Be At Least    ${state}    5
     Text Should Be Visible    ${window}    This text lives in the light DOM but renders inside the shadow card.    timeout=4s
     All Objectives Should Be Done    ${window}    2
-    Save Completion Screenshot    ${window}    shadow-dom-complete.bmp
+    Save Completion Screenshot    ${window}    shadow-dom-complete.png
 
 Complete Tricky Selectors
     ${window}=    Open Playground Page    tricky    Tricky Selectors    TRICKY SELECTORS
@@ -78,7 +78,7 @@ Complete Tricky Selectors
     Click Covered Button By Observed Point    ${window}
     Text Should Be Visible    ${window}    Intercepted by an invisible overlay    timeout=4s
     All Objectives Should Be Done    ${window}    5
-    Save Completion Screenshot    ${window}    tricky-selectors-complete.bmp
+    Save Completion Screenshot    ${window}    tricky-selectors-complete.png
 
 *** Keywords ***
 Open Playground Page

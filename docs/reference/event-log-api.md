@@ -18,8 +18,8 @@ Agent 和 RPA diagnostics 只能把本文定义的 canonical JSONL 作为动作�
 
 ```json
 {
-  "adh_version": "0.1.1",
-  "runtime_id": "adh-python-cp312-win-x64-0.1.1",
+  "adh_version": "0.1.2",
+  "runtime_id": "adh-python-cp312-win-x64-0.1.2",
   "execution_id": "cell_42",
   "event_id": "evt_000042",
   "session_id": "s_001",

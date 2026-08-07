@@ -33,7 +33,7 @@ def test_installed_mcp_returns_png_and_cli_exports_the_same_artifact(tmp_path: P
             "params": {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "adh-integration", "version": "0.1.1"},
+                "clientInfo": {"name": "adh-integration", "version": "0.1.2"},
             },
         },
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "start_session", "arguments": {}}},
@@ -75,7 +75,7 @@ def test_installed_mcp_returns_png_and_cli_exports_the_same_artifact(tmp_path: P
     assert emitted["snapshot_id"] == image["_meta"]["adh/snapshotId"]
     assert any(item["id"] == artifact_id for item in emitted["artifacts"])
 
-    exported = tmp_path / "mcp-screenshot.bmp"
+    exported = tmp_path / "mcp-screenshot.png"
     export = subprocess.run(
         [str(executable), "artifact", "export", artifact_id, "--output", str(exported)],
         stdout=subprocess.PIPE,
@@ -92,4 +92,4 @@ def test_installed_mcp_returns_png_and_cli_exports_the_same_artifact(tmp_path: P
     assert export_result["artifact"]["id"] == artifact_id
     assert export_result["size_bytes"] == exported.stat().st_size
     assert len(export_result["sha256"]) == 64
-    assert exported.read_bytes().startswith(b"BM")
+    assert exported.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")

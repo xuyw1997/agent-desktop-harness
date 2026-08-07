@@ -4,6 +4,7 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use miniz_oxide::deflate::compress_to_vec_zlib;
 use windows::core::{Interface, HSTRING};
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
@@ -39,7 +40,7 @@ pub struct CaptureResult {
     pub fallback_reason: Option<String>,
 }
 
-pub fn capture_window_to_bmp(window_id: &str, path: &Path) -> io::Result<CaptureResult> {
+pub fn capture_window_to_png(window_id: &str, path: &Path) -> io::Result<CaptureResult> {
     let window = resolve_window(window_id)?;
     let hwnd = HWND(
         window
@@ -56,7 +57,7 @@ pub fn capture_window_to_bmp(window_id: &str, path: &Path) -> io::Result<Capture
     }
 }
 
-pub fn capture_display_to_bmp(bounds: NativeRect, path: &Path) -> io::Result<CaptureResult> {
+pub fn capture_display_to_png(bounds: NativeRect, path: &Path) -> io::Result<CaptureResult> {
     let width = bounds.width();
     let height = bounds.height();
     if width == 0 || height == 0 {
@@ -126,12 +127,12 @@ pub fn capture_display_to_bmp(bounds: NativeRect, path: &Path) -> io::Result<Cap
             return Err(io::Error::other("display_capture_failed"));
         }
         validate_pixels(&pixels)?;
-        write_bmp(path, width, height, &pixels)?;
+        write_png(path, width, height, &pixels)?;
     }
     Ok(CaptureResult {
         width,
         height,
-        media_type: "image/bmp",
+        media_type: "image/png",
         backend: "gdi_display",
         fallback_reason: None,
     })
@@ -182,13 +183,13 @@ fn capture_with_wgc(hwnd: HWND, path: &Path) -> io::Result<CaptureResult> {
     };
     let (width, height, pixels) = bitmap_pixels(&bitmap)?;
     validate_pixels(&pixels)?;
-    write_bmp(path, width, height, &pixels)?;
+    write_png(path, width, height, &pixels)?;
     let _ = session.Close();
     let _ = pool.Close();
     Ok(CaptureResult {
         width,
         height,
-        media_type: "image/bmp",
+        media_type: "image/png",
         backend: "windows_graphics_capture",
         fallback_reason: None,
     })
@@ -342,12 +343,12 @@ fn capture_with_print_window(
             return Err(io::Error::other("print_window_failed"));
         }
         validate_pixels(&pixels)?;
-        write_bmp(path, width, height, &pixels)?;
+        write_png(path, width, height, &pixels)?;
     }
     Ok(CaptureResult {
         width,
         height,
-        media_type: "image/bmp",
+        media_type: "image/png",
         backend: "print_window",
         fallback_reason: None,
     })
@@ -367,39 +368,81 @@ fn validate_pixels(pixels: &[u8]) -> io::Result<()> {
     }
 }
 
-fn write_bmp(path: &Path, width: u32, height: u32, pixels: &[u8]) -> io::Result<()> {
-    let image_size = u32::try_from(pixels.len()).map_err(io::Error::other)?;
-    let file_size = 14u32
-        .checked_add(40)
-        .and_then(|value| value.checked_add(image_size))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "BMP is too large"))?;
-    let mut output = Vec::with_capacity(file_size as usize);
-    output.extend_from_slice(b"BM");
-    output.extend_from_slice(&file_size.to_le_bytes());
-    output.extend_from_slice(&[0; 4]);
-    output.extend_from_slice(&54u32.to_le_bytes());
-    output.extend_from_slice(&40u32.to_le_bytes());
-    output.extend_from_slice(&(width as i32).to_le_bytes());
-    output.extend_from_slice(&(-(height as i32)).to_le_bytes());
-    output.extend_from_slice(&1u16.to_le_bytes());
-    output.extend_from_slice(&32u16.to_le_bytes());
-    output.extend_from_slice(&0u32.to_le_bytes());
-    output.extend_from_slice(&image_size.to_le_bytes());
-    output.extend_from_slice(&0i32.to_le_bytes());
-    output.extend_from_slice(&0i32.to_le_bytes());
-    output.extend_from_slice(&0u32.to_le_bytes());
-    output.extend_from_slice(&0u32.to_le_bytes());
-    output.extend_from_slice(pixels);
+fn write_png(path: &Path, width: u32, height: u32, pixels: &[u8]) -> io::Result<()> {
+    let row_bytes = (width as usize)
+        .checked_mul(4)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "PNG row is too large"))?;
+    let expected = row_bytes
+        .checked_mul(height as usize)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "PNG image is too large"))?;
+    if width == 0 || height == 0 || pixels.len() != expected {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid BGRA screenshot dimensions",
+        ));
+    }
+    let encoded_row_bytes = (width as usize)
+        .checked_mul(3)
+        .and_then(|value| value.checked_add(1))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "PNG row is too large"))?;
+    let raw_capacity = encoded_row_bytes
+        .checked_mul(height as usize)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "PNG image is too large"))?;
+    let mut raw = Vec::with_capacity(raw_capacity);
+    for row in pixels.chunks_exact(row_bytes) {
+        raw.push(0);
+        for pixel in row.chunks_exact(4) {
+            raw.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+        }
+    }
+    let compressed = compress_to_vec_zlib(&raw, 6);
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    let output_capacity = compressed
+        .len()
+        .checked_add(57)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "PNG image is too large"))?;
+    let mut output = Vec::with_capacity(output_capacity);
+    output.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    write_png_chunk(&mut output, b"IHDR", &ihdr)?;
+    write_png_chunk(&mut output, b"IDAT", &compressed)?;
+    write_png_chunk(&mut output, b"IEND", &[])?;
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "capture path has no parent"))?;
     fs::create_dir_all(parent)?;
-    let temporary = path.with_extension("bmp.tmp");
+    let temporary = path.with_extension("png.tmp");
     let mut file = File::create(&temporary)?;
     file.write_all(&output)?;
     file.sync_all()?;
     drop(file);
     fs::rename(temporary, path)
+}
+
+fn write_png_chunk(output: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) -> io::Result<()> {
+    let length = u32::try_from(data.len()).map_err(io::Error::other)?;
+    output.extend_from_slice(&length.to_be_bytes());
+    output.extend_from_slice(kind);
+    output.extend_from_slice(data);
+    let mut crc_input = Vec::with_capacity(kind.len() + data.len());
+    crc_input.extend_from_slice(kind);
+    crc_input.extend_from_slice(data);
+    output.extend_from_slice(&crc32(&crc_input).to_be_bytes());
+    Ok(())
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = u32::MAX;
+    for byte in data {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    !crc
 }
 
 struct WinRtApartment;
@@ -425,7 +468,9 @@ fn windows_error(error: windows::core::Error) -> io::Error {
 mod tests {
     use std::io;
 
-    use super::{validate_pixels, with_fallback_reason, write_bmp, CaptureResult};
+    use miniz_oxide::inflate::decompress_to_vec_zlib;
+
+    use super::{crc32, validate_pixels, with_fallback_reason, write_png, CaptureResult};
 
     #[test]
     fn black_frames_are_diagnostic_failures() {
@@ -434,15 +479,24 @@ mod tests {
     }
 
     #[test]
-    fn bmp_dimensions_are_encoded_as_top_down_pixels() {
-        let root = std::env::temp_dir().join("adh-stage3-bmp-test");
+    fn png_crc_matches_the_standard_vector() {
+        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+    }
+
+    #[test]
+    fn png_dimensions_and_rgb_pixels_are_encoded() {
+        let root = std::env::temp_dir().join("adh-stage3-png-test");
         std::fs::create_dir_all(&root).unwrap();
-        let path = root.join("two-by-one.bmp");
-        write_bmp(&path, 2, 1, &[1, 2, 3, 255, 4, 5, 6, 255]).unwrap();
+        let path = root.join("two-by-one.png");
+        write_png(&path, 2, 1, &[1, 2, 3, 255, 4, 5, 6, 255]).unwrap();
         let bytes = std::fs::read(path).unwrap();
-        assert_eq!(&bytes[..2], b"BM");
-        assert_eq!(i32::from_le_bytes(bytes[18..22].try_into().unwrap()), 2);
-        assert_eq!(i32::from_le_bytes(bytes[22..26].try_into().unwrap()), -1);
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(u32::from_be_bytes(bytes[16..20].try_into().unwrap()), 2);
+        assert_eq!(u32::from_be_bytes(bytes[20..24].try_into().unwrap()), 1);
+        let idat_length = u32::from_be_bytes(bytes[33..37].try_into().unwrap()) as usize;
+        assert_eq!(&bytes[37..41], b"IDAT");
+        let raw = decompress_to_vec_zlib(&bytes[41..41 + idat_length]).unwrap();
+        assert_eq!(raw, [0, 3, 2, 1, 6, 5, 4]);
     }
 
     #[test]
@@ -451,7 +505,7 @@ mod tests {
             CaptureResult {
                 width: 10,
                 height: 20,
-                media_type: "image/bmp",
+                media_type: "image/png",
                 backend: "print_window",
                 fallback_reason: None,
             },

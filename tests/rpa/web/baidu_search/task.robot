@@ -43,5 +43,5 @@ Search Baidu With A Parameterized Query
     Window Title Should Contain    ${window}    ${QUERY}    timeout=${PAGE_TIMEOUT}
     ${result}=    Text Should Be Visible    ${window}    ${QUERY}    timeout=${PAGE_TIMEOUT}
     ${screenshot}=    Capture Screenshot    ${window}
-    Save Artifact    ${screenshot}    %{ADH_RPA_OUTPUT_DIR}${/}final-screenshot.bmp
+    Save Artifact    ${screenshot}    %{ADH_RPA_OUTPUT_DIR}${/}final-screenshot.png
     Log    Final screenshot artifact: ${screenshot.id}

@@ -552,7 +552,7 @@ Stage 9 exit gate：
 - `adh mcp` 无子命令时仍启动 STDIO server；`adh mcp status --client codex` 同时检查配置和真实 server `tools/list`。当前 inventory 必须且只能为 `start_session/run_python/reset_python/close_session/init_rpa/validate_rpa/run_rpa`。
 - Windows dev `refresh` 安装 CLI/runtime/skill 后同步注册 user-scoped Codex MCP，并在 verify 阶段执行 status probe；使用者需重启 Codex host 才能刷新工具清单。
 - worker 将 cell 内 daemon 创建的 artifact refs 汇总到 `CellResult.artifacts`，按 artifact id 去重；MCP adapter 选择最后一个非 redacted screenshot artifact 作为主图。
-- MCP `run_python` 只通过 `content` 返回结果：第一个 text block 是 compact agent-facing JSON，图片只出现在后续标准 image block，不返回 `structuredContent`。Windows BMP 在 adapter 内确定性转为 PNG；图片缺失、过大、损坏或不可读时保留 cell 状态并返回明确 textual fallback，不把成功 cell 伪装成失败。MCP STDIO 固定使用 UTF-8，不能继承中文 Windows 上的 GBK code page。
+- MCP `run_python` 只通过 `content` 返回结果：第一个 text block 是 compact agent-facing JSON，图片只出现在后续标准 image block，不返回 `structuredContent`。Windows screenshot artifact 原生保存为 PNG，adapter 直接复用；旧版 BMP artifact 仍可确定性转为 PNG。图片缺失、过大、损坏或不可读时保留 cell 状态并返回明确 textual fallback，不把成功 cell 伪装成失败。MCP STDIO 固定使用 UTF-8，不能继承中文 Windows 上的 GBK code page。
 - image block、`CellResult.artifacts` 与 emitted observation 必须引用同一 daemon artifact id；单次 tool result 最多内联一个主截图，避免多个 observation 造成无界图片输出。
 - CLI 提供 `adh artifact get <id>` 与 `adh artifact export <id> --output <path>`；get 返回规范 `ArtifactRef`，export 从 daemon 校验后的 artifact path原子复制到 host 指定路径并返回 exported path、size 与 sha256。默认拒绝覆盖，显式 `--force` 才可替换。
 - artifact id 不能解释为路径；daemon 只允许查询自己 data root 中已登记或可重新发现的直接子文件，CLI 不接受任意 source path。
@@ -561,12 +561,12 @@ Stage 10 exit gate：
 
 - Codex user/project config 安装、幂等更新、其他配置保留和错误配置诊断测试通过；
 - 真实 installed `adh.exe mcp` 初始化和 `tools/list` probe 返回且只返回当前七个工具；
-- MCP adapter 对 BMP→PNG、image content、单图选择、去重、size limit 和 textual fallback 的合同测试通过；
+- MCP adapter 对原生 PNG、旧版 BMP→PNG、image content、单图选择、去重、size limit 和 textual fallback 的合同测试通过；
 - CLI artifact get/export 覆盖不存在、拒绝覆盖、`--force`、hash/size 一致与 daemon restart 后重新发现；
 - 完整 refresh 在沙箱外通过，`adh mcp status --client codex` 报告 configured/probe/inventory 全部 ready；
 - Codex 重启后的新任务中七个 ADH 工具可见，`run_python` 能收到可解码 screenshot，`init_rpa/validate_rpa/run_rpa` 能返回结构化初始化/校验/运行结果。
 
-验证证据（2026-07-21 20:54:30 +08:00）：聚焦 Python contract `9 passed`；完整 Python suite `76 passed, 9 skipped`；Rust workspace 共 67 项通过；`refresh.cmd` 五阶段通过；installed `adh.exe mcp status --client codex --scope user` 返回 configured/probe ready 且 inventory 精确为四工具；真实 installed MCP/Notepad transport 测试 `1 passed`，收到可解码 PNG，并以同一 artifact id 通过 CLI 导出 BMP、校验 size 与 SHA-256。Codex host 需在安装后重启或新建任务以重新加载 MCP 工具清单。
+验证证据（2026-07-21 20:54:30 +08:00）：聚焦 Python contract `9 passed`；完整 Python suite `76 passed, 9 skipped`；Rust workspace 共 67 项通过；`refresh.cmd` 五阶段通过；installed `adh.exe mcp status --client codex --scope user` 返回 configured/probe ready 且 inventory 精确为四工具；真实 installed MCP/Notepad transport 测试 `1 passed`，收到可解码 PNG，并以同一 artifact id 通过 CLI 导出 artifact、校验 size 与 SHA-256。Codex host 需在安装后重启或新建任务以重新加载 MCP 工具清单。
 
 ## 11.9 Stage 11：Codex sandbox 与 daemon IPC 边界
 

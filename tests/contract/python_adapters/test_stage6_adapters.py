@@ -9,6 +9,7 @@ from argparse import Namespace
 from pathlib import Path
 
 from adh.cli import handle_execution
+from adh.mcp.image_content import bmp_to_png
 from adh.mcp.server import MCPExecutionServer, TOOL_NAMES, serve_stdio
 from adh.python_runtime.execution_service import PythonExecutionService
 
@@ -346,14 +347,21 @@ def _bmp(path: Path) -> None:
     path.write_bytes(header + pixels)
 
 
+def _png(path: Path) -> None:
+    source = path.with_suffix(".source.bmp")
+    _bmp(source)
+    path.write_bytes(bmp_to_png(source.read_bytes()))
+    source.unlink()
+
+
 def test_mcp_run_python_returns_one_png_image_for_the_latest_screenshot(tmp_path: Path) -> None:
-    first = tmp_path / "first.bmp"
-    latest = tmp_path / "latest.bmp"
-    _bmp(first)
-    _bmp(latest)
+    first = tmp_path / "first.png"
+    latest = tmp_path / "latest.png"
+    _png(first)
+    _png(latest)
     artifacts = [
-        {"id": "image-first", "kind": "image", "media_type": "image/bmp", "path": str(first)},
-        {"id": "image-latest", "kind": "image", "media_type": "image/bmp", "path": str(latest)},
+        {"id": "image-first", "kind": "image", "media_type": "image/png", "path": str(first)},
+        {"id": "image-latest", "kind": "image", "media_type": "image/png", "path": str(latest)},
     ]
     structured = {
         "status": "ok",
@@ -366,7 +374,7 @@ def test_mcp_run_python_returns_one_png_image_for_the_latest_screenshot(tmp_path
     images = [item for item in call["content"] if item["type"] == "image"]
     assert len(images) == 1
     assert images[0]["mimeType"] == "image/png"
-    assert base64.b64decode(images[0]["data"]).startswith(b"\x89PNG\r\n\x1a\n")
+    assert base64.b64decode(images[0]["data"]) == latest.read_bytes()
     assert images[0]["_meta"] == {
         "adh/artifactId": "image-latest",
         "adh/snapshotId": "snapshot-latest",
@@ -377,8 +385,8 @@ def test_mcp_run_python_returns_one_png_image_for_the_latest_screenshot(tmp_path
 
 
 def test_mcp_run_rpa_inlines_the_final_screenshot(tmp_path: Path, monkeypatch) -> None:
-    screenshot = tmp_path / "final-screenshot.bmp"
-    _bmp(screenshot)
+    screenshot = tmp_path / "final-screenshot.png"
+    _png(screenshot)
 
     def fake_run_robot(*_: object, **__: object) -> dict[str, object]:
         return {
@@ -388,7 +396,7 @@ def test_mcp_run_rpa_inlines_the_final_screenshot(tmp_path: Path, monkeypatch) -
             "run_id": "rpa-test",
             "path": str(tmp_path / "task.robot"),
             "output_dir": str(tmp_path),
-            "artifacts": {"final-screenshot.bmp": str(screenshot)},
+            "artifacts": {"final-screenshot.png": str(screenshot)},
             "stdout": "",
             "stderr": "",
         }
@@ -402,7 +410,27 @@ def test_mcp_run_rpa_inlines_the_final_screenshot(tmp_path: Path, monkeypatch) -
     assert call["isError"] is False
     assert len(images) == 1
     assert images[0]["mimeType"] == "image/png"
+    assert base64.b64decode(images[0]["data"]) == screenshot.read_bytes()
     assert images[0]["_meta"] == {"adh/artifactId": "rpa-test:final-screenshot"}
+
+
+def test_mcp_still_converts_legacy_bmp_artifacts(tmp_path: Path) -> None:
+    screenshot = tmp_path / "legacy.bmp"
+    _bmp(screenshot)
+    structured = {
+        "status": "ok",
+        "completed_action_count": 0,
+        "artifacts": [
+            {"id": "legacy", "kind": "image", "media_type": "image/bmp", "path": str(screenshot)}
+        ],
+        "emitted": [],
+    }
+
+    call = MCPExecutionServer(_ImageService(structured)).call_tool("run_python", {"code": "pass"})
+
+    image = next(item for item in call["content"] if item["type"] == "image")
+    assert image["mimeType"] == "image/png"
+    assert base64.b64decode(image["data"]).startswith(b"\x89PNG\r\n\x1a\n")
 
 
 def test_mcp_image_failure_keeps_json_result_and_returns_tree_fallback(tmp_path: Path) -> None:
@@ -446,7 +474,7 @@ def test_mcp_run_python_only_returns_non_default_execution_metadata() -> None:
             "path": r"C:\ADH\artifacts\artifact-emitted.json",
         }],
         "error": {"code": "worker_crashed", "message": "failed"},
-        "adh_version": "0.1.1",
+        "adh_version": "0.1.2",
         "runtime_id": "runtime-test",
         "session_id": "session-test",
         "cell_id": "cell-test",

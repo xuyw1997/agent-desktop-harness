@@ -393,4 +393,4 @@ def test_baidu_web_smoke_is_agent_authored_and_uses_stable_selectors() -> None:
     assert "element_index" not in source
     assert "snapshot_id" not in source
     assert "Click Point" not in source
-    assert "final-screenshot.bmp" in source
+    assert "final-screenshot.png" in source

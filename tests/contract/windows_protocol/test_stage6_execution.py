@@ -16,7 +16,7 @@ from adh.sdk.models import AppRef, CellRequest, ElementSummary, Observation, Win
 from adh.sdk.protocol import VersionIdentity
 
 
-IDENTITY = VersionIdentity("0.1.1", "runtime-test")
+IDENTITY = VersionIdentity("0.1.2", "runtime-test")
 
 
 class FakeExecutionDaemon:
@@ -282,8 +282,8 @@ def test_worker_collects_daemon_artifacts_once_for_cell_transport() -> None:
     artifact = {
         "id": "artifact-image",
         "kind": "image",
-        "media_type": "image/bmp",
-        "path": r"C:\data\artifact-image.bmp",
+        "media_type": "image/png",
+        "path": r"C:\data\artifact-image.png",
         "size_bytes": 42,
         "sha256": None,
         "redacted": False,

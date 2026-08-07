@@ -1063,7 +1063,7 @@ MCP 广告八个工具：四个 session/Python 工具、三个 RPA 工具和一�
 - MCP 不再重复返回 `structuredContent`；完整 `CellResult` 仍是 daemon/service 内部的 transport-neutral DTO；
 - tool transport error 仅用于 MCP 协议/服务完全不可用；未捕获的 Python 异常或 `ADHActionError` 在 JSON text content 中返回 `status="error"` 和标准 `ErrorInfo`。
 
-当 cell 创建 screenshot artifact 时，`content` 最多追加最后一个非 redacted screenshot image block。Windows `image/bmp` 在 adapter 中转为 `image/png`；image bytes 只存在于 image block，不得复制进 JSON text content。block `_meta` 携带同一 `artifact_id`，若 emitted observation 可确定 snapshot，则同时携带 `snapshot_id`。读取、转换或大小检查失败不会改变成功 cell 的 `status`，而是返回 textual tree fallback。
+当 cell 创建 screenshot artifact 时，`content` 最多追加最后一个非 redacted screenshot image block。Windows screenshot artifact 原生保存为 `image/png`，adapter 直接复用其 bytes；旧版 `image/bmp` artifact 仍会在 adapter 中兼容转换为 PNG。image bytes 只存在于 image block，不得复制进 JSON text content。block `_meta` 携带同一 `artifact_id`，若 emitted observation 可确定 snapshot，则同时携带 `snapshot_id`。读取、转换或大小检查失败不会改变成功 cell 的 `status`，而是返回 textual tree fallback。
 
 CLI-only host 使用 `adh artifact get <id>` 获取 daemon 校验后的 `ArtifactRef`，使用 `adh artifact export <id> --output <path> [--force]` 原子导出并获得 size/SHA-256。artifact id 是 opaque identity，不接受路径；默认拒绝覆盖。
 

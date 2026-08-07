@@ -251,7 +251,7 @@ AUMID provided
 
 ```json
 {
-  "adh_version": "0.1.1",
+  "adh_version": "0.1.2",
   "platform": "windows",
   "mode": "release",
   "ready": true,
@@ -260,7 +260,7 @@ AUMID provided
   "install": {
     "install_channel": "windows_installer",
     "install_root": "C:\\Program Files\\ADH",
-    "runtime_id": "adh-python-cp312-win-x64-0.1.1"
+    "runtime_id": "adh-python-cp312-win-x64-0.1.2"
   },
   "platform_details": {
   "binary_identity": {
@@ -649,7 +649,7 @@ public `ScreenInfo.width/height`、元素 bounds 和 point actions 都使用 `im
 为支持 PowerToys Text Extractor 等不暴露稳定顶层 `WindowRef` 的系统覆盖层，Computer SDK 增加以下 first-usable 能力：
 
 - `list_displays()` 与 `get_display(window=...)`：枚举当前显示器拓扑，或解析窗口所在显示器；
-- `observe_desktop(display)`：按单块显示器采集当前桌面 BMP，不采集或伪造 UIA tree；
+- `observe_desktop(display)`：按单块显示器采集当前桌面 PNG，不采集或伪造 UIA tree；
 - `project_to_desktop(window_observation, rect)`：把窗口截图内区域投影成显示器本地像素区域；
 - `press_global_key(key, expected_foreground=...)`：在不抢回普通窗口前台的情况下发送系统组合键，并可校验发送前前台窗口；
 - `drag_desktop(observation, start, end)`：对当前 input desktop 执行显示器本地坐标拖拽，不经过窗口 foreground guard。

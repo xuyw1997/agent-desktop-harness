@@ -176,7 +176,7 @@ class MCPExecutionServer:
                 result = {
                     "protocolVersion": "2025-06-18",
                     "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": "adh", "version": "0.1.1"},
+                    "serverInfo": {"name": "adh", "version": "0.1.2"},
                     "instructions": (
                         "start_session is optional: run_python without session_id reuses the connection-default "
                         "session and creates one automatically when none is live. Use an explicit start_session "
@@ -483,7 +483,11 @@ def _rpa_image_content_for_result(
     artifacts = structured.get("artifacts")
     if not isinstance(artifacts, dict):
         return None, None
-    screenshot = artifacts.get("final-screenshot.bmp")
+    screenshot = artifacts.get("final-screenshot.png")
+    media_type = "image/png"
+    if not isinstance(screenshot, str) or not screenshot:
+        screenshot = artifacts.get("final-screenshot.bmp")
+        media_type = "image/bmp"
     if not isinstance(screenshot, str) or not screenshot:
         return None, None
     run_id = str(structured.get("run_id") or "rpa")
@@ -491,7 +495,7 @@ def _rpa_image_content_for_result(
         "artifacts": [{
             "id": f"{run_id}:final-screenshot",
             "kind": "image",
-            "media_type": "image/bmp",
+            "media_type": media_type,
             "path": screenshot,
             "redacted": False,
         }],

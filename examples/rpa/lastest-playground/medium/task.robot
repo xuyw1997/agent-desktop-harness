@@ -22,7 +22,7 @@ Complete Dropdowns And Selects
     Set Partial Named Field    ${window}    combobox    Type to filter    zzzz
     Text Should Be Visible    ${window}    No matches for    timeout=5s
     Text Should Be Visible    ${window}    4/4    timeout=5s
-    Save Completion Screenshot    ${window}    dropdowns-selects-complete.bmp
+    Save Completion Screenshot    ${window}    dropdowns-selects-complete.png
 
 Complete Dynamic Table
     ${window}=    Open Playground Page    dynamic-table    Dynamic Table    DYNAMIC TABLE
@@ -38,7 +38,7 @@ Complete Dynamic Table
     Set Named Field    ${window}    textbox    Filter runs by name    no-such-run-zzzz
     Text Should Be Visible    ${window}    0 runs    timeout=5s
     Text Should Be Visible    ${window}    4/4    timeout=5s
-    Save Completion Screenshot    ${window}    dynamic-table-complete.bmp
+    Save Completion Screenshot    ${window}    dynamic-table-complete.png
 
 Complete QA Cafe
     ${window}=    Open Playground Page    cafe    QA Café    QA CAFÉ
@@ -56,7 +56,7 @@ Complete QA Cafe
     Click Named Element    ${window}    button    Place order
     Text Should Be Visible    ${window}    Order    timeout=5s
     Text Should Be Visible    ${window}    4/4    timeout=5s
-    Save Completion Screenshot    ${window}    qa-cafe-complete.bmp
+    Save Completion Screenshot    ${window}    qa-cafe-complete.png
 
 Complete Date Picker
     ${window}=    Open Playground Page    date-picker    Date Picker    DATE PICKER
@@ -71,7 +71,7 @@ Complete Date Picker
     Click Calendar Day    ${window}    DATE RANGE (CHECK-IN / CHECK-OUT)    First click sets check-in    10
     Click Calendar Day    ${window}    DATE RANGE (CHECK-IN / CHECK-OUT)    First click sets check-in    14
     Text Should Be Visible    ${window}    4/4    timeout=5s
-    Save Completion Screenshot    ${window}    date-picker-complete.bmp
+    Save Completion Screenshot    ${window}    date-picker-complete.png
 
 Complete Alerts And Dialogs
     ${window}=    Open Playground Page    alerts-dialogs    Alerts & Dialogs    ALERTS & DIALOGS
@@ -91,7 +91,7 @@ Complete Alerts And Dialogs
     Reveal Text In Page    ${window}    Success toast
     Click Visible Named Element    ${window}    button    Success toast
     Text Should Be Visible    ${window}    5/5    timeout=5s
-    Save Completion Screenshot    ${window}    alerts-dialogs-complete.bmp
+    Save Completion Screenshot    ${window}    alerts-dialogs-complete.png
 
 Complete Dynamic Waits
     ${window}=    Open Playground Page    waits    Dynamic Waits    DYNAMIC WAITS
@@ -109,7 +109,7 @@ Complete Dynamic Waits
     Text Should Be Visible    ${window}    processing    timeout=3s
     Text Should Be Visible    ${window}    done    timeout=5s
     Text Should Be Visible    ${window}    5/5    timeout=5s
-    Save Completion Screenshot    ${window}    dynamic-waits-complete.bmp
+    Save Completion Screenshot    ${window}    dynamic-waits-complete.png
 
 Complete Hover Tooltips And Menus
     ${window}=    Open Playground Page    hover-tooltips    Hover, Tooltips & Menus    HOVER, TOOLTIPS & MENUS
@@ -133,7 +133,7 @@ Complete Hover Tooltips And Menus
     Click Named Element    ${window}    menuitem    Copy
     Text Should Be Visible    ${window}    Context action: Copy    timeout=3s
     All Objectives Should Be Done    ${window}    4
-    Save Completion Screenshot    ${window}    hover-tooltips-complete.bmp
+    Save Completion Screenshot    ${window}    hover-tooltips-complete.png
 
 Complete Windows And Tabs
     ${window}=    Open Playground Page    windows-tabs    Windows & Tabs    WINDOWS & TABS
@@ -158,7 +158,7 @@ Complete Windows And Tabs
     Focus Window    ${window}
     Text Should Be Visible    ${window}    Popup closed — opener notified    timeout=3s
     All Objectives Should Be Done    ${window}    4
-    Save Completion Screenshot    ${window}    windows-tabs-complete.bmp
+    Save Completion Screenshot    ${window}    windows-tabs-complete.png
 
 Complete Infinite Scroll
     ${window}=    Open Playground Page    infinite-scroll    Infinite Scroll    INFINITE SCROLL
@@ -179,7 +179,7 @@ Complete Infinite Scroll
     Click Element    ${window}    ${top}    delivery=foreground    verify=none
     Sleep    2s
     Text Should Be Visible    ${window}    Flaky tests are bugs with better lawyers.    timeout=3s
-    Save Completion Screenshot    ${window}    infinite-scroll-complete.bmp
+    Save Completion Screenshot    ${window}    infinite-scroll-complete.png
 
 Complete File Upload And Download
     ${window}=    Open Playground Page    upload-download    File Upload & Download    FILE UPLOAD & DOWNLOAD
@@ -198,7 +198,7 @@ Complete File Upload And Download
     Reveal Text In Page    ${window}    Generate lastest-report.csv
     Click Visible Named Element    ${window}    button    Generate lastest-report.csv
     All Objectives Should Be Done    ${window}    5
-    Save Completion Screenshot    ${window}    file-upload-download-complete.bmp
+    Save Completion Screenshot    ${window}    file-upload-download-complete.png
 
 *** Keywords ***
 Open Playground Page

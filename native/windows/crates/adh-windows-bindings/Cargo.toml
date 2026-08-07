@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+miniz_oxide.workspace = true
 windows.workspace = true
 
 [lints.rust]

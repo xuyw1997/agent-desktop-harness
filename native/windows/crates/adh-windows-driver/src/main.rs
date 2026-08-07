@@ -17,7 +17,7 @@ use adh_protocol::{
     ResponseEnvelope, SecondaryAction, WindowId, WindowRef,
 };
 use adh_windows_bindings::{
-    activate_application, capture_display_to_bmp, capture_window_to_bmp, current_process_security,
+    activate_application, capture_display_to_png, capture_window_to_png, current_process_security,
     current_session_identity, discover_installed_apps, display_for_window, ensure_foreground,
     enumerate_displays, enumerate_windows, foreground_window, initialize_per_monitor_dpi_awareness,
     input_desktop_available, install_crash_handler, perform_uia_action, process_is_running,
@@ -342,7 +342,7 @@ fn observe_desktop(
     request: DriverObserveDesktopRequest,
 ) -> Result<DriverDesktopObservation, ErrorInfo> {
     let display = validate_display_ref(&request.display)?;
-    let result = capture_display_to_bmp(display.bounds, Path::new(&request.screenshot_path))
+    let result = capture_display_to_png(display.bounds, Path::new(&request.screenshot_path))
         .map_err(|error| platform_error("capture_unavailable", error, "observe_desktop"))?;
     Ok(DriverDesktopObservation {
         display: public_display(display),
@@ -710,7 +710,7 @@ fn observe(request: DriverObserveRequest) -> Result<DriverObservation, ErrorInfo
                 false,
             )
         })?;
-        let result = capture_window_to_bmp(&request.window_id, Path::new(&path))
+        let result = capture_window_to_png(&request.window_id, Path::new(&path))
             .map_err(|error| platform_error("capture_unavailable", error, "observe_tree_only"))?;
         Some(DriverCapture {
             path,

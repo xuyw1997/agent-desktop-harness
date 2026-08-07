@@ -27,11 +27,10 @@ def data_root() -> Path:
     return Path(os.environ["LOCALAPPDATA"]) / "ADH"
 
 
-def bmp_dimensions(path: Path) -> tuple[int, int]:
+def png_dimensions(path: Path) -> tuple[int, int]:
     payload = path.read_bytes()
-    assert payload[:2] == b"BM"
-    width = struct.unpack_from("<i", payload, 18)[0]
-    height = abs(struct.unpack_from("<i", payload, 22)[0])
+    assert payload[:8] == b"\x89PNG\r\n\x1a\n"
+    width, height = struct.unpack_from(">II", payload, 16)
     return width, height
 
 
@@ -149,7 +148,7 @@ def test_stage3_notepad_launch_list_get_and_four_observe_combinations() -> None:
                 assert artifact.size_bytes == path.stat().st_size
                 if artifact.kind == "image":
                     assert observed.screen is not None
-                    assert bmp_dimensions(path) == (
+                    assert png_dimensions(path) == (
                         observed.screen.width,
                         observed.screen.height,
                     )

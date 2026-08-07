@@ -187,7 +187,7 @@ class ADHLibrary:
                     if not source.is_file():
                         capture_errors.append(f"screenshot artifact does not exist: {source}")
                         break
-                    suffix = source.suffix or ".bmp"
+                    suffix = source.suffix or ".png"
                     screenshot = evidence_dir / f"screenshot{suffix}"
                     shutil.copyfile(source, screenshot)
                     run.record_failure_artifact(screenshot)
@@ -242,8 +242,9 @@ class ADHLibrary:
             if artifact.kind == "image" and artifact.path:
                 checkpoint_dir = run.output_dir / "action-checkpoints"
                 checkpoint_dir.mkdir(parents=True, exist_ok=True)
-                target = checkpoint_dir / f"checkpoint-{uuid.uuid4()}.bmp"
-                shutil.copyfile(Path(artifact.path).resolve(), target)
+                source = Path(artifact.path).resolve()
+                target = checkpoint_dir / f"checkpoint-{uuid.uuid4()}{source.suffix or '.png'}"
+                shutil.copyfile(source, target)
                 return
 
     @staticmethod

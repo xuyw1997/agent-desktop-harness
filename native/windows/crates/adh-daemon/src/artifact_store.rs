@@ -219,6 +219,7 @@ impl ArtifactStore {
 fn inferred_type(extension: &str) -> (ArtifactType, Option<String>) {
     match extension.to_ascii_lowercase().as_str() {
         "bmp" => (ArtifactType::Image, Some("image/bmp".into())),
+        "png" => (ArtifactType::Image, Some("image/png".into())),
         "json" => (ArtifactType::Tree, Some("application/json".into())),
         "jsonl" => (ArtifactType::Jsonl, Some("application/x-ndjson".into())),
         "txt" => (ArtifactType::Text, Some("text/plain".into())),
@@ -264,7 +265,7 @@ mod tests {
 
     use adh_protocol::ArtifactType;
 
-    use super::{ArtifactStore, ARTIFACT_RETENTION_SECONDS};
+    use super::{inferred_type, ArtifactStore, ARTIFACT_RETENTION_SECONDS};
     use crate::DataRoot;
 
     fn store(retention: u64) -> (std::path::PathBuf, ArtifactStore) {
@@ -280,6 +281,14 @@ mod tests {
     #[test]
     fn production_retention_is_thirty_days() {
         assert_eq!(ARTIFACT_RETENTION_SECONDS, 30 * 24 * 60 * 60);
+    }
+
+    #[test]
+    fn png_artifacts_are_rediscovered_as_images() {
+        assert_eq!(
+            inferred_type("png"),
+            (ArtifactType::Image, Some("image/png".into()))
+        );
     }
 
     #[test]

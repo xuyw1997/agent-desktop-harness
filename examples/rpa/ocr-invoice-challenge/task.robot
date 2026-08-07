@@ -71,7 +71,7 @@ Complete OCR Challenge
     Text Should Be Visible    ${browser}    You beat the challenge in    timeout=10s
     ${success}=    Observe Window    ${browser}    include_screenshot=${TRUE}    include_tree=${TRUE}
     ${shot}=    Capture Screenshot    ${browser}
-    ${final_path}=    Challenge.Output Path    final-screenshot.bmp
+    ${final_path}=    Challenge.Output Path    final-screenshot.png
     Save Artifact    ${shot}    ${final_path}
     Challenge.Write Run Report    ${results}    ${csv_path}    ${final_path}    ${success.tree}
 

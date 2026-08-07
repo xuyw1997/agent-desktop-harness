@@ -28,7 +28,7 @@ pub use action::{perform_uia_action, UiActionError, UiActionKind, UiActionResult
 pub use app_discovery::{
     discover_installed_apps, search_path_executable, AppLaunchKind, InstalledApp,
 };
-pub use capture::{capture_display_to_bmp, capture_window_to_bmp, CaptureResult};
+pub use capture::{capture_display_to_png, capture_window_to_png, CaptureResult};
 pub use coordinate::{screen_rect_to_screenshot, NativeRect, PixelRect};
 pub use crash::{install_crash_handler, write_crash_evidence};
 pub use display::{display_for_window, enumerate_displays, resolve_display, DisplayInfo};

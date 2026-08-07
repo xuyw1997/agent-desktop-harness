@@ -38,7 +38,7 @@ def test_installed_mcp_validates_and_runs_agent_authored_rpa(tmp_path: Path) -> 
             "params": {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "adh-rpa-integration", "version": "0.1.1"},
+                "clientInfo": {"name": "adh-rpa-integration", "version": "0.1.2"},
             },
         },
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
@@ -136,7 +136,7 @@ def test_installed_mcp_validates_and_runs_agent_authored_rpa(tmp_path: Path) -> 
         "report.html",
         "adh-rpa-events.jsonl",
         "adh-rpa-run.json",
-        "final-screenshot.bmp",
+        "final-screenshot.png",
     }
     images = [item for item in executed["content"] if item["type"] == "image"]
     assert len(images) == 1

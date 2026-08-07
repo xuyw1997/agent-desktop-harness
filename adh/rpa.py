@@ -506,6 +506,7 @@ def run_robot(
             "report.html",
             "adh-rpa-events.jsonl",
             "adh-rpa-run.json",
+            "final-screenshot.png",
             "final-screenshot.bmp",
         )
         if (output_dir / name).is_file()
