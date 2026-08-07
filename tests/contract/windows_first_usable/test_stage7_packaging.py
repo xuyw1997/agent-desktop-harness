@@ -354,6 +354,16 @@ def test_unsigned_alpha_is_default_and_future_signing_stays_strict() -> None:
     assert toolchain == {"node_major": 24, "npm_major": 11}
 
 
+def test_refresh_stops_an_old_runtime_before_static_payload_verification() -> None:
+    refresh = (ROOT / "scripts/windows/refresh.ps1").read_text(encoding="utf-8")
+    stop_marker = "$InstalledRuntimeStopped = $true"
+    build_marker = "$BuildArguments = @("
+    assert stop_marker in refresh
+    assert build_marker in refresh
+    assert refresh.index(stop_marker) < refresh.index(build_marker)
+    assert "A failed pre-activation build must not leave" in refresh
+
+
 def test_payload_manifest_rejects_mixed_signing_state(stage7_root: Path) -> None:
     payload = _payload(stage7_root / "payload")
     identities = json.loads((payload / "payload-manifest.json").read_text(encoding="utf-8"))["pe_identities"]

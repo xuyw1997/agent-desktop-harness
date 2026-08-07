@@ -22,6 +22,7 @@ $LogPath = Join-Path $LogRoot "refresh.log"
 $BuildStdoutPath = Join-Path $LogRoot "refresh-build.stdout.log"
 $BuildStderrPath = Join-Path $LogRoot "refresh-build.stderr.log"
 $BackupCleanupDeferred = $false
+$InstalledRuntimeStopped = $false
 
 function Assert-ProductChild([string]$Path) {
     $ResolvedProductRoot = (Resolve-Path -LiteralPath $ProductRoot).Path
@@ -77,6 +78,14 @@ $Result = $null
 try {
     if (-not $SkipBuild) {
         Start-RefreshStep 1 $TotalSteps "Build and verify release payload"
+        # The static Doctor probe uses the session's canonical named pipe. Stop
+        # an older installed daemon before verification so it cannot answer a
+        # newer payload with a stale version/runtime identity.
+        if (Test-Path -LiteralPath (Join-Path $InstallRoot "adh.exe") -PathType Leaf) {
+            & (Join-Path $InstallRoot "adh.exe") stop | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "failed to stop the installed ADH runtime before payload verification" }
+            $InstalledRuntimeStopped = $true
+        }
         foreach ($BuildLog in @($BuildStdoutPath, $BuildStderrPath)) {
             if (Test-Path -LiteralPath $BuildLog) { Remove-Item -LiteralPath $BuildLog -Force }
         }
@@ -201,6 +210,12 @@ try {
 } catch {
     Fail-RefreshStep
     Show-RefreshFailureLog
+    if ($InstalledRuntimeStopped -and (Test-Path -LiteralPath (Join-Path $InstallRoot "adh.exe") -PathType Leaf)) {
+        # A failed pre-activation build must not leave the previous working
+        # installation stopped. `adh start` is idempotent if rollback already
+        # restarted it in the inner activation transaction.
+        & (Join-Path $InstallRoot "adh.exe") start | Out-Null
+    }
     throw
 }
 
