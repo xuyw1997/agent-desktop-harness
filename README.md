@@ -212,6 +212,36 @@ adh install agent --client codex --scope user
 Restart the agent host after installing its MCP connection and shared ADH skill.
 Claude can be selected with `--client claude`.
 
+### Updating ADH
+
+ADH does not currently provide an `adh update` subcommand. To upgrade an
+existing installation to the latest stable release, stop ADH and rerun the
+verified release installer:
+
+```powershell
+adh stop; $p="$env:TEMP\adh-update.ps1"; irm https://github.com/xuyw1997/agent-desktop-harness/releases/latest/download/install.ps1 -OutFile $p; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p
+```
+
+Open a new PowerShell window after the upgrade, then start ADH and verify the
+installed version and runtime health:
+
+```powershell
+adh start
+adh doctor
+```
+
+The installer recognizes the existing per-user installation as an upgrade,
+verifies the downloaded installer against its SHA-256 sidecar, and keeps the
+same install path. Existing MCP configurations therefore do not normally need
+to be changed. If you use the bundled agent skill, refresh that integration and
+restart the agent host:
+
+```powershell
+adh install agent --client codex --scope user
+```
+
+Use `--client claude` instead when appropriate.
+
 ### WinGet status
 
 `ADHProject.ADH` has **not yet been published to the WinGet community source**.
