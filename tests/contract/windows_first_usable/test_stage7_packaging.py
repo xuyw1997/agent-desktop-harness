@@ -65,8 +65,8 @@ def _payload(root: Path) -> Path:
     write_json(root / "release-metadata.json", release_metadata("a" * 40, 1_700_000_000))
     identities = {
         name: {
-            "file_version": "0.1.2.0",
-            "product_version": "0.1.2.0",
+            "file_version": "0.1.3.0",
+            "product_version": "0.1.3.0",
             "architecture": "x86_64",
             "signing_status": "unsigned",
             "publisher": None,
@@ -107,12 +107,12 @@ def test_windows_zip_is_deterministic_and_contains_manifest(stage7_root: Path) -
     payload = _payload(stage7_root / "payload")
     first = stage7_root / "first.zip"
     second = stage7_root / "second.zip"
-    write_deterministic_zip(payload, first, "adh-0.1.2-windows-x64")
-    write_deterministic_zip(payload, second, "adh-0.1.2-windows-x64")
+    write_deterministic_zip(payload, first, "adh-0.1.3-windows-x64")
+    write_deterministic_zip(payload, second, "adh-0.1.3-windows-x64")
     assert first.read_bytes() == second.read_bytes()
     with zipfile.ZipFile(first) as archive:
-        assert "adh-0.1.2-windows-x64/payload-manifest.json" in archive.namelist()
-        assert "adh-0.1.2-windows-x64/skills/adh/SKILL.md" in archive.namelist()
+        assert "adh-0.1.3-windows-x64/payload-manifest.json" in archive.namelist()
+        assert "adh-0.1.3-windows-x64/skills/adh/SKILL.md" in archive.namelist()
 
 
 def test_self_contained_installer_embeds_exact_payload_and_detects_tampering(
@@ -121,16 +121,16 @@ def test_self_contained_installer_embeds_exact_payload_and_detects_tampering(
     payload = _payload(stage7_root / "payload")
     stub = stage7_root / "adh-installer-stub.exe"
     stub.write_bytes(b"MZ installer stub fixture")
-    installer = stage7_root / "adh-0.1.2-windows-x64-installer.exe"
+    installer = stage7_root / "adh-0.1.3-windows-x64-installer.exe"
     result = write_embedded_installer(payload, stub, installer)
     assert result["ok"] is True
-    assert result["adh_version"] == "0.1.2"
+    assert result["adh_version"] == "0.1.3"
     assert result["file_count"] == len(list(path for path in payload.rglob("*") if path.is_file()))
     assert result["stub_size"] == stub.stat().st_size
     assert result["compression"] == "deflate"
     assert result["compressed_payload_size"] < result["uncompressed_payload_size"]
     assert inspect_embedded_installer(installer) == result
-    second = stage7_root / "adh-0.1.2-windows-x64-installer-second.exe"
+    second = stage7_root / "adh-0.1.3-windows-x64-installer-second.exe"
     assert write_embedded_installer(payload, stub, second)["sha256"] == result["sha256"]
     assert second.read_bytes() == installer.read_bytes()
     tampered = bytearray(installer.read_bytes())
@@ -155,7 +155,7 @@ def test_winget_manifests_reference_the_exact_installer(stage7_root: Path) -> No
     assert "Silent: install --silent" in installer_manifest
     assert (
         "InstallerUrl: https://github.com/xuyw1997/agent-desktop-harness/"
-        "releases/download/v0.1.2/adh-windows-x64-installer.exe"
+        "releases/download/v0.1.3/adh-windows-x64-installer.exe"
     ) in installer_manifest
 
 
@@ -368,8 +368,8 @@ def test_payload_manifest_rejects_mixed_signing_state(stage7_root: Path) -> None
     payload = _payload(stage7_root / "payload")
     identities = json.loads((payload / "payload-manifest.json").read_text(encoding="utf-8"))["pe_identities"]
     identities[windows_release.BINARIES[0]] = {
-        "file_version": "0.1.2.0",
-        "product_version": "0.1.2.0",
+        "file_version": "0.1.3.0",
+        "product_version": "0.1.3.0",
         "architecture": "x86_64",
         "signing_status": "signed",
         "publisher": "CN=ADH Test",

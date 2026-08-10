@@ -176,7 +176,7 @@ class MCPExecutionServer:
                 result = {
                     "protocolVersion": "2025-06-18",
                     "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": "adh", "version": "0.1.2"},
+                    "serverInfo": {"name": "adh", "version": "0.1.3"},
                     "instructions": (
                         "start_session is optional: run_python without session_id reuses the connection-default "
                         "session and creates one automatically when none is live. Use an explicit start_session "

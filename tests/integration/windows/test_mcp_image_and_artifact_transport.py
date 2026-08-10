@@ -33,7 +33,7 @@ def test_installed_mcp_returns_png_and_cli_exports_the_same_artifact(tmp_path: P
             "params": {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "adh-integration", "version": "0.1.2"},
+                "clientInfo": {"name": "adh-integration", "version": "0.1.3"},
             },
         },
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "start_session", "arguments": {}}},
