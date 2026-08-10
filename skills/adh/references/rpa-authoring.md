@@ -2,6 +2,8 @@
 
 Write and debug reusable Robot Framework RPA source the same way a coding agent writes and debugs application code. ADH does not generate business source from a completed session.
 
+Before writing or editing a task that imports `adh.robot.ADHLibrary`, read `robot-library-api.md` for the complete public keyword names, signatures, defaults, return types, and minimal examples. Do not inspect the library implementation during normal authoring. Read implementation source only to diagnose a suspected ADHLibrary defect or a confirmed mismatch between that public reference and validation/runtime behavior; never depend on private methods or implementation details in delivered source.
+
 Before discovery, app launch, dependency selection, or `init_rpa`, route any task that extracts text from a visible image or screen pixels through `../subskills/screenshot-text-extraction/SKILL.md`. That subskill applies to reusable Robot source as well as interactive exploration. Do not install an OCR package or replace the requested Windows Text Extractor flow with an OCR API unless the user explicitly changes the approach.
 
 Use this loop:

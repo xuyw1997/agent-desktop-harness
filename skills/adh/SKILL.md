@@ -16,6 +16,7 @@ Before controlling an app, read `references/basic-workflows.md` for the required
 Read only the reference needed for the current task:
 
 - `references/api.md` for method signatures, selectors, result transport, MCP lifecycle, or CLI-only execution.
+- `references/robot-library-api.md` before authoring or debugging Robot source that imports `adh.robot.ADHLibrary`; use it as the complete public keyword/signature contract.
 - `references/action-path-diagnostics.md` after an action, cell, selector, or partial-effects failure.
 - `references/platform-diagnostics.md` when MCP tools are absent or ADH has an installation, readiness, session, capture, integrity, or elevation problem.
 - `references/rpa-authoring.md` only when authoring or debugging reusable Robot Framework RPA source.
@@ -36,6 +37,8 @@ Drive observation from possible UI state changes, not from completed steps. Reus
 If the MCP tools are unavailable, read `references/platform-diagnostics.md` before using the CLI fallback. Do not route a desktop workflow through a shell CLI when host-managed ADH MCP tools are already loaded.
 
 For reusable Robot Framework workflows, use `init_rpa`, `validate_rpa`, and `run_rpa` instead of invoking `adh rpa init/validate/run` through the shell. Read `references/rpa-authoring.md` before authoring or debugging the workflow.
+
+For normal RPA authoring, do not inspect the `ADHLibrary` implementation source. Use `references/robot-library-api.md`, validation diagnostics, and run evidence. Read implementation source only when diagnosing a suspected library defect or a confirmed mismatch in the public contract, and never depend on private implementation details in delivered RPA source.
 
 ## Core loop
 
