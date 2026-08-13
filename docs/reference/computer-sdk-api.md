@@ -380,6 +380,9 @@ class Computer(Protocol):
         app: AppRef | str | None = None,
         title_contains: str | None = None,
         pid: int | None = None,
+        exclude_ids: WindowRef | WindowId | Iterable[WindowRef | WindowId] | None = None,
+        timeout: float = 0.0,
+        interval: float = 0.2,
     ) -> WindowRef: ...
 
     def launch_app(
@@ -627,8 +630,14 @@ verify
 
 解析优先级：`window` 优先，否则使用 `app`、`pid`、`title_contains` 的交集。至少提供一个条件。匹配为零时抛 `window_not_found`；匹配多个时抛 `window_ambiguous` 并在 `details.candidates` 返回摘要。不得默认取第一个。
 
+`timeout=0` 保持即时查询。大于零时，SDK 使用无截图、无 UIA tree 的 `list_windows()` 快照按 `interval` 有界轮询；`exclude_ids` 排除动作前已经存在的窗口，适合等待点击或快捷键异步创建的原生打开/保存对话框。等待过程中一旦出现多个未排除匹配，立即返回 `window_ambiguous`；超时返回包含查询、排除集合和实际等待时长的 `window_not_found`。
+
 该方法不激活窗口。stale handle 恢复也必须通过此方法，不得手工构造 `WindowRef`。
 它同时刷新 `WindowRef` 中的窗口状态快照；窗口移动、缩放或 show state 变化后应再次调用。
+
+#### 2026-08-13 原生对话框延迟等待更新
+
+动作成功只证明输入已派发，不证明新顶层窗口已创建并进入 EnumWindows。调用方应在动作前保存窗口 id 集合，并用 `get_window(..., exclude_ids=before_ids, timeout=..., interval=...)` 等待新窗口；不得在一次即时枚举为空后断言对话框不存在。返回目标后仍须 focus + observe，并验证文件名字段等对话框内容标记。
 
 ### 5.4 `launch_app(...)`
 

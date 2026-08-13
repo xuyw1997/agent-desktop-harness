@@ -23,6 +23,15 @@ Treat every `validate_rpa` source-health issue as blocking and inspect `diagnost
 6. Observe the current UI when it may have changed, edit only the source implicated by one testable hypothesis, and rerun the isolated case. Do not restart the whole task blindly after partial effects.
 7. Run happy-path and recovery regressions before delivery.
 
+For a native dialog created asynchronously by an action, record the ids from
+`List Windows` before the click or shortcut, then call `Get Window` with
+`exclude_windows`, a bounded `timeout`, and an `interval`. This wait belongs in
+ADHLibrary; do not implement it with `Sleep` or `Wait Until Keyword Succeeds`.
+Focus and observe the returned window and assert a dialog-specific element
+before acting. First make the workflow idempotent: if the current application
+state says no new dialog should be created, do not trigger the action or wait
+for a dialog.
+
 ## Robot vertical-slice gate
 
 Interactive `run_python` success proves only that exploration worked; it cannot replace a successful Robot execution. Before the first minimal Robot slice passes, do not add batch loops, pagination, broad recovery logic, final submission, or complete happy-path orchestration. Split independently verifiable stages into separate Tasks or tags. Useful stage boundaries may include target initialization, processing one item, producing output, submitting output, and the complete workflow, but choose names that fit the business task instead of copying a fixed scaffold. `init_rpa` remains neutral and must not generate those business Tasks. Run the complete workflow only after each prerequisite slice has passed independently in Robot.

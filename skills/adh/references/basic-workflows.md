@@ -115,6 +115,40 @@ If selection is ambiguous, call `list_windows()` and refine with `app`,
 first launch result by position, or continue without focusing and observing the
 chosen target.
 
+### Wait for an action-created window
+
+Native open/save dialogs and similar top-level windows can appear after the
+input action has already returned. Capture the existing ids before the action,
+then use the existing `get_window` API with a bounded wait and exclude those
+pre-existing windows:
+
+```python
+before_ids = {item.id for item in computer.list_windows()}
+computer.press_key(window, key="CTRL+O")
+dialog = computer.get_window(
+    app=window.app,
+    title_contains="打开",
+    exclude_ids=before_ids,
+    timeout=10.0,
+    interval=0.2,
+)
+computer.focus_window(dialog)
+dialog_state = computer.observe(
+    dialog,
+    include_screenshot=False,
+    include_tree=True,
+)
+dialog_state.find(role="textbox", name="文件名(N):", exact=True)
+```
+
+Do not replace this readiness condition with one immediate lookup or a fixed
+sleep. Excluding the before-action inventory prevents a stale dialog left by a
+prior attempt from satisfying the wait. Only start this wait when the current
+application state says the action should create a dialog; an already-complete
+page or disabled upload control is a different state that must be handled
+before triggering the action. After a match is returned, focus and observe it
+and verify a dialog-specific content marker before typing or clicking.
+
 ### Application foreground gate
 
 Apply this gate to every GUI application, whether it was launched, reused, or

@@ -241,6 +241,10 @@ class FakeComputer:
     def list_windows(self, app: object = None) -> list[WindowRef]:
         return list(self.windows)
 
+    def get_window(self, window=None, **values: object) -> WindowRef:
+        self.action_calls.append(("get_window", {"window": window, **values}))
+        return WINDOW
+
     def list_displays(self) -> list[DisplayRef]:
         return [DISPLAY]
 
@@ -576,6 +580,33 @@ def test_robot_observed_point_passes_snapshot_guard_to_computer() -> None:
             },
         ),
     ]
+
+
+def test_robot_get_window_forwards_bounded_wait_and_exclusions() -> None:
+    computer = FakeComputer()
+    library = library_with(computer)
+
+    found = library.get_window(
+        app="chrome.exe",
+        title_contains="打开",
+        exclude_windows=[WINDOW],
+        timeout="10s",
+        interval="200ms",
+    )
+
+    assert found == WINDOW
+    assert computer.action_calls == [(
+        "get_window",
+        {
+            "window": None,
+            "app": "chrome.exe",
+            "title_contains": "打开",
+            "pid": None,
+            "exclude_ids": [WINDOW],
+            "timeout": 10.0,
+            "interval": 0.2,
+        },
+    )]
 
 
 def test_library_exposes_global_desktop_keywords() -> None:

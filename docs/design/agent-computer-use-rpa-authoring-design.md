@@ -299,6 +299,28 @@ DOM id。关键词必须来自 variables，不能硬编码在 Robot keyword 中�
 RPA Challenge Input Forms 不属于本 smoke 的扩展步骤，单独由
 `agent-computer-use-rpa-challenge-input-forms-design.md` 定义和验收。
 
+### 7.2 动作触发的原生对话框等待
+
+更新时间：2026-08-13 21:05（Asia/Shanghai）。
+
+点击上传控件或发送打开快捷键返回成功，只表示输入动作已经派发，不表示 Windows 原生“打开”或“保存”对话框已经完成创建并可被顶层窗口枚举发现。因此，Robot RPA 必须在动作前使用 `List Windows` 保存窗口清单，动作后复用 `Get Window` 的 `exclude_windows`、`timeout` 和 `interval` 参数等待一个新匹配窗口。轮询由 `ADHLibrary`/Computer SDK 内化；agent-authored RPA 不应再用固定 `Sleep` 或手写 `Wait Until Keyword Succeeds` 包裹窗口查找。
+
+```robotframework
+${before}=    List Windows
+Press Key    ${window}    CTRL+O
+${dialog}=    Get Window
+...    app=${window.app}
+...    title_contains=打开
+...    exclude_windows=${before}
+...    timeout=10s
+...    interval=200ms
+Focus Window    ${dialog}
+${state}=    Observe Window    ${dialog}    include_screenshot=${FALSE}    include_tree=${TRUE}
+${filename}=    Find Element    ${state}    role=textbox    name=文件名(N):    exact=${TRUE}
+```
+
+排除动作前窗口 id 可防止上一次失败遗留的同名对话框误满足等待。等待仍保持 exact-one 语义：多个未排除匹配立即报告歧义，期限内没有匹配则报告超时。获取窗口后必须 focus + observe 并验证对话框内容标记，不能把窗口标题单独视为可操作证据。工作流还必须先判断业务状态是否允许或需要创建新对话框；如果页面已达到上传上限等状态，不应触发动作后继续等待一个本就不会出现的窗口。
+
 ## 8. CLI Surface
 
 RPA CLI 只提供工具链能力：

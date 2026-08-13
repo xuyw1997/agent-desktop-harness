@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, TypeAlias
 
 import sys
+import time
 
 from adh.ipc.windows_client import NamedPipeTransport, WindowsPipeClient
 from adh.ipc.windows_locator import resolve_endpoint
@@ -175,21 +176,100 @@ class Computer:
         app: AppRef | str | None = None,
         title_contains: str | None = None,
         pid: int | None = None,
+        exclude_ids: WindowRef | WindowId | Iterable[WindowRef | WindowId] | None = None,
+        timeout: float = 0.0,
+        interval: float = 0.2,
     ) -> WindowRef:
         if window is None and app is None and title_contains is None and pid is None:
             raise ValueError("at least one window query condition is required")
+        for name, value, allow_zero in (
+            ("timeout", timeout, True),
+            ("interval", interval, False),
+        ):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TypeError(f"{name} must be a number")
+            if value < 0 or (not allow_zero and value == 0):
+                comparison = "non-negative" if allow_zero else "greater than zero"
+                raise ValueError(f"{name} must be {comparison}")
         window_value: JSONValue
         if isinstance(window, WindowRef):
             window_value = window.id
         else:
             window_value = window
-        result = self._call("get_window", {
-            "window_id": window_value,
-            "app": app.id if isinstance(app, AppRef) else app,
-            "title_contains": title_contains,
-            "pid": pid,
-        })
-        return window_ref(_object(result, "get_window"))
+        excluded: set[WindowId] = set()
+        raw_excluded: Iterable[WindowRef | WindowId]
+        if isinstance(exclude_ids, (WindowRef, str, int)):
+            raw_excluded = (exclude_ids,)
+        else:
+            raw_excluded = exclude_ids or ()
+        for item in raw_excluded:
+            value = item.id if isinstance(item, WindowRef) else item
+            if isinstance(value, bool) or not isinstance(value, (str, int)):
+                raise TypeError("exclude_ids must contain WindowRef, string, or integer ids")
+            excluded.add(value)
+        if timeout == 0 and not excluded:
+            result = self._call("get_window", {
+                "window_id": window_value,
+                "app": app.id if isinstance(app, AppRef) else app,
+                "title_contains": title_contains,
+                "pid": pid,
+            })
+            return window_ref(_object(result, "get_window"))
+
+        started = time.monotonic()
+        deadline = started + float(timeout)
+        while True:
+            candidates = self.list_windows(None if window_value is not None else app)
+            if window_value is not None:
+                candidates = [item for item in candidates if item.id == window_value]
+            else:
+                if title_contains is not None:
+                    title = title_contains.casefold()
+                    candidates = [item for item in candidates if title in item.title.casefold()]
+                if pid is not None:
+                    candidates = [item for item in candidates if item.pid == pid]
+            candidates = [item for item in candidates if item.id not in excluded]
+            query: dict[str, JSONValue] = {
+                "window_id": window_value,
+                "app": app.id if isinstance(app, AppRef) else app,
+                "title_contains": title_contains,
+                "pid": pid,
+                "exclude_ids": sorted(excluded, key=lambda value: (type(value).__name__, str(value))),
+                "timeout_ms": round(float(timeout) * 1000),
+                "interval_ms": round(float(interval) * 1000),
+            }
+            if len(candidates) == 1:
+                return candidates[0]
+            if len(candidates) > 1:
+                raise ADHError(ErrorInfo(
+                    "window_ambiguous",
+                    "Multiple windows matched the supplied query.",
+                    "add_window_query_condition",
+                    True,
+                    {
+                        "query": query,
+                        "candidate_count": len(candidates),
+                        "candidates": [item.model_dump() for item in candidates[:8]],
+                        "candidates_truncated": len(candidates) > 8,
+                    },
+                ))
+            now = time.monotonic()
+            if now >= deadline:
+                raise ADHError(ErrorInfo(
+                    "window_not_found",
+                    "No window matched the supplied query before the wait timeout.",
+                    "list_windows",
+                    True,
+                    {
+                        "query": query,
+                        "waited_ms": round((now - started) * 1000),
+                        "candidate_count": 0,
+                        "candidates": [],
+                        "candidates_truncated": False,
+                        "retry_same_query": False,
+                    },
+                ))
+            time.sleep(min(float(interval), deadline - now))
 
     def launch_app(
         self,

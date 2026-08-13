@@ -675,3 +675,19 @@ public `ScreenInfo.width/height`、元素 bounds 和 point actions 都使用 `im
 调用方必须同时提供窗口截图坐标、产生该坐标的 `Observation` 和最长观察年龄。daemon pin 对应 snapshot 并校验 session/window ownership、截图存在和年龄；driver 在发送输入前再次校验坐标位于截图内、窗口 bounds/DPI 未变、窗口仍在同一 display、`topology_generation` 未变且目标仍是前台窗口。任何不一致返回 `stale_observation`（前台竞争可返回 `foreground_mismatch`），不得发送鼠标输入。
 
 该能力只绑定“当前观察”与“一次点击”，不保存坐标，也不尝试从 role/name 自动选择候选。可复用 Robot RPA 每次运行都必须从当次 observation bounds、声明的 target-relative geometry 或 agent-authored pure helper 重新计算点；探索阶段坐标不能进入源码。点击完成后以独立后置条件验证结果。
+
+## 11. 动作触发窗口的有界等待
+
+更新时间：2026-08-13 21:05（Asia/Shanghai）。
+
+Windows 输入动作完成与新顶层窗口可枚举是两个不同的时刻。特别是浏览器或桌面应用唤起原生“打开”“保存”对话框时，一次即时 `get_window` 可能发生在对话框创建之前；这类空结果不能证明对话框没有打开。
+
+本次不新增顶层公开接口，也不修改 native protocol。现有 `Computer.get_window` 增加可选的 `exclude_ids`、`timeout` 和 `interval`：
+
+- `timeout=0` 保持原有即时 `computer.get_window` 调用和错误语义，确保兼容现有调用方；
+- 显式等待或排除旧窗口时，Python SDK 使用 `list_windows()` 的轻量快照有界轮询，不采集 screenshot 或 UIA tree；
+- `exclude_ids` 接受动作前的 `WindowRef` 或窗口 id，排除之前已经存在的同名窗口，避免重试遗留窗口被误选；
+- 每次快照继续要求恰好一个未排除匹配。多个匹配立即返回 `window_ambiguous`；到达 deadline 仍无匹配则返回 `window_not_found`，诊断包含查询、排除集合、timeout/interval 和实际等待时长；
+- 找到目标只证明顶层窗口身份候选成立。调用方随后仍必须 focus + observe，并验证文件名字段等内容标记后才能输入或点击。
+
+该等待解决窗口枚举与异步创建之间的竞态，不替代业务前置条件判断。例如页面已达到上传数量上限时，正确行为是处理该状态，而不是等待一个不会创建的对话框。

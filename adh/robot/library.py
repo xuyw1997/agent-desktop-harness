@@ -437,9 +437,18 @@ class ADHLibrary:
         app: AppRef | str | None = None,
         title_contains: str | None = None,
         pid: int | None = None,
+        exclude_windows: Sequence[WindowRef | str | int] | None = None,
+        timeout: str | int | float = "0s",
+        interval: str | int | float = "200ms",
     ) -> WindowRef:
         return self._require_computer().get_window(
-            window, app=app, title_contains=title_contains, pid=None if pid is None else int(pid)
+            window,
+            app=app,
+            title_contains=title_contains,
+            pid=None if pid is None else int(pid),
+            exclude_ids=exclude_windows,
+            timeout=_seconds(timeout, 0.0),
+            interval=_seconds(interval, 0.2),
         )
 
     @keyword("Open App")

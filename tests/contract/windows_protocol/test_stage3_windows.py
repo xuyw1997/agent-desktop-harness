@@ -181,6 +181,89 @@ def test_stage3_sdk_routes_session_and_normalized_dtos() -> None:
     assert calls[2][1]["wait_for_window_ms"] == 1250
 
 
+def test_get_window_waits_for_a_new_window_and_excludes_the_prior_inventory() -> None:
+    calls = 0
+    old = {
+        **window(),
+        "app": "chrome.exe",
+        "title": "打开",
+    }
+    new = {
+        **window(),
+        "app": "chrome.exe",
+        "id": "hwnd:0000000000005678",
+        "title": "打开",
+    }
+
+    def handler(raw: bytes, timeout_ms: int) -> bytes:
+        nonlocal calls
+        del timeout_ms
+        request = decode_request(raw)
+        assert request.method == "computer.list_windows"
+        assert request.params["app"] == "chrome.exe"
+        calls += 1
+        return response(request, [old] if calls == 1 else [old, new])
+
+    computer = Computer(
+        WindowsPipeClient(FakeTransport(handler), IDENTITY),
+        "session-stage3",
+    )
+    found = computer.get_window(
+        app="chrome.exe",
+        title_contains="打开",
+        exclude_ids={"hwnd:0000000000001234"},
+        timeout=0.1,
+        interval=0.001,
+    )
+
+    assert found.id == "hwnd:0000000000005678"
+    assert found.title == "打开"
+    assert calls == 2
+
+
+def test_get_window_wait_validates_durations_and_reports_timeout() -> None:
+    def handler(raw: bytes, timeout_ms: int) -> bytes:
+        del timeout_ms
+        request = decode_request(raw)
+        return response(request, [])
+
+    computer = Computer(
+        WindowsPipeClient(FakeTransport(handler), IDENTITY),
+        "session-stage3",
+    )
+
+    with pytest.raises(ValueError, match="interval must be greater than zero"):
+        computer.get_window(app="chrome.exe", timeout=1, interval=0)
+    with pytest.raises(ADHError) as failure:
+        computer.get_window(app="chrome.exe", timeout=0.001, interval=0.001)
+    assert failure.value.info.code == "window_not_found"
+    assert failure.value.info.details["query"]["timeout_ms"] == 1
+
+
+def test_get_window_accepts_one_excluded_window_id() -> None:
+    seen_requests = 0
+
+    def handler(raw: bytes, timeout_ms: int) -> bytes:
+        nonlocal seen_requests
+        del timeout_ms
+        request = decode_request(raw)
+        seen_requests += 1
+        return response(request, [window()])
+
+    computer = Computer(
+        WindowsPipeClient(FakeTransport(handler), IDENTITY),
+        "session-stage3",
+    )
+
+    with pytest.raises(ADHError) as failure:
+        computer.get_window(
+            app="notepad.exe",
+            exclude_ids="hwnd:0000000000001234",
+        )
+    assert failure.value.info.code == "window_not_found"
+    assert seen_requests == 1
+
+
 def test_stage3_observe_supports_all_four_artifact_flag_combinations() -> None:
     requested: list[tuple[bool, bool]] = []
     observations: dict[tuple[bool, bool], Observation] = {}

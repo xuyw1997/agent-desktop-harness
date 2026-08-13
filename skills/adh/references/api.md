@@ -10,7 +10,7 @@ computer.list_apps() -> list[AppRef]
 computer.list_displays() -> list[DisplayRef]
 computer.get_display(display=None, *, primary=False, window=None) -> DisplayRef
 computer.list_windows(app=None) -> list[WindowRef]
-computer.get_window(window=None, *, app=None, title_contains=None, pid=None) -> WindowRef
+computer.get_window(window=None, *, app=None, title_contains=None, pid=None, exclude_ids=None, timeout=0.0, interval=0.2) -> WindowRef
 computer.launch_app(app=None, *, bundle_id=None, aumid=None, args=None, wait_for_window=10.0) -> LaunchResult
 computer.focus_window(window) -> ActionResult
 computer.observe(window, *, include_screenshot=True, include_tree=True, include_actions=False) -> Observation
@@ -37,6 +37,23 @@ load_observation_fixture(path) -> dict
 refresh them after the window moves, resizes, minimizes, restores, or maximizes.
 The bounds are screen-space metadata; continue to use observation screenshot
 coordinates for window actions.
+
+`get_window` is immediate by default. When a click or shortcut can create a
+top-level window asynchronously, capture the pre-action ids and pass them as
+`exclude_ids` with a bounded `timeout`. The SDK polls lightweight window
+inventories and still requires exactly one unexcluded match:
+
+```python
+before_ids = {item.id for item in computer.list_windows()}
+computer.press_key(window, key="CTRL+O")
+dialog = computer.get_window(
+    app=window.app,
+    title_contains="打开",
+    exclude_ids=before_ids,
+    timeout=10.0,
+    interval=0.2,
+)
+```
 
 Use `computer.list_apps()` before launch when the installed application identity
 is unknown. Its canonical IDs are directly reusable with `launch_app`:

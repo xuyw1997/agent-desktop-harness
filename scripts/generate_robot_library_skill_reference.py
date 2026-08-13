@@ -25,7 +25,7 @@ KEYWORDS = {
     "List Displays": KeywordDoc("Session and targets", "List displays in the current topology.", "${displays}=    List Displays"),
     "Get Display": KeywordDoc("Session and targets", "Resolve one display by identity, primary flag, or window.", "${display}=    Get Display    primary=${TRUE}"),
     "List Windows": KeywordDoc("Session and targets", "List windows, optionally filtered by application.", "${windows}=    List Windows    app=${app}"),
-    "Get Window": KeywordDoc("Session and targets", "Resolve exactly one window from stable criteria.", "${window}=    Get Window    app=${app}    title_contains=Invoice"),
+    "Get Window": KeywordDoc("Session and targets", "Resolve exactly one window immediately or with a bounded wait.", "${window}=    Get Window    app=${app}    title_contains=Invoice    timeout=10s"),
     "Open App": KeywordDoc("Session and targets", "Launch an application and track newly owned windows.", "${launched}=    Open App    ${app}    wait_for_window=10s"),
     "Focus Window": KeywordDoc("Session and targets", "Bring the target window to the foreground.", "Focus Window    ${window}"),
     "Close Window": KeywordDoc("Session and targets", "Close a window with Alt+F4 and wait for removal.", "Close Window    ${window}    timeout=5s"),

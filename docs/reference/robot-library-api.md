@@ -87,9 +87,28 @@ Click Element  ${window}         ${editor}
 | `Stop ADH Session` | none | none |
 | `List Apps` | none | AppRef[] |
 | `List Windows` | `app=None` | WindowRef[] |
-| `Get Window` | `window=None, app=None, title_contains=None, pid=None` | WindowRef |
+| `Get Window` | `window=None, app=None, title_contains=None, pid=None, exclude_windows=None, timeout=0s, interval=200ms` | WindowRef |
 | `Open App` | `app, args=None, wait_for_window=10s` | LaunchResult |
 | `Focus Window` | `window` | none |
+
+`Get Window` 默认为即时查询。对于点击或快捷键异步创建的原生打开/保存对话框，先用
+`List Windows` 保存动作前的窗口清单，再把它作为 `exclude_windows` 传入，并设置有界的
+`timeout` 与 `interval`。Library 在内部轮询轻量窗口清单；调用方不需要编写循环或固定
+`Sleep`。返回后仍需 `Focus Window`、`Observe Window`，并验证文件名输入框等对话框内容标记。
+
+```robotframework
+${before}=    List Windows
+Press Key    ${window}    CTRL+O
+${dialog}=    Get Window
+...    app=${window.app}
+...    title_contains=打开
+...    exclude_windows=${before}
+...    timeout=10s
+...    interval=200ms
+Focus Window    ${dialog}
+${dialog_state}=    Observe Window    ${dialog}    include_screenshot=${FALSE}    include_tree=${TRUE}
+${filename}=    Find Element    ${dialog_state}    role=textbox    name=文件名(N):    exact=${TRUE}
+```
 
 `WindowRef` 的 `bounds`、`dpi`、`visible`、`minimized`、`maximized` 是可选的返回时状态快照。窗口状态变化后再次调用 `Get Window` 刷新。`bounds` 是 screen-space metadata，不能替代 observation 中的窗口相对动作坐标。
 
