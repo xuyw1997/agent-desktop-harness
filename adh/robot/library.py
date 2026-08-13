@@ -859,6 +859,68 @@ class ADHLibrary:
             ),
         )
 
+    @keyword("Hover Element")
+    def hover_element(
+        self,
+        window: WindowRef,
+        element: ElementRef,
+        delivery: str = "auto",
+        verify: str = "auto",
+    ) -> None:
+        self._remember_window(window)
+        self._run_action(
+            "Hover Element",
+            window,
+            lambda: self._require_computer().hover(
+                window, element=element, delivery=delivery, verify=verify
+            ),
+        )
+
+    @keyword("Hover Point")
+    def hover_point(
+        self,
+        window: WindowRef,
+        x: float | int,
+        y: float | int,
+        delivery: str = "auto",
+        verify: str = "auto",
+    ) -> None:
+        self._remember_window(window)
+        self._run_action(
+            "Hover Point",
+            window,
+            lambda: self._require_computer().hover(
+                window, at=(float(x), float(y)), delivery=delivery, verify=verify
+            ),
+        )
+
+    @keyword("Hover Observed Point")
+    def hover_observed_point(
+        self,
+        window: WindowRef,
+        observation: Observation,
+        x: float | int,
+        y: float | int,
+        max_age: str | int | float = "5s",
+        delivery: str = "auto",
+        verify: str = "none",
+    ) -> None:
+        self._remember_window(window)
+        self._remember_observation(observation)
+        max_age_ms = round(_seconds(max_age, 5.0) * 1000)
+        self._run_action(
+            "Hover Observed Point",
+            window,
+            lambda: self._require_computer().hover(
+                window,
+                at=(float(x), float(y)),
+                observation=observation,
+                max_age_ms=max_age_ms,
+                delivery=delivery,
+                verify=verify,
+            ),
+        )
+
     @keyword("Perform Secondary Action")
     def perform_secondary_action(
         self,

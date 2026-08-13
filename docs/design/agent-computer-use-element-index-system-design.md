@@ -2,7 +2,7 @@
 
 日期：2026-07-06
 
-本文定义 `computer.observe` 与 `computer.click` / `type_text` / `set_value` / `scroll` / `drag` 等语义方法之间的元素索引协议。CLI 和 Robot adapter 使用同一协议。
+本文定义 `computer.observe` 与 `computer.click` / `hover` / `type_text` / `set_value` / `scroll` / `drag` 等语义方法之间的元素索引协议。CLI 和 Robot adapter 使用同一协议。
 
 最终结论：
 
@@ -698,7 +698,7 @@ observe
 1. 先 `state = computer.observe(window)`。
 2. 从文本 tree 选择 element_index。
 3. 用 `state.element(index)` 构造 snapshot-bound ElementRef。
-4. 调用 `computer.click/type_text/set_value/scroll/drag`。
+4. 调用 `computer.click/hover/type_text/set_value/scroll/drag`。
 5. UI 明显变化后重新 observe。
 6. 不要把旧 state 的 element 用于已经变化的 UI。
 ```

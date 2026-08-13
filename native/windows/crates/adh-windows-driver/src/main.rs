@@ -22,9 +22,9 @@ use adh_windows_bindings::{
     enumerate_displays, enumerate_windows, foreground_window, initialize_per_monitor_dpi_awareness,
     input_desktop_available, install_crash_handler, perform_uia_action, process_is_running,
     process_security, read_control_tree, resolve_display, resolve_window, search_path_executable,
-    send_key_tokens, send_mouse_click, send_mouse_double_click, send_mouse_drag, send_text_input,
-    send_wheel_input, AppLaunchKind, DisplayInfo, ForegroundState, InstalledApp, NamedPipeServer,
-    UiActionError, UiActionKind, UiActionTarget, UiTreeError, WindowInfo,
+    send_key_tokens, send_mouse_click, send_mouse_double_click, send_mouse_drag, send_mouse_move,
+    send_text_input, send_wheel_input, AppLaunchKind, DisplayInfo, ForegroundState, InstalledApp,
+    NamedPipeServer, UiActionError, UiActionKind, UiActionTarget, UiTreeError, WindowInfo,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -220,6 +220,7 @@ fn route(state: &DriverState, request: RequestEnvelope) -> ResponseEnvelope {
             "computer.focus_window"
             | "computer.click"
             | "computer.double_click"
+            | "computer.hover"
             | "computer.perform_secondary"
             | "computer.type_text"
             | "computer.set_value"
@@ -937,6 +938,17 @@ fn dispatch_action(request: DriverActionRequest) -> Result<DriverActionResponse,
             })?;
             send_mouse_double_click(point.0, point.1)
         }
+        DriverAction::Hover => {
+            let point = point.ok_or_else(|| {
+                driver_error(
+                    "stale_element",
+                    "The hover target has no usable bounds.",
+                    Some("observe"),
+                    true,
+                )
+            })?;
+            send_mouse_move(point.0, point.1)
+        }
         DriverAction::TypeText { text } => {
             if request.element.is_some() {
                 let point = point.ok_or_else(|| {
@@ -1138,6 +1150,7 @@ fn semantic_action(action: &DriverAction, verify: bool) -> Option<(&'static str,
         )),
         DriverAction::FocusWindow
         | DriverAction::DoubleClick
+        | DriverAction::Hover
         | DriverAction::PressKey { .. }
         | DriverAction::Drag { .. } => None,
     }
@@ -1209,7 +1222,9 @@ fn round_i32(value: f64) -> i32 {
 
 fn foreground_path(action: &DriverAction) -> &'static str {
     match action {
-        DriverAction::Click | DriverAction::DoubleClick => "windows.send_input.foreground_mouse",
+        DriverAction::Click | DriverAction::DoubleClick | DriverAction::Hover => {
+            "windows.send_input.foreground_mouse"
+        }
         DriverAction::TypeText { .. } | DriverAction::PressKey { .. } => {
             "windows.send_input.foreground_keyboard"
         }
@@ -1801,6 +1816,16 @@ fn driver_window(window: WindowInfo) -> DriverWindow {
             id: WindowId::String(window.id),
             title: Some(window.title),
             pid: Some(window.process_id),
+            bounds: Some(Rect {
+                x: f64::from(window.bounds.left),
+                y: f64::from(window.bounds.top),
+                width: f64::from(window.bounds.width()),
+                height: f64::from(window.bounds.height()),
+            }),
+            dpi: Some(window.dpi),
+            visible: Some(window.visible),
+            minimized: Some(window.minimized),
+            maximized: Some(window.maximized),
         },
         class_name: window.class_name,
         executable_path: window.executable_path,
@@ -2003,6 +2028,7 @@ mod tests {
             executable_path: Some(r"C:\Windows\System32\notepad.exe".into()),
             visible: true,
             minimized: false,
+            maximized: false,
             bounds: NativeRect {
                 left: 0,
                 top: 0,

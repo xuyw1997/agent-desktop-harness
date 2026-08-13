@@ -80,6 +80,9 @@ Examples are individual keyword calls and assume prerequisite variables such as
 | `Click Observed Point` | `window: WindowRef, observation: Observation, x: float \| int, y: float \| int, max_age: str \| int \| float = '5s', delivery: str = 'auto', verify: str = 'none'` | `None` | Click a fresh observation-bound point with staleness guards. | `Click Observed Point    ${window}    ${state}    ${point.x}    ${point.y}` |
 | `Double Click Element` | `window: WindowRef, element: ElementRef, delivery: str = 'auto', verify: str = 'auto'` | `None` | Double-click a current ElementRef. | `Double Click Element    ${window}    ${item}` |
 | `Double Click Point` | `window: WindowRef, x: float \| int, y: float \| int, delivery: str = 'auto', verify: str = 'auto'` | `None` | Double-click declared window-relative coordinates. | `Double Click Point    ${window}    ${x}    ${y}` |
+| `Hover Element` | `window: WindowRef, element: ElementRef, delivery: str = 'auto', verify: str = 'auto'` | `None` | Move the pointer to a current ElementRef without clicking. | `Hover Element    ${window}    ${item}` |
+| `Hover Point` | `window: WindowRef, x: float \| int, y: float \| int, delivery: str = 'auto', verify: str = 'auto'` | `None` | Move the pointer to declared window-relative coordinates. | `Hover Point    ${window}    ${x}    ${y}` |
+| `Hover Observed Point` | `window: WindowRef, observation: Observation, x: float \| int, y: float \| int, max_age: str \| int \| float = '5s', delivery: str = 'auto', verify: str = 'none'` | `None` | Move to a fresh observation-bound point with staleness guards. | `Hover Observed Point    ${window}    ${state}    ${point.x}    ${point.y}` |
 | `Perform Secondary Action` | `window: WindowRef, element: ElementRef, action: str, delivery: str = 'auto', verify: str = 'auto'` | `None` | Invoke an action disclosed by include_actions observation. | `Perform Secondary Action    ${window}    ${item}    ${action}` |
 | `Type Text` | `window: WindowRef, text: str, element: ElementRef \| None = None, delivery: str = 'auto', verify: str = 'auto'` | `None` | Type text into a window or current element. | `Type Text    ${window}    hello    element=${editor}` |
 | `Set Field Value` | `window: WindowRef, value: str, element: ElementRef, delivery: str = 'auto', verify: str = 'auto'` | `None` | Replace an element value through UIA ValuePattern. | `Set Field Value    ${window}    paid    ${field}` |
@@ -121,8 +124,10 @@ Examples are individual keyword calls and assume prerequisite variables such as
   semantic match. Refine ambiguous selectors; never select by list position.
 - `ElementRef` values are bound to their originating Observation. Re-observe after UI
   changes and never persist snapshot ids, element indexes, or ephemeral element tokens.
-- Prefer semantic element actions. Use `Click Observed Point` for a transient point
-  derived from the same fresh Observation. Use `Click Point`, `Double Click Point`, or
+- Prefer semantic element actions. `Hover Element` moves the pointer without pressing
+  a button; observe again to verify any tooltip, menu, or preview it should reveal.
+  Use `Click Observed Point` or `Hover Observed Point` for a transient point
+  derived from the same fresh Observation. Use `Click Point`, `Double Click Point`, `Hover Point`, or
   `Drag` only with the declared target-relative coordinate contract required by
   `rpa-authoring.md`; never copy absolute coordinates from exploration.
 - Use `Observe Desktop` and `Drag Desktop` only for desktop-only overlays. After a

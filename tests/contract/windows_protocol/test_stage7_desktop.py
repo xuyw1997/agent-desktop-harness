@@ -9,7 +9,7 @@ from adh.sdk import ADHError, Computer, Rect, WindowRef
 from adh.sdk.protocol import VersionIdentity, decode_request, encode_json, observation
 
 
-IDENTITY = VersionIdentity("0.1.3", "runtime-stage7")
+IDENTITY = VersionIdentity("0.1.4", "runtime-stage7")
 EDGE = WindowRef("msedge.exe", "hwnd:0000000000001234", "Invoice", 1234)
 
 
@@ -230,6 +230,35 @@ def test_click_can_bind_a_point_to_a_fresh_window_observation() -> None:
         "max_age_ms": 750,
     }
     assert calls[0]["at"] == {"x": 320.0, "y": 240.0}
+
+
+def test_hover_can_bind_a_point_to_a_fresh_window_observation() -> None:
+    calls: list[dict[str, Any]] = []
+
+    def handler(raw: bytes, timeout_ms: int) -> bytes:
+        del timeout_ms
+        request = decode_request(raw)
+        assert request.method == "computer.hover"
+        calls.append(dict(request.params))
+        return response(request, {"ok": True})
+
+    computer = Computer(
+        WindowsPipeClient(FakeTransport(handler), IDENTITY),
+        "session-stage7",
+    )
+    state = window_observation()
+
+    assert computer.hover(
+        EDGE,
+        at=(320, 240),
+        observation=state,
+        max_age_ms=750,
+        verify="none",
+    ).ok
+    assert calls[0]["point_guard"] == {
+        "snapshot_id": "snapshot-window",
+        "max_age_ms": 750,
+    }
 
 
 def test_observed_point_validation_rejects_unsafe_local_inputs() -> None:

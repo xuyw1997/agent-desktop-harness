@@ -4,7 +4,17 @@
   "platform": "windows",
   "capture_scope": "window",
   "capture_failures": [],
-  "window": {"app": "notepad.exe", "id": 5678, "title": "Untitled - Notepad", "pid": 1234},
+  "window": {
+    "app": "notepad.exe",
+    "id": 5678,
+    "title": "Untitled - Notepad",
+    "pid": 1234,
+    "bounds": {"x": 100.0, "y": 80.0, "width": 900.0, "height": 700.0},
+    "dpi": 144,
+    "visible": true,
+    "minimized": false,
+    "maximized": false
+  },
   "screen": {
     "coordinate_space": "window_screenshot",
     "width": 900,

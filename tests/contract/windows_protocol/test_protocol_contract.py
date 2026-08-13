@@ -35,7 +35,7 @@ from adh.sdk.protocol import (
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURES = ROOT / "tests/contract/windows_protocol/fixtures"
 IDENTITY = VersionIdentity(
-    "0.1.3", "adh-runtime-sha256-32e4a326b12c32a262e7f153c631d370797569395dfa7ef323e305d04d943505"
+    "0.1.4", "adh-runtime-sha256-32e4a326b12c32a262e7f153c631d370797569395dfa7ef323e305d04d943505"
 )
 
 
@@ -68,7 +68,7 @@ def test_unknown_fields_are_ignored_but_malformed_input_is_rejected() -> None:
     with pytest.raises(ProtocolDecodeError):
         decode_request('{"id":"missing-fields"}')
     with pytest.raises(ProtocolDecodeError):
-        decode_response('{"id":"x","adh_version":"0.1.3","runtime_id":"x","ok":false,"error":null}')
+        decode_response('{"id":"x","adh_version":"0.1.4","runtime_id":"x","ok":false,"error":null}')
 
 
 def test_observation_is_immutable_and_element_ref_is_delayed() -> None:
@@ -237,7 +237,7 @@ def test_identity_mismatch_is_rejected_before_result_use() -> None:
         IDENTITY.validate_peer(VersionIdentity("0.2.0", IDENTITY.runtime_id))
     assert error.value.info.code == "version_mismatch"
     with pytest.raises(ADHError) as error:
-        IDENTITY.validate_peer(VersionIdentity("0.1.3", "other"))
+        IDENTITY.validate_peer(VersionIdentity("0.1.4", "other"))
     assert error.value.info.code == "runtime_identity_mismatch"
 
 
@@ -280,7 +280,11 @@ def test_computer_fake_transport_lists_apps_and_windows() -> None:
                 "windows": [],
             }]
             if request.method == "computer.list_apps"
-            else [{"app": "notepad.exe", "id": 5678, "title": "Untitled - Notepad", "pid": 1234}]
+            else [{
+                "app": "notepad.exe", "id": 5678, "title": "Untitled - Notepad", "pid": 1234,
+                "bounds": {"x": 20, "y": 30, "width": 800, "height": 600},
+                "dpi": 144, "visible": True, "minimized": False, "maximized": True,
+            }]
         )
         return encode_json({
             "id": request.id, "adh_version": IDENTITY.adh_version, "runtime_id": IDENTITY.runtime_id,
@@ -291,7 +295,12 @@ def test_computer_fake_transport_lists_apps_and_windows() -> None:
 
     computer = Computer._from_client(WindowsPipeClient(FakeTransport(handler), IDENTITY))
     assert computer.list_apps()[0].name == "Notepad"
-    assert computer.list_windows()[0] == WindowRef("notepad.exe", 5678, "Untitled - Notepad", 1234)
+    window = computer.list_windows()[0]
+    assert window.app == "notepad.exe" and window.id == 5678
+    assert window.bounds is not None
+    assert window.bounds.width == 800 and window.bounds.height == 600
+    assert window.dpi == 144 and window.visible is True
+    assert window.minimized is False and window.maximized is True
 
 
 def test_computer_completed_actions_and_verify_payloads() -> None:
@@ -324,6 +333,7 @@ def test_computer_completed_actions_and_verify_payloads() -> None:
 
     assert computer.focus_window(window).ok
     assert computer.double_click(window, element=element, verify="none").ok
+    assert computer.hover(window, element=element, verify="none").ok
     assert computer.perform_secondary(window, element=element, action="invoke", verify="none").ok
     assert computer.set_value(window, "replacement", element=element, verify="none").ok
     assert computer.drag(window, start=(10, 20), end=(30, 40), verify="none").ok
@@ -334,24 +344,25 @@ def test_computer_completed_actions_and_verify_payloads() -> None:
     assert [request.method for request in requests] == [
         "computer.focus_window",
         "computer.double_click",
+        "computer.hover",
         "computer.perform_secondary",
         "computer.set_value",
         "computer.drag",
         "computer.verify",
     ]
-    assert requests[2].params["action"] == "invoke"
-    assert requests[3].params["value"] == "replacement"
-    assert requests[4].params["start"] == {"x": 10.0, "y": 20.0}
-    assert requests[5].params["condition"] == {"text_visible": "replacement"}
+    assert requests[3].params["action"] == "invoke"
+    assert requests[4].params["value"] == "replacement"
+    assert requests[5].params["start"] == {"x": 10.0, "y": 20.0}
+    assert requests[6].params["condition"] == {"text_visible": "replacement"}
 
 
 def test_generated_method_inventory_matches_public_surface() -> None:
     expected = {
         "connect", "list_apps", "list_displays", "get_display", "list_windows", "get_window",
         "launch_app", "focus_window", "observe", "observe_desktop", "project_to_desktop",
-        "click", "double_click", "perform_secondary", "type_text", "set_value", "press_key",
+        "click", "double_click", "hover", "perform_secondary", "type_text", "set_value", "press_key",
         "press_global_key", "scroll", "drag", "drag_desktop", "verify",
     }
     assert READY_METHODS | set(UNAVAILABLE_METHODS) == expected
-    assert len(READY_METHODS) == 22
+    assert len(READY_METHODS) == 23
     assert all(hasattr(Computer, name) for name in expected)

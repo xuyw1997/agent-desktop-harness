@@ -147,6 +147,7 @@ pub enum DriverAction {
     FocusWindow,
     Click,
     DoubleClick,
+    Hover,
     PerformSecondary {
         action: String,
     },

@@ -5,12 +5,12 @@ from typing import Any
 import pytest
 
 from adh.ipc.windows_client import FakeTransport, WindowsPipeClient
-from adh.sdk import Computer, Observation, WindowRef
+from adh.sdk import Computer, Observation, Rect, WindowRef
 from adh.sdk.errors import ADHError
 from adh.sdk.protocol import VersionIdentity, decode_request, encode_json
 
 
-IDENTITY = VersionIdentity("0.1.3", "runtime-stage3")
+IDENTITY = VersionIdentity("0.1.4", "runtime-stage3")
 
 
 def response(request: Any, result: Any) -> bytes:
@@ -41,7 +41,26 @@ def window() -> dict[str, object]:
         "id": "hwnd:0000000000001234",
         "title": "Stage 3 - Notepad",
         "pid": 1234,
+        "bounds": {"x": -1920.0, "y": 50.0, "width": 800.0, "height": 600.0},
+        "dpi": 144,
+        "visible": True,
+        "minimized": False,
+        "maximized": True,
     }
+
+
+def expected_window() -> WindowRef:
+    return WindowRef(
+        app="notepad.exe",
+        id="hwnd:0000000000001234",
+        title="Stage 3 - Notepad",
+        pid=1234,
+        bounds=Rect(x=-1920.0, y=50.0, width=800.0, height=600.0),
+        dpi=144,
+        visible=True,
+        minimized=False,
+        maximized=True,
+    )
 
 
 def observation(include_screenshot: bool, include_tree: bool) -> dict[str, object]:
@@ -149,7 +168,7 @@ def test_stage3_sdk_routes_session_and_normalized_dtos() -> None:
         "session-stage3",
     )
     listed = computer.list_windows("notepad")
-    assert listed == [WindowRef(**window())]
+    assert listed == [expected_window()]
     assert computer.get_window(listed[0]) == listed[0]
     launched = computer.launch_app(
         r"C:\Windows\System32\notepad.exe",
@@ -180,7 +199,7 @@ def test_stage3_observe_supports_all_four_artifact_flag_combinations() -> None:
         WindowsPipeClient(FakeTransport(handler), IDENTITY),
         "session-stage3",
     )
-    target = WindowRef(**window())
+    target = expected_window()
     for screenshot, tree in ((False, False), (False, True), (True, False), (True, True)):
         observed = computer.observe(
             target,
@@ -254,7 +273,7 @@ def test_stage3_observe_preserves_bounded_uia_provider_failure_facts() -> None:
     )
 
     with pytest.raises(ADHError) as raised:
-        computer.observe(WindowRef(**window()))
+        computer.observe(expected_window())
 
     assert raised.value.info.code == "uia_observation_provider_failed"
     assert raised.value.info.retryable is True

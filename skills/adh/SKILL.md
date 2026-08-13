@@ -1,13 +1,13 @@
 ---
 name: adh
-description: Control real Windows desktop applications with the ADH trusted-Python Computer SDK over eight MCP tools or the ADH CLI. Use to discover, launch, or focus apps; observe windows or displays; click, type, set values, press window or global keys, scroll, drag windows or desktop overlays, or verify UI state; diagnose ADH readiness; or author and debug a reusable RPA workflow.
+description: Control real Windows desktop applications with the ADH trusted-Python Computer SDK over eight MCP tools or the ADH CLI. Use to discover, launch, or focus apps; observe windows or displays; click, hover, type, set values, press window or global keys, scroll, drag windows or desktop overlays, or verify UI state; diagnose ADH readiness; or author and debug a reusable RPA workflow.
 ---
 
 # ADH Computer Use
 
 Use ADH through its Python code-first surface. Do not call the native driver, named pipes, internal action paths, or another desktop automation library.
 
-Prefer the host shell, filesystem/network APIs, or ordinary code whenever they can complete the requested step without manipulating visible desktop state. Use ADH only for steps that require the actual user-session UI, such as observing screen pixels or accessibility state, focusing a window, clicking, typing, dragging, or operating a system overlay. In a mixed workflow, keep preparation, file access, clipboard reads, parsing, and other non-UI work in shell or code, and cross into ADH only at the visible-UI boundary. Do not replace an explicitly requested real-application interaction with a hidden shell implementation.
+Prefer the host shell, filesystem/network APIs, or ordinary code whenever they can complete the requested step without manipulating visible desktop state. Use ADH only for steps that require the actual user-session UI, such as observing screen pixels or accessibility state, focusing a window, clicking, hovering, typing, dragging, or operating a system overlay. In a mixed workflow, keep preparation, file access, clipboard reads, parsing, and other non-UI work in shell or code, and cross into ADH only at the visible-UI boundary. Do not replace an explicitly requested real-application interaction with a hidden shell implementation.
 
 ## Read first
 

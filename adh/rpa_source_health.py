@@ -343,7 +343,7 @@ def _robot_health(path: str, text: str) -> tuple[SourceFinding, ...]:
     argument_variables: set[str] = set()
     reference_counts: dict[str, int] = {}
     selector_assignments: list[tuple[str, _RobotStatement]] = []
-    clicks: list[tuple[_RobotStatement, tuple[str, ...]]] = []
+    observed_point_actions: list[tuple[_RobotStatement, tuple[str, ...]]] = []
     findings: list[SourceFinding] = []
     for statement in statements:
         variables, keyword, arguments = _assignment(statement)
@@ -379,8 +379,8 @@ def _robot_health(path: str, text: str) -> tuple[SourceFinding, ...]:
             assignments.setdefault(variable, []).append((keyword, arguments, statement))
             if keyword in _SELECTOR_KEYWORDS:
                 selector_assignments.append((variable, statement))
-        if keyword == "click observed point":
-            clicks.append((statement, arguments))
+        if keyword in {"click observed point", "hover observed point"}:
+            observed_point_actions.append((statement, arguments))
 
     def assignment_before(
         variable: str,
@@ -424,7 +424,7 @@ def _robot_health(path: str, text: str) -> tuple[SourceFinding, ...]:
                 f"selector result ${{{variable}}} is never used",
             ))
 
-    for statement, arguments in clicks:
+    for statement, arguments in observed_point_actions:
         observation_value, x_value, y_value = _click_arguments(arguments)
         observation_names = () if observation_value is None else _reference_names(observation_value)
         observation_name = observation_names[0] if len(observation_names) == 1 else None
@@ -472,7 +472,7 @@ def _robot_health(path: str, text: str) -> tuple[SourceFinding, ...]:
                 "untraceable_observed_point",
                 path,
                 statement.line,
-                "Click Observed Point must use the current Observation and coordinates derived from its bounds/center or an annotated pure helper",
+                "Observed-point actions must use the current Observation and coordinates derived from its bounds/center or an annotated pure helper",
             ))
     return tuple(findings)
 

@@ -330,6 +330,8 @@ pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
                 true,
             )
         }),
+        "computer.hover" => decode::<ActionRequest>(&request.params)
+            .and_then(|params| action(state, "hover", params, DriverAction::Hover, true)),
         "computer.perform_secondary" => {
             decode::<ActionRequest>(&request.params).and_then(|params| {
                 let requested = params
@@ -710,6 +712,7 @@ fn run_worker_child(state: &DaemonState, request: WorkerChildRequest) -> Result<
             | "computer.focus_window"
             | "computer.click"
             | "computer.double_click"
+            | "computer.hover"
             | "computer.perform_secondary"
             | "computer.type_text"
             | "computer.set_value"
@@ -820,6 +823,8 @@ fn dispatch_worker_child(
                 false,
             )
         }),
+        "computer.hover" => decode::<ActionRequest>(&params)
+            .and_then(|value| action(state, "hover", value, DriverAction::Hover, false)),
         "computer.perform_secondary" => decode::<ActionRequest>(&params).and_then(|value| {
             let requested = value
                 .action
@@ -1840,17 +1845,18 @@ fn validate_action(method: &str, request: &ActionRequest) -> Result<(), ErrorInf
         "focus_window" if request.element.is_some() || request.at.is_some() => Err(
             invalid_argument("focus_window does not accept an element or point target"),
         ),
-        "click" | "double_click" if request.element.is_some() == request.at.is_some() => Err(
-            invalid_argument("click and double_click require exactly one of element or at"),
+        "click" | "double_click" | "hover"
+            if request.element.is_some() == request.at.is_some() => Err(
+            invalid_argument("click, double_click, and hover require exactly one of element or at"),
         ),
         _ if request.point_guard.as_ref().is_some_and(|guard| {
-            method != "click"
+            !matches!(method, "click" | "hover")
                 || request.at.is_none()
                 || request.element.is_some()
                 || guard.snapshot_id.is_empty()
                 || !(1..=5000).contains(&guard.max_age_ms)
         }) => Err(invalid_argument(
-            "point_guard requires click with a point, a snapshot id, and max_age_ms from 1 to 5000",
+            "point_guard requires click or hover with a point, a snapshot id, and max_age_ms from 1 to 5000",
         )),
         "perform_secondary"
             if request.element.is_none()
@@ -1951,6 +1957,16 @@ fn action_input(request: &ActionRequest, action: &DriverAction) -> Value {
             "verify": request.verify,
             "target": target,
             "at": request.at,
+        }),
+        DriverAction::Hover => json!({
+            "delivery": request.delivery,
+            "verify": request.verify,
+            "target": target,
+            "at": request.at,
+            "point_guard": request.point_guard.as_ref().map(|guard| json!({
+                "snapshot_id": guard.snapshot_id,
+                "max_age_ms": guard.max_age_ms,
+            })),
         }),
         DriverAction::PerformSecondary { action } => json!({
             "delivery": request.delivery,
@@ -2299,6 +2315,11 @@ mod tests {
                 id: WindowId::String("hwnd:1".into()),
                 title: Some("Notes - Notepad".into()),
                 pid: Some(123),
+                bounds: None,
+                dpi: None,
+                visible: None,
+                minimized: None,
+                maximized: None,
             },
             screen: None,
             tree: Some("[0] window Notes\n  [1] textbox Editor hello world\n".into()),

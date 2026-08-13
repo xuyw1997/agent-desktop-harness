@@ -91,6 +91,8 @@ Click Element  ${window}         ${editor}
 | `Open App` | `app, args=None, wait_for_window=10s` | LaunchResult |
 | `Focus Window` | `window` | none |
 
+`WindowRef` 的 `bounds`、`dpi`、`visible`、`minimized`、`maximized` 是可选的返回时状态快照。窗口状态变化后再次调用 `Get Window` 刷新。`bounds` 是 screen-space metadata，不能替代 observation 中的窗口相对动作坐标。
+
 Library 不提供 `Open Web Page`，也不选择默认浏览器或替 agent 组装启动参数。
 网页流程由 agent 使用基础动作显式组合：`List Apps` 选择 canonical `AppRef`，
 `List Windows` 保存启动前清单，`Open App` 传入应用参数和 URL，再次
@@ -128,6 +130,9 @@ selector 匹配多个元素时，`ambiguous_selector.details.candidates` 返回�
 |---|---|---|
 | `Click Element` | `window, element, delivery=auto, verify=auto` | none |
 | `Click Observed Point` | `window, observation, x, y, max_age=5s, delivery=auto, verify=none` | none |
+| `Hover Element` | `window, element, delivery=auto, verify=auto` | none |
+| `Hover Point` | `window, x, y, delivery=auto, verify=auto` | none |
+| `Hover Observed Point` | `window, observation, x, y, max_age=5s, delivery=auto, verify=none` | none |
 | `Type Text` | `window, text, element=None, delivery=auto, verify=auto` | none |
 | `Set Field Value` | `window, value, element, delivery=auto, verify=auto` | none |
 | `Press Key` | `window, key, delivery=auto` | none |
@@ -142,6 +147,8 @@ selector 匹配多个元素时，`ambiguous_selector.details.candidates` 返回�
 `Hotkey` 表达顺序输入。
 
 `Click Observed Point` 只用于瞬态控件在第一次 `stale_element` 后的坐标 fallback。`${observation}` 必须由当前运行刚刚截取，坐标必须从该观察的窗口截图边界、明确声明的目标相对几何规则或 agent 编写的纯计算 helper 重新计算。Robot 本身不会理解截图；不得把探索阶段的绝对坐标写入 task。关键字执行前检查观察年龄、窗口几何/DPI、显示器拓扑、前台窗口和截图边界，失败时以 `stale_observation` 终止且不点击。点击后必须验证独立业务后置条件。
+
+`Hover Element` 和 `Hover Point` 只移动鼠标指针，不按下或释放按钮。`Hover Observed Point` 使用与 `Click Observed Point` 相同的 Observation 新鲜度和几何 guard。hover 后必须重新观察并验证 tooltip、菜单或预览等预期状态；指针移动完成本身不是业务后置条件。
 
 ### Assertions
 

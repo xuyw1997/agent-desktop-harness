@@ -122,6 +122,27 @@ def test_observed_point_is_traceable_from_current_observation_geometry(tmp_path:
     assert result["warnings"] == []
 
 
+def test_hover_observed_point_uses_the_same_traceability_rule(tmp_path: Path) -> None:
+    source = tmp_path / "task.robot"
+    source.write_text(
+        "*** Settings ***\n"
+        "Library    adh.robot.ADHLibrary\n\n"
+        "*** Tasks ***\n"
+        "Safe Hover\n"
+        "    ${window}=    Evaluate    None\n"
+        "    ${observation}=    Observe Window    ${window}\n"
+        "    ${element}=    Get Element    ${observation}    0\n"
+        "    ${center}=    Get Element Center    ${observation}    ${element}\n"
+        "    Hover Observed Point    ${window}    ${observation}    ${center.x}    ${center.y}\n",
+        encoding="utf-8",
+    )
+
+    result = validate_robot(source)
+
+    assert result["ok"] is True
+    assert result["issues"] == []
+
+
 def test_observed_point_rejects_untraceable_observation_and_coordinates(tmp_path: Path) -> None:
     source = _task(
         tmp_path,

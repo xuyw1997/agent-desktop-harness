@@ -126,10 +126,25 @@ class WindowRef(ModelMixin):
     id: WindowId
     title: str | None
     pid: int | None
+    bounds: Rect | None = None
+    dpi: int | None = None
+    visible: bool | None = None
+    minimized: bool | None = None
+    maximized: bool | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.id, bool) or not isinstance(self.id, (str, int)):
             raise TypeError("window id must be a string or integer")
+        if self.dpi is not None and self.dpi <= 0:
+            raise ValueError("window dpi must be positive")
+
+    def model_dump_for_emit(self) -> dict[str, JSONValue]:
+        """Return window identity plus the state snapshot exposed by the backend."""
+        return {
+            item.name: _json_value(getattr(self, item.name))
+            for item in fields(self)
+            if getattr(self, item.name) is not None
+        }
 
 
 @dataclass(frozen=True)
@@ -158,11 +173,8 @@ class AppRef(ModelMixin):
         if self.windows:
             windows: list[JSONValue] = []
             for window in self.windows:
-                item: dict[str, JSONValue] = {"id": window.id}
-                if window.title is not None:
-                    item["title"] = window.title
-                if window.pid is not None:
-                    item["pid"] = window.pid
+                item = window.model_dump_for_emit()
+                item.pop("app", None)
                 windows.append(item)
             value["windows"] = windows
         return value

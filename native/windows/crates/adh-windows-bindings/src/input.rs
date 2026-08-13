@@ -14,7 +14,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetCursorPos,
+    BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SetCursorPos,
     SetForegroundWindow, ShowWindow, SW_RESTORE,
 };
 
@@ -48,7 +48,9 @@ pub fn ensure_foreground(raw: isize) -> io::Result<ForegroundState> {
     let target = HWND(raw as *mut _);
     let before = unsafe { GetForegroundWindow() };
     unsafe {
-        let _ = ShowWindow(target, SW_RESTORE);
+        if should_restore_before_foreground(IsIconic(target).as_bool()) {
+            let _ = ShowWindow(target, SW_RESTORE);
+        }
         let _ = BringWindowToTop(target);
         let _ = SetForegroundWindow(target);
     }
@@ -94,6 +96,10 @@ pub fn ensure_foreground(raw: isize) -> io::Result<ForegroundState> {
     }
 }
 
+fn should_restore_before_foreground(minimized: bool) -> bool {
+    minimized
+}
+
 pub fn send_mouse_click(x: i32, y: i32) -> io::Result<()> {
     unsafe { SetCursorPos(x, y) }.map_err(windows_error)?;
     let inputs = [
@@ -101,6 +107,10 @@ pub fn send_mouse_click(x: i32, y: i32) -> io::Result<()> {
         mouse_input(MOUSEEVENTF_LEFTUP, 0),
     ];
     send_exact(&inputs, &[mouse_input(MOUSEEVENTF_LEFTUP, 0)])
+}
+
+pub fn send_mouse_move(x: i32, y: i32) -> io::Result<()> {
+    unsafe { SetCursorPos(x, y) }.map_err(windows_error)
 }
 
 pub fn send_mouse_double_click(x: i32, y: i32) -> io::Result<()> {
@@ -354,7 +364,15 @@ fn windows_error(error: windows::core::Error) -> io::Error {
 mod tests {
     use std::io;
 
-    use super::{interpolate, parse_chord, virtual_key, wheel_units};
+    use super::{
+        interpolate, parse_chord, should_restore_before_foreground, virtual_key, wheel_units,
+    };
+
+    #[test]
+    fn foregrounding_preserves_normal_and_maximized_window_show_state() {
+        assert!(!should_restore_before_foreground(false));
+        assert!(should_restore_before_foreground(true));
+    }
 
     #[test]
     fn key_mapper_covers_single_chord_and_named_keys() {

@@ -274,6 +274,10 @@ class FakeComputer:
         self.action_calls.append(("double_click", values))
         return ActionResult(ok=True)
 
+    def hover(self, window: WindowRef, **values: object) -> ActionResult:
+        self.action_calls.append(("hover", values))
+        return ActionResult(ok=True)
+
     def perform_secondary(self, window: WindowRef, **values: object) -> ActionResult:
         self.action_calls.append(("perform_secondary", values))
         return ActionResult(ok=True)
@@ -496,6 +500,8 @@ def test_library_exposes_remaining_computer_action_and_verify_keywords() -> None
     library.click_point(WINDOW, 10, 20)
     library.double_click_element(WINDOW, element)
     library.double_click_point(WINDOW, 20, 30)
+    library.hover_element(WINDOW, element)
+    library.hover_point(WINDOW, 40, 50)
     library.perform_secondary_action(WINDOW, element, "invoke")
     library.scroll(WINDOW, dy=120)
     library.drag(WINDOW, 1, 2, 3, 4)
@@ -505,6 +511,8 @@ def test_library_exposes_remaining_computer_action_and_verify_keywords() -> None
         "click",
         "double_click",
         "double_click",
+        "hover",
+        "hover",
         "perform_secondary",
         "scroll",
         "drag",
@@ -544,6 +552,7 @@ def test_robot_observed_point_passes_snapshot_guard_to_computer() -> None:
     )
 
     library.click_observed_point(WINDOW, state, 300, 200, max_age="750ms")
+    library.hover_observed_point(WINDOW, state, 310, 210, max_age="750ms")
 
     assert computer.action_calls == [
         (
@@ -555,7 +564,17 @@ def test_robot_observed_point_passes_snapshot_guard_to_computer() -> None:
                 "delivery": "auto",
                 "verify": "none",
             },
-        )
+        ),
+        (
+            "hover",
+            {
+                "at": (310.0, 210.0),
+                "observation": state,
+                "max_age_ms": 750,
+                "delivery": "auto",
+                "verify": "none",
+            },
+        ),
     ]
 
 

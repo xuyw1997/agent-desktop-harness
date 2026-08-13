@@ -18,6 +18,7 @@ computer.observe_desktop(display) -> DesktopObservation
 computer.project_to_desktop(window_observation, rect) -> DesktopRegion
 computer.click(window, *, element=None, at=None, observation=None, max_age_ms=5000, delivery="auto", verify="auto") -> ActionResult
 computer.double_click(window, *, element=None, at=None, delivery="auto", verify="auto") -> ActionResult
+computer.hover(window, *, element=None, at=None, observation=None, max_age_ms=5000, delivery="auto", verify="auto") -> ActionResult
 computer.perform_secondary(window, *, element, action, delivery="auto", verify="auto") -> ActionResult
 computer.type_text(window, text, *, element=None, delivery="auto", verify="auto") -> ActionResult
 computer.set_value(window, value, *, element, delivery="auto", verify="auto") -> ActionResult
@@ -30,6 +31,12 @@ computer.verify(window, condition) -> VerificationResult
 export_observation_fixture(observation, destination, *, output_root) -> str
 load_observation_fixture(path) -> dict
 ```
+
+`WindowRef` includes optional `bounds`, `dpi`, `visible`, `minimized`, and
+`maximized` fields captured when it was returned. Call `get_window(window)` to
+refresh them after the window moves, resizes, minimizes, restores, or maximizes.
+The bounds are screen-space metadata; continue to use observation screenshot
+coordinates for window actions.
 
 Use `computer.list_apps()` before launch when the installed application identity
 is unknown. Its canonical IDs are directly reusable with `launch_app`:
@@ -45,8 +52,8 @@ Ready option values are:
 
 - `delivery`: `"auto"` or `"foreground"`.
 - action `verify`: `"auto"` or `"none"`.
-- click/double-click target: exactly one of `element` or `at`. For a transient
-  point click, bind `at` to the screenshot-bearing `Observation` that produced
+- click/double-click/hover target: exactly one of `element` or `at`. For a transient
+  point click or hover, bind `at` to the screenshot-bearing `Observation` that produced
   it with `observation=state`; the observation must be at most 5000 ms old.
 - secondary action target: an `element` and an action id/label disclosed by an
   `observe(include_actions=True)` snapshot.
@@ -106,7 +113,7 @@ computer.focus_window(window)
 state = computer.observe(window, include_screenshot=True)
 # Derive this screenshot-relative point from state.screen/state artifacts now.
 point = (420, 315)
-computer.click(
+computer.hover(
     window,
     at=point,
     observation=state,
@@ -115,7 +122,8 @@ computer.click(
 )
 ```
 
-The guard rejects the click with `stale_observation` if the observation is too
+The same guard is available to `click`. It rejects the pointer action with
+`stale_observation` if the observation is too
 old, belongs to another window/session, lacks a window screenshot, or no longer
 matches the current window geometry, DPI, display topology, or foreground
 window. Re-observe and recalculate the point; never reuse the old coordinate.

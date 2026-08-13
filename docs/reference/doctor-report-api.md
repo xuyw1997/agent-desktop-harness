@@ -62,7 +62,7 @@ dev           → staged dev runtime root
 
 ```json
 {
-  "adh_version": "0.1.3",
+  "adh_version": "0.1.4",
   "platform": "windows",
   "mode": "release",
   "ready": false,
@@ -78,7 +78,7 @@ dev           → staged dev runtime root
   "install": {
     "install_channel": "windows_npm",
     "install_root": "C:\\Users\\user\\AppData\\Roaming\\npm\\node_modules\\@adhq\\adh\\dist\\windows\\x64",
-    "runtime_id": "adh-python-cp312-win-x64-0.1.3"
+    "runtime_id": "adh-python-cp312-win-x64-0.1.4"
   },
   "platform_details": {
     "ipc": {"reachable": false},
@@ -131,6 +131,7 @@ Windows `platform_details` 必须包含由 canonical capability registry 生成�
       "observe",
       "click",
       "double_click",
+      "hover",
       "perform_secondary",
       "type_text",
       "set_value",
@@ -151,6 +152,7 @@ Windows `platform_details` 必须包含由 canonical capability registry 生成�
       "observe.include_actions": ["false", "true"],
       "click.target": ["element", "point"],
       "double_click.target": ["element", "point"],
+      "hover.target": ["element", "point", "observed_point"],
       "perform_secondary.target": ["element_action"],
       "type_text.target": ["element", "window"],
       "set_value.target": ["element"],

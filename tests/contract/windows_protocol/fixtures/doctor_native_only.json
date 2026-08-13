@@ -1,5 +1,5 @@
 {
-  "adh_version": "0.1.3",
+  "adh_version": "0.1.4",
   "platform": "windows",
   "mode": "release",
   "ready": false,
@@ -81,6 +81,7 @@
         "project_to_desktop",
         "click",
         "double_click",
+        "hover",
         "perform_secondary",
         "type_text",
         "set_value",
@@ -98,6 +99,7 @@
         "observe.include_actions": ["false", "true"],
         "click.target": ["element", "point", "observed_point"],
         "double_click.target": ["element", "point"],
+        "hover.target": ["element", "point", "observed_point"],
         "perform_secondary.target": ["element_action"],
         "type_text.target": ["element", "window"],
         "set_value.target": ["element"],

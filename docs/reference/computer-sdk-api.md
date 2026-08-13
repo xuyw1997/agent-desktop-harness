@@ -132,6 +132,11 @@ class WindowRef:
     id: WindowId
     title: str | None
     pid: int | None
+    bounds: Rect | None = None
+    dpi: int | None = None
+    visible: bool | None = None
+    minimized: bool | None = None
+    maximized: bool | None = None
 
 @dataclass(frozen=True)
 class DisplayRef:
@@ -178,7 +183,7 @@ class SessionInfo:
 
 `worker_generation=None` 表示该 session 由 Robot/direct Computer SDK 使用且尚未启动 agent Python worker；`start_session` 创建的 execution session 必须返回非空 generation。一个 session 在任一时刻最多一个 worker。
 
-`AppRef.id` 是 `list_apps()` 返回的 canonical identifier。Windows 可以映射到 executable/AUMID identity；macOS 可以映射到 bundle identity。`WindowRef` 不包含 HWND、AXUIElement handle 或 screen-space window bounds；窗口在桌面上的 logical/physical bounds 只能作为平台 metadata/diagnostics。需要可操作坐标时先 `observe`，使用其 screenshot pixel space。
+`AppRef.id` 是 `list_apps()` 返回的 canonical identifier。Windows 可以映射到 executable/AUMID identity；macOS 可以映射到 bundle identity。`WindowRef.id` 是 opaque window identity，不暴露 HWND 或 AXUIElement handle。其可选 `bounds`、`dpi`、`visible`、`minimized` 和 `maximized` 是接口返回时的状态快照；后端不支持某项时为 `None`。Windows `bounds` 使用屏幕物理像素中的 extended-frame rectangle。需要最新状态时调用 `get_window(window)` 重新解析。窗口动作坐标仍必须来自 `observe` 的 screenshot pixel space，不得把 screen-space `bounds` 直接用于窗口相对点击。
 
 ### 3.4 元素与 observation
 
@@ -428,6 +433,18 @@ class Computer(Protocol):
         verify: VerifyMode = "auto",
     ) -> ActionResult: ...
 
+    def hover(
+        self,
+        window: WindowRef,
+        *,
+        element: ElementRef | None = None,
+        at: PointLike | None = None,
+        observation: Observation | None = None,
+        max_age_ms: int = 5000,
+        delivery: DeliveryMode = "auto",
+        verify: VerifyMode = "auto",
+    ) -> ActionResult: ...
+
     def perform_secondary(
         self,
         window: WindowRef,
@@ -509,7 +526,7 @@ class Computer(Protocol):
 
 ### 4.1 Windows first-usable readiness
 
-Windows alpha 保留上述完整 Python 类型表面。22 个公共方法均为 ready；readiness 随当前 `adh_version` 整体发布，不引入独立 profile version 或 `contract_version`：
+Windows alpha 保留上述完整 Python 类型表面。23 个公共方法均为 ready；readiness 随当前 `adh_version` 整体发布，不引入独立 profile version 或 `contract_version`：
 
 ```text
 connect
@@ -525,6 +542,7 @@ observe_desktop
 project_to_desktop
 click
 double_click
+hover
 perform_secondary
 type_text
 set_value
@@ -548,9 +566,9 @@ verify
 #### 2026-07-31 observation-guarded transient point update
 
 - No public `click_live(role/name)` selector is added. Stable controls continue to use fresh semantic selectors and `ElementRef` actions.
-- A transient control that first fails with `stale_element` may use `click(at=..., observation=...)`. The point is bound to the screenshot-bearing observation that produced it.
+- A transient control that first fails with `stale_element` may use `click(at=..., observation=...)` or `hover(at=..., observation=...)`. The point is bound to the screenshot-bearing observation that produced it.
 - The observation is valid for at most `max_age_ms` (default and maximum 5000 ms). The daemon and driver recheck session/window ownership, screenshot bounds, window geometry and DPI, display identity/topology, and the current foreground window immediately before dispatch.
-- A failed guard returns `stale_observation` and performs no click. The caller must observe again and recalculate the point; exploration-time coordinates must never be persisted into reusable RPA source.
+- A failed guard returns `stale_observation` and performs no pointer action. The caller must observe again and recalculate the point; exploration-time coordinates must never be persisted into reusable RPA source.
 
 首版 Windows 语义：
 
@@ -558,6 +576,7 @@ verify
 - `observe` 支持 `include_tree/include_screenshot`；`include_actions=True` 会采集可执行的 UIA secondary actions，并要求 `include_tree=True`。
 - `click` 支持 `ElementRef` 和窗口截图实际像素坐标。
 - `double_click` 使用带双击时序的 foreground pointer path，不把两次 semantic invoke 伪装成双击。
+- `hover` 只移动指针，不发送鼠标按下或释放；支持元素、坐标和 Observation 绑定坐标。
 - `perform_secondary` 只执行当前 snapshot 通过 `include_actions=True` 披露的 action id/label。
 - `type_text` 优先 UIA ValuePattern，必要时使用受审计 foreground keyboard。
 - `set_value` 只使用 UIA ValuePattern 直接替换，不退化为逐字符键盘输入。
@@ -568,7 +587,7 @@ verify
 - `delivery="auto"` 优先可靠 UIA semantic path，必要时进入受审计 foreground SendInput；`delivery="foreground"` 强制受审计 foreground path。
 - `delivery="background"` 尚未 ready，稳定抛 `background_unavailable`；首版不以 PostMessage background path 作为 ready 条件。
 - action 的 `verify="auto"` 与 `verify="none"` ready；显式 `verify="tree"` / `"screenshot"` 尚未 ready，返回 `platform_not_supported`。`auto` 可以在内部选择已实现的 UIA 或 screenshot verification，不承诺调用方指定 verification backend。
-- `click/double_click` ready forms 为 element 或 point；`perform_secondary/set_value` 要求 element；`type_text` ready forms 为 element 或当前窗口目标；`press_key` ready forms 为单键/chord `key` 或 sequence `keys`；`scroll` ready forms 为 element、point 或默认窗口中心；`drag` 要求不同的 start/end point。
+- `click/hover` ready forms 为 element、point 或 observation-guarded point，`double_click` ready forms 为 element 或 point；`perform_secondary/set_value` 要求 element；`type_text` ready forms 为 element 或当前窗口目标；`press_key` ready forms 为单键/chord `key` 或 sequence `keys`；`scroll` ready forms 为 element、point 或默认窗口中心；`drag` 要求不同的 start/end point。
 
 `delivery="background"` 和显式 `verify="tree"/"screenshot"` 仍按上述稳定错误失败。daemon 的 capability registry 同时生成 method 与 option readiness metadata；调用方不得根据 CLI help、方法是否存在或一次偶然成功来推断 readiness。
 
@@ -598,6 +617,7 @@ verify
 
 - `app`：`AppRef`、canonical app id 或名称；省略时返回所有窗口。
 - 返回：`list[WindowRef]`。
+- 每个 `WindowRef` 包含枚举时的窗口 bounds、DPI、可见、最小化和最大化状态快照（后端不支持时为 `None`）。
 - 副作用：无，不激活或恢复窗口。
 - 无匹配应用时返回空列表。
 
@@ -608,6 +628,7 @@ verify
 解析优先级：`window` 优先，否则使用 `app`、`pid`、`title_contains` 的交集。至少提供一个条件。匹配为零时抛 `window_not_found`；匹配多个时抛 `window_ambiguous` 并在 `details.candidates` 返回摘要。不得默认取第一个。
 
 该方法不激活窗口。stale handle 恢复也必须通过此方法，不得手工构造 `WindowRef`。
+它同时刷新 `WindowRef` 中的窗口状态快照；窗口移动、缩放或 show state 变化后应再次调用。
 
 ### 5.4 `launch_app(...)`
 
@@ -707,28 +728,36 @@ Python facade 不接受裸 `element_index`。`ElementRef.snapshot_id` 必须存�
 - 成功返回 `ActionResult(ok=True)`。
 - 主要失败：与 `click` 相同，另包括 `unsupported_action`。
 
-### 6.4 `perform_secondary(...)`
+### 6.4 `hover(...)`
+
+- `element` 与 `at` 必须且只能提供一个；元素目标移动到当前 snapshot bounds 的中心。
+- 该动作只移动鼠标指针，不发送 mouse-down、mouse-up 或 click。
+- `observation`、`max_age_ms` 与受保护坐标规则和 `click` 相同，可用于瞬态 hover 目标。
+- hover 可能显示 tooltip、菜单、预览等瞬态 UI；调用方必须在动作后重新 `observe` 并验证期望状态，指针移动成功本身不证明 UI 已出现。
+- 主要失败：`missing_snapshot`、`unknown_element_index`、`stale_element`、`stale_observation`、`foreground_mismatch`、`foreground_swap_failed`、`verification_failed`。
+
+### 6.5 `perform_secondary(...)`
 
 执行 `observe(include_actions=True)` 披露的 secondary action。`action` 匹配 `SecondaryAction.id` 或大小写不敏感 label。未披露或已失效的 action 抛出 `unsupported_action` 或 `stale_element`。
 
 - 成功返回 `ActionResult(ok=True)`。
 - 主要失败：`missing_snapshot`、`stale_element`、`unsupported_action`、`verification_failed`。
 
-### 6.5 `type_text(...)`
+### 6.6 `type_text(...)`
 
 - 提供 `element` 时先解析元素，再选择 ValuePattern/AX set-value、定向键盘或 foreground keyboard。
 - 省略 `element` 时使用当前 focused element；没有可编辑焦点时抛出 `element_not_found`。
 - `text` 是字面文本；Enter、Tab、Escape 和快捷键使用 `press_key`。
 - 成功返回 `ActionResult(ok=True)`。
 
-### 6.6 `set_value(...)`
+### 6.7 `set_value(...)`
 
 直接替换结构化可编辑元素的值。`element` 必填，只使用 ValuePattern、AX settable value 等结构化路径，不得静默退化为逐字符输入；不支持时抛出 `unsupported_action`。
 
 - 成功返回 `ActionResult(ok=True)`。
 - 主要失败：`stale_element`、`element_not_found`、`unsupported_action`、`verification_failed`。
 
-### 6.7 `press_key(...)`
+### 6.8 `press_key(...)`
 
 - `key` 与 `keys` 必须且只能提供一个。
 - `key="Control_L+s"` 表示一个 chord。
@@ -741,25 +770,25 @@ Python facade 不接受裸 `element_index`。`ElementRef.snapshot_id` 必须存�
 - 成功返回 `ActionResult(ok=True)`。
 - 主要失败：`invalid_argument`、`background_unavailable`、`foreground_swap_failed`、`verification_failed`。
 
-### 6.8 `scroll(...)`
+### 6.9 `scroll(...)`
 
 目标优先级是 `element`、`at`、窗口 client area 中心。`element` 与 `at` 不能同时提供。`dy > 0` 向下，`dx > 0` 向右；两者不能同时为零。
 
 - 成功返回 `ActionResult(ok=True)`。
 - 主要失败：`invalid_argument`、`stale_element`、`background_unavailable`、`foreground_swap_failed`。
 
-### 6.9 `drag(...)`
+### 6.10 `drag(...)`
 
 从 `start` 拖到 `end`，两点均为窗口截图的实际图像像素。drag 是一个连续动作，不拆成 public mouse-down/move/up API。
 
 - 成功返回 `ActionResult(ok=True)`。
 - 主要失败：`invalid_argument`、`background_unavailable`、`foreground_swap_failed`、`verification_failed`。
 
-### 6.10 `verify(...)`
+### 6.11 `verify(...)`
 
 只观察一次。条件不匹配是正常结果：`VerificationResult(ok=True, matched=False)`。observation 失败才产生错误。
 
-### 6.11 Python 等待循环
+### 6.12 Python 等待循环
 
 等待、重试、deadline 和退避直接使用 Python 标准库表达，不进入 `Computer` 公共方法面：
 
@@ -782,7 +811,7 @@ while True:
 
 循环中的 `observe` flags 直接控制实际采集，因此轻量等待应关闭不需要的 screenshot。
 
-### 6.12 Condition mapping
+### 6.13 Condition mapping
 
 v1 支持以下单键 condition：
 
@@ -1137,6 +1166,7 @@ dispatch path、fallback 和 foreground 细节只进入 event log/expert diagnos
 | `observe` | CLI `run_python` cell | `Observe Window` | `run_python` |
 | `click` | CLI `run_python` cell | `Click Element` / `Click Point` / `Click Observed Point` | `run_python` |
 | `double_click` | CLI `run_python` cell | `Double Click Element` / `Double Click Point` | `run_python` |
+| `hover` | CLI `run_python` cell | `Hover Element` / `Hover Point` / `Hover Observed Point` | `run_python` |
 | `perform_secondary` | CLI `run_python` cell | `Perform Secondary Action` | `run_python` |
 | `type_text` | CLI `run_python` cell | `Type Text` | `run_python` |
 | `set_value` | CLI `run_python` cell | `Set Field Value` | `run_python` |

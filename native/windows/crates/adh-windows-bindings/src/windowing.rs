@@ -16,7 +16,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
 };
 
 use crate::NativeRect;
@@ -31,6 +31,7 @@ pub struct WindowInfo {
     pub executable_path: Option<String>,
     pub visible: bool,
     pub minimized: bool,
+    pub maximized: bool,
     pub bounds: NativeRect,
     pub dpi: u32,
 }
@@ -144,6 +145,8 @@ fn window_info(hwnd: HWND) -> io::Result<WindowInfo> {
     let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
     // SAFETY: hwnd comes from EnumWindows or a validated opaque id.
     let minimized = unsafe { IsIconic(hwnd).as_bool() };
+    // SAFETY: hwnd comes from EnumWindows or a validated opaque id.
+    let maximized = unsafe { IsZoomed(hwnd).as_bool() };
     let title = window_text(hwnd);
     let class_name = class_name(hwnd);
     let mut process_id = 0;
@@ -171,6 +174,7 @@ fn window_info(hwnd: HWND) -> io::Result<WindowInfo> {
         executable_path,
         visible,
         minimized,
+        maximized,
         bounds: extended_frame_bounds(hwnd)?,
         // SAFETY: hwnd identifies a current top-level window.
         dpi: unsafe { GetDpiForWindow(hwnd) }.max(96),
@@ -283,6 +287,7 @@ mod tests {
             executable_path: None,
             visible,
             minimized,
+            maximized: false,
             bounds: NativeRect {
                 left: 0,
                 top: 0,

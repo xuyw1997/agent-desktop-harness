@@ -9,7 +9,7 @@ from adh.sdk import ADHActionError, Computer, ElementRef, WindowRef
 from adh.sdk.protocol import VersionIdentity, decode_request, encode_json
 
 
-IDENTITY = VersionIdentity("0.1.3", "runtime-stage4")
+IDENTITY = VersionIdentity("0.1.4", "runtime-stage4")
 WINDOW = WindowRef("notepad.exe", "hwnd:0000000000001234", "Stage 4", 1234)
 ELEMENT = ElementRef("snapshot-stage4", 7)
 
@@ -39,6 +39,8 @@ def test_stage4_ready_actions_use_element_refs_and_normalized_dtos() -> None:
         "session-stage4",
     )
     assert computer.click(WINDOW, element=ELEMENT).ok
+    assert computer.hover(WINDOW, element=ELEMENT).ok
+    assert computer.hover(WINDOW, at=(40, 50), verify="none").ok
     assert computer.type_text(WINDOW, "secret text", element=ELEMENT).ok
     assert computer.press_key(WINDOW, key="Control_L+s").ok
     assert computer.press_key(WINDOW, keys=["Alt", "h", "12", "Return"]).ok
@@ -47,6 +49,8 @@ def test_stage4_ready_actions_use_element_refs_and_normalized_dtos() -> None:
 
     assert [method for method, _ in calls] == [
         "computer.click",
+        "computer.hover",
+        "computer.hover",
         "computer.type_text",
         "computer.press_key",
         "computer.press_key",
@@ -59,11 +63,13 @@ def test_stage4_ready_actions_use_element_refs_and_normalized_dtos() -> None:
         "element_index": 7,
     }
     assert "element_index" not in calls[0][1]
-    assert calls[1][1]["text"] == "secret text"
-    assert calls[2][1]["key"] == "Control_L+s"
-    assert calls[3][1]["keys"] == ["Alt", "h", "12", "Return"]
-    assert calls[4][1]["dy"] == 240
-    assert calls[5][1]["at"] == {"x": 25.0, "y": 30.0}
+    assert calls[1][1]["element"] == calls[0][1]["element"]
+    assert calls[2][1]["at"] == {"x": 40.0, "y": 50.0}
+    assert calls[3][1]["text"] == "secret text"
+    assert calls[4][1]["key"] == "Control_L+s"
+    assert calls[5][1]["keys"] == ["Alt", "h", "12", "Return"]
+    assert calls[6][1]["dy"] == 240
+    assert calls[7][1]["at"] == {"x": 25.0, "y": 30.0}
 
 
 @pytest.mark.parametrize(
@@ -122,6 +128,10 @@ def test_stage4_invalid_action_options_fail_before_transport() -> None:
         computer.click(WINDOW)
     with pytest.raises(ValueError):
         computer.click(WINDOW, element=ELEMENT, at=(1, 2))
+    with pytest.raises(ValueError):
+        computer.hover(WINDOW)
+    with pytest.raises(ValueError):
+        computer.hover(WINDOW, element=ELEMENT, at=(1, 2))
     with pytest.raises(ValueError):
         computer.press_key(WINDOW)
     with pytest.raises(ValueError, match="use PLUS"):

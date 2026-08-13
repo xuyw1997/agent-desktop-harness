@@ -35,7 +35,8 @@ pub use display::{display_for_window, enumerate_displays, resolve_display, Displ
 pub use hresult::{HResult, WindowsError};
 pub use input::{
     ensure_foreground, input_desktop_available, send_key_tokens, send_mouse_click,
-    send_mouse_double_click, send_mouse_drag, send_text_input, send_wheel_input, ForegroundState,
+    send_mouse_double_click, send_mouse_drag, send_mouse_move, send_text_input, send_wheel_input,
+    ForegroundState,
 };
 pub use job::ProcessJob;
 pub use minidump::write_minidump;

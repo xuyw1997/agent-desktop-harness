@@ -2,7 +2,7 @@
 
 <!-- generated; do not edit -->
 
-ADH version: `0.1.3`
+ADH version: `0.1.4`
 
 ## Ready methods
 
@@ -21,6 +21,7 @@ ADH version: `0.1.3`
 | `project_to_desktop` | ready |
 | `click` | ready |
 | `double_click` | ready |
+| `hover` | ready |
 | `perform_secondary` | ready |
 | `type_text` | ready |
 | `set_value` | ready |
@@ -45,6 +46,7 @@ ADH version: `0.1.3`
 | `observe.include_actions` | `false`, `true` |
 | `click.target` | `element`, `point`, `observed_point` |
 | `double_click.target` | `element`, `point` |
+| `hover.target` | `element`, `point`, `observed_point` |
 | `perform_secondary.target` | `element_action` |
 | `type_text.target` | `element`, `window` |
 | `set_value.target` | `element` |

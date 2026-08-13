@@ -31,6 +31,7 @@ SKILL_REQUIRED_FILES = (
     "skills/adh/references/api.md",
     "skills/adh/references/action-path-diagnostics.md",
     "skills/adh/references/platform-diagnostics.md",
+    "skills/adh/references/robot-library-api.md",
     "skills/adh/references/rpa-authoring.md",
     "skills/adh/subskills/screenshot-text-extraction/SKILL.md",
     "skills/adh/subskills/screenshot-text-extraction/agents/openai.yaml",

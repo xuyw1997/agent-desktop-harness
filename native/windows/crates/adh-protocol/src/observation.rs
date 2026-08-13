@@ -85,12 +85,22 @@ pub enum WindowId {
     Integer(i64),
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct WindowRef {
     pub app: String,
     pub id: WindowId,
     pub title: Option<String>,
     pub pid: Option<u32>,
+    #[serde(default)]
+    pub bounds: Option<Rect>,
+    #[serde(default)]
+    pub dpi: Option<u32>,
+    #[serde(default)]
+    pub visible: Option<bool>,
+    #[serde(default)]
+    pub minimized: Option<bool>,
+    #[serde(default)]
+    pub maximized: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

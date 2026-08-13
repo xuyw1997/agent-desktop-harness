@@ -1,5 +1,5 @@
 {
-  "adh_version": "0.1.3",
+  "adh_version": "0.1.4",
   "platform": "windows",
   "methods": [
     {"name": "connect", "readiness": "ready", "capability": "session.connect"},
@@ -15,6 +15,7 @@
     {"name": "project_to_desktop", "readiness": "ready", "capability": "windows.coordinates.project_to_display"},
     {"name": "click", "readiness": "ready", "capability": "windows.click"},
     {"name": "double_click", "readiness": "ready", "capability": "windows.double_click"},
+    {"name": "hover", "readiness": "ready", "capability": "windows.hover"},
     {"name": "perform_secondary", "readiness": "ready", "capability": "windows.perform_secondary"},
     {"name": "type_text", "readiness": "ready", "capability": "windows.type_text"},
     {"name": "set_value", "readiness": "ready", "capability": "windows.set_value"},
@@ -32,6 +33,7 @@
       "observe.include_actions": ["false", "true"],
       "click.target": ["element", "point", "observed_point"],
       "double_click.target": ["element", "point"],
+      "hover.target": ["element", "point", "observed_point"],
       "perform_secondary.target": ["element_action"],
       "type_text.target": ["element", "window"],
       "set_value.target": ["element"],

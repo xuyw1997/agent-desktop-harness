@@ -85,6 +85,7 @@ Windows platform capabilities 以 `native/windows/crates/adh-protocol/capabiliti
 |---|---|---|---|
 | `windows.click` | 点击元素或坐标 | driver | first usable：UIA Invoke / foreground SendInput；PostMessage 延后 |
 | `windows.double_click` | 双击元素或坐标 | driver | SendInput |
+| `windows.hover` | 将鼠标移动到元素或坐标，不按下按钮 | driver | SetCursorPos；foreground policy/guard |
 | `windows.type_text` | 输入文本 | driver | UIA ValuePattern / SendInput |
 | `windows.key_press` | 按键组合 | driver | SendInput |
 | `windows.scroll` | 滚动元素或区域 | driver | UIA ScrollPattern / SendInput wheel |
@@ -105,7 +106,7 @@ Windows platform capabilities 以 `native/windows/crates/adh-protocol/capabiliti
 | `windows.input.probe` | 验证输入链路 | driver | UIA probe + SendInput probe |
 | `windows.capture.probe` | 验证截图链路 | driver | WGC / PrintWindow probe |
 
-Python facade 使用去平台前缀的稳定语义名，例如 `computer.observe`、`computer.click`、`computer.perform_secondary`。`windows.*` 名称保留在 protocol capability、诊断、日志和 CLI expert 层，不能让 Python worker 绕过 daemon 直接调用 driver command。
+Python facade 使用去平台前缀的稳定语义名，例如 `computer.observe`、`computer.click`、`computer.hover`、`computer.perform_secondary`。`windows.*` 名称保留在 protocol capability、诊断、日志和 CLI expert 层，不能让 Python worker 绕过 daemon 直接调用 driver command。
 
 ## 2. Windows action path
 
@@ -251,7 +252,7 @@ AUMID provided
 
 ```json
 {
-  "adh_version": "0.1.3",
+  "adh_version": "0.1.4",
   "platform": "windows",
   "mode": "release",
   "ready": true,
@@ -260,7 +261,7 @@ AUMID provided
   "install": {
     "install_channel": "windows_installer",
     "install_root": "C:\\Program Files\\ADH",
-    "runtime_id": "adh-python-cp312-win-x64-0.1.3"
+    "runtime_id": "adh-python-cp312-win-x64-0.1.4"
   },
   "platform_details": {
   "binary_identity": {

@@ -11,8 +11,19 @@ Start by discovering and observing:
 
 ```python
 windows = computer.list_windows()
-emit([{"app": item.app, "title": item.title, "pid": item.pid} for item in windows])
+emit([{
+    "app": item.app,
+    "title": item.title,
+    "pid": item.pid,
+    "bounds": item.bounds,
+    "minimized": item.minimized,
+    "maximized": item.maximized,
+} for item in windows])
 ```
+
+These are state snapshots. Refresh a selected window with
+`window = computer.get_window(window)` before branching on its size or show
+state. Do not use `window.bounds` as window-relative action coordinates.
 
 Then select one window and emit its tree-first observation:
 
@@ -228,6 +239,16 @@ Use a current observation index when names are unavailable:
 ```python
 target = state.element(12)
 computer.click(window, element=target)
+```
+
+Move the pointer without pressing a mouse button when the UI requires hover to
+reveal a tooltip, menu, preview, or other transient state. Observe again after
+hovering; successful pointer movement alone does not prove that the expected UI appeared:
+
+```python
+target = state.element(12)
+computer.hover(window, element=target)
+hovered = computer.observe(window, include_screenshot=True, include_tree=True)
 ```
 
 Use a screenshot-relative point only as a fallback:

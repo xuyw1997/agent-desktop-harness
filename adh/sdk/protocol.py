@@ -179,6 +179,14 @@ def window_ref(value: Mapping[str, Any]) -> WindowRef:
         app=str(value["app"]), id=window_id,
         title=None if value.get("title") is None else str(value["title"]),
         pid=None if value.get("pid") is None else int(value["pid"]),
+        bounds=(
+            rect(_object(value["bounds"], "window.bounds"))
+            if value.get("bounds") is not None else None
+        ),
+        dpi=None if value.get("dpi") is None else int(value["dpi"]),
+        visible=None if value.get("visible") is None else bool(value["visible"]),
+        minimized=None if value.get("minimized") is None else bool(value["minimized"]),
+        maximized=None if value.get("maximized") is None else bool(value["maximized"]),
     )
 
 
