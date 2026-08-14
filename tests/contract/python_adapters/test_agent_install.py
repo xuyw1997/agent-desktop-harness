@@ -60,8 +60,12 @@ def test_agent_install_replaces_only_adh_skill_and_configures_mcp(tmp_path: Path
 
     assert first["ok"] is True
     assert first["skill"]["replaced"] is True
+    assert first["skill"]["updated"] is True
     assert second["ok"] is True
-    assert second["skill"]["replaced"] is True
+    assert second["skill"]["replaced"] is False
+    assert second["skill"]["updated"] is False
+    assert second["mcp"]["updated"] is False
+    assert second["restart_required"] is False
     assert (destination / "SKILL.md").is_file()
     assert (destination / "references" / "api.md").is_file()
     assert not (destination / "stale.md").exists()

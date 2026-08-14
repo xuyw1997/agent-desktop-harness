@@ -1,5 +1,5 @@
 {
-  "adh_version": "0.1.4",
+  "adh_version": "0.1.5",
   "platform": "windows",
   "methods": [
     {"name": "connect", "readiness": "ready", "capability": "session.connect"},

@@ -950,6 +950,7 @@ DTO 不得包含 live native handle、Python object repr、未声明二进制数
 | `timeout` | cell 或动作超时 | 检查 partial effects |
 | `daemon_unavailable` | adhd 不可连接 | doctor/restart |
 | `driver_unavailable` | platform driver 不可连接 | doctor/repair |
+| `control_indicator_unavailable` | Windows 可信桌面操控提示层无法显示 | restart ADH；提示恢复前不执行桌面副作用 |
 | `worker_crashed` | Python worker 异常退出 | reset session |
 | `serialization_failed` | 结果不能安全序列化 | emit 可序列化 DTO |
 | `platform_not_supported` | 当前平台不支持参数/能力 | 使用平台支持项 |
@@ -973,6 +974,8 @@ ADH 只使用一个统一的 session 身份域，不再定义独立 Python execu
 Top-level execution lease 是统一互斥边界：`run_python` 在整个 cell 生命周期内持有 lease；该 cell 的 `computer.*` child call 只有携带 daemon 发放的 capability、`cell_id` 和 correlation id 时才允许在 lease 内受控重入。外部 Computer SDK/Robot 调用、第二个 cell、reset 和 close 在 lease 已占用时立即返回 `session_busy`。Direct SDK/Robot 的每个顶层 Computer call 也只在该次调用期间短暂持有同一 lease，结束后立即释放；任何路径都不排队。
 
 显式创建的 session 不设自动 TTL，只在 `close_session` 或 daemon shutdown 时关闭。daemon restart 后旧 `session_id` 返回 `session_not_found`，并清理 orphan worker/descendants。MCP connection 可以拥有一个 default session；CLI `--code/--file` 使用一次性 session，CLI REPL 在 REPL 生命周期内使用一个 persistent session。
+
+Windows trusted control indicator（更新：2026-08-14 15:51:57 +08:00）由 daemon 自动管理，不进入 public `Computer` API。session 第一个有副作用的 desktop action 显示基于 DirectComposition、Direct2D 和 DirectWrite 的蓝色 per-monitor 提示层，并跨后续 Python cells、observe/discovery 和推理间隔保持；`close_session` 或 daemon/process teardown 隐藏。提示层顶层窗口使用 `WS_EX_LAYERED | WS_EX_TRANSPARENT` 实现跨进程鼠标穿透，不能仅依赖只对同线程下层窗口有保证的 `HTTRANSPARENT`；显示后必须对提示条和可见边框位置执行命中穿透验证。提示层设置并回读验证 `WDA_EXCLUDEFROMCAPTURE`，避免进入受支持的系统截图路径。daemon 以 monotonic activity 维护 5 分钟 idle watchdog：只有 session 不存在 active cell/top-level lease 且连续 5 分钟无 activity 时才隐藏；该超时不关闭 session、不终止 worker、不清空 globals，也不改变本节“显式 session 不设自动 TTL”的合同。新的 action 可以开始新的 control episode。提示层渲染、输入穿透验证或截图排除无法建立时返回 `control_indicator_unavailable`，不得继续桌面副作用。
 
 ### 9.1 Session lifecycle DTO
 

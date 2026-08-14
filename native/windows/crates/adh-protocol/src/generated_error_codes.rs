@@ -39,6 +39,7 @@ pub const STANDARD_ERROR_CODES: &[&str] = &[
     "timeout",
     "daemon_unavailable",
     "driver_unavailable",
+    "control_indicator_unavailable",
     "worker_crashed",
     "serialization_failed",
     "platform_not_supported",

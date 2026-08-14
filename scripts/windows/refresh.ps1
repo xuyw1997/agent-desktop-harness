@@ -74,6 +74,7 @@ $script:RefreshLog = $LogPath
 Set-Content -LiteralPath $LogPath -Value ("ADH refresh {0}" -f (Get-Date -Format o))
 $TotalSteps = 6
 $Result = $null
+$AgentRegistration = $null
 
 try {
     if (-not $SkipBuild) {
@@ -161,8 +162,22 @@ try {
             throw "the refreshed ADH runtime failed user PATH repair"
         }
         if ($ShouldRegisterAgent) {
-            & $Adh install agent --client codex --scope user | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "ADH agent integration registration failed" }
+            $AgentRegistrationOutput = [string](& $Adh install agent --client codex --scope user | Out-String)
+            $AgentRegistrationExitCode = $LASTEXITCODE
+            Add-Content -LiteralPath $LogPath -Value $AgentRegistrationOutput.Trim()
+            try {
+                $AgentRegistration = $AgentRegistrationOutput | ConvertFrom-Json
+            } catch {
+                throw "ADH agent integration registration returned invalid JSON"
+            }
+            if ($null -eq $AgentRegistration) {
+                throw "ADH agent integration registration returned no JSON"
+            }
+            if ($AgentRegistrationExitCode -ne 0 -or -not $AgentRegistration.ok) {
+                $RegistrationReason = (@($AgentRegistration.error, $AgentRegistration.message) |
+                    Where-Object { $_ }) -join ": "
+                throw "ADH agent integration registration failed: $RegistrationReason"
+            }
         }
         Complete-RefreshStep
 
@@ -202,7 +217,11 @@ try {
         path_updated = [bool]$PathRepair.changed
         deprecated_path_entries_removed = [int]$PathRepair.deprecated_entries_removed
         shell_restart_required = [bool]$PathRepair.shell_restart_required
-        agent_registration_updated = [bool]$ShouldRegisterAgent
+        agent_registration_updated = [bool]($ShouldRegisterAgent -and (
+            $AgentRegistration.skill.updated -or $AgentRegistration.mcp.updated
+        ))
+        agent_skill_updated = [bool]($ShouldRegisterAgent -and $AgentRegistration.skill.updated)
+        agent_mcp_configuration_updated = [bool]($ShouldRegisterAgent -and $AgentRegistration.mcp.updated)
         backup_cleanup_deferred = $BackupCleanupDeferred
         backup_path = if ($BackupCleanupDeferred) { $Backup } else { $null }
         log = $LogPath

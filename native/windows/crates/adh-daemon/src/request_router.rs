@@ -20,6 +20,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::artifact_store::ArtifactStore;
+use crate::control_indicator::IndicatorTransition;
 use crate::doctor_command::build_doctor_report;
 use crate::driver_supervisor::{DriverStatus, DriverSupervisor};
 use crate::event_log_writer::EventLogWriter;
@@ -43,6 +44,7 @@ pub struct DaemonState {
     pub artifacts: ArtifactStore,
     pub snapshots: SnapshotStore,
     pub event_log: EventLogWriter,
+    pub control_indicator: crate::control_indicator::ControlIndicator,
     pub shutdown: AtomicBool,
 }
 
@@ -530,6 +532,10 @@ fn resolve_python_session(
 
 fn run_python_cell(state: &DaemonState, mut request: CellRequest) -> Result<Value, ErrorInfo> {
     let info = resolve_python_session(state, request.session_id.as_deref())?;
+    state
+        .control_indicator
+        .touch(&info.session_id)
+        .map_err(control_indicator_error)?;
     request.session_id = Some(info.session_id.clone());
     let lease = state.sessions.begin_cell(&info.session_id)?;
     let worker_request = WorkerCellRequest {
@@ -2025,6 +2031,15 @@ fn append_action_event(
     payload: Value,
 ) -> Result<String, ErrorInfo> {
     let context = state.sessions.active_cell_event_context(session_id)?;
+    if event == "action.start" {
+        let transition = state
+            .control_indicator
+            .activate(session_id)
+            .map_err(control_indicator_error)?;
+        if transition == IndicatorTransition::Shown {
+            append_control_indicator_event(state, "control_indicator.shown", session_id, None);
+        }
+    }
     let parent_event_id = parent_event_id.map(ToOwned::to_owned).or_else(|| {
         context
             .as_ref()
@@ -2058,6 +2073,18 @@ fn duration_ms(started: Instant) -> u64 {
 
 fn close_session(state: &DaemonState, request: &CloseSessionRequest) -> Result<Value, ErrorInfo> {
     let result = state.sessions.close(&request.session_id)?;
+    let transition = state
+        .control_indicator
+        .end(&request.session_id)
+        .map_err(control_indicator_error)?;
+    if transition == IndicatorTransition::Hidden {
+        append_control_indicator_event(
+            state,
+            "control_indicator.hidden",
+            &request.session_id,
+            Some("session_closed"),
+        );
+    }
     state
         .python_workers
         .terminate(&request.session_id)
@@ -2071,6 +2098,10 @@ fn reset_python_session(
     state: &DaemonState,
     request: &CloseSessionRequest,
 ) -> Result<Value, ErrorInfo> {
+    state
+        .control_indicator
+        .touch(&request.session_id)
+        .map_err(control_indicator_error)?;
     state
         .python_workers
         .terminate(&request.session_id)
@@ -2087,6 +2118,10 @@ fn with_optional_sdk_lease<T>(
     acquire: bool,
     operation: impl FnOnce() -> Result<T, ErrorInfo>,
 ) -> Result<T, ErrorInfo> {
+    state
+        .control_indicator
+        .touch(session_id)
+        .map_err(control_indicator_error)?;
     if !acquire {
         return operation();
     }
@@ -2097,6 +2132,34 @@ fn with_optional_sdk_lease<T>(
         (Err(error), _) => Err(error),
         (Ok(_), Err(error)) => Err(error),
         (Ok(value), Ok(())) => Ok(value),
+    }
+}
+
+fn append_control_indicator_event(
+    state: &DaemonState,
+    event: &str,
+    session_id: &str,
+    reason: Option<&str>,
+) {
+    let _ = state.event_log.append(&json!({
+        "adh_version": state.identity.adh_version,
+        "runtime_id": state.identity.runtime_id,
+        "event": event,
+        "kind": event,
+        "session_id": session_id,
+        "actor": "system",
+        "entry_adapter": "internal",
+        "reason": reason,
+    }));
+}
+
+fn control_indicator_error(error: std::io::Error) -> ErrorInfo {
+    ErrorInfo {
+        code: "control_indicator_unavailable".into(),
+        message: format!("trusted desktop control indicator is unavailable: {error}"),
+        recovery: Some("restart_adh".into()),
+        retryable: true,
+        details: Default::default(),
     }
 }
 

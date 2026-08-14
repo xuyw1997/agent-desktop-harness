@@ -29,10 +29,10 @@ def install_mcp_config(
     command = resolve_adh_executable(executable)
     if client == "codex":
         config = path or codex_config_path(scope)
-        _write_codex_config(config, command)
+        updated = _write_codex_config(config, command)
     elif client == "claude":
         config = path or claude_config_path()
-        _write_claude_config(config, command)
+        updated = _write_claude_config(config, command)
     else:
         raise ValueError("client must be 'codex' or 'claude'")
     result = mcp_status(
@@ -42,7 +42,8 @@ def install_mcp_config(
         executable=command,
         probe=probe,
     )
-    result["restart_required"] = True
+    result["updated"] = updated
+    result["restart_required"] = updated
     return result
 
 
@@ -122,7 +123,7 @@ def probe_mcp_server(executable: Path, *, timeout_seconds: float = 15.0) -> dict
             "params": {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "adh-probe", "version": "0.1.4"},
+                "clientInfo": {"name": "adh-probe", "version": "0.1.5"},
             },
         },
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
@@ -191,7 +192,7 @@ def claude_config_path() -> Path:
     return Path(app_data) / "Claude" / "claude_desktop_config.json"
 
 
-def _write_codex_config(path: Path, command: Path) -> None:
+def _write_codex_config(path: Path, command: Path) -> bool:
     original = path.read_text(encoding="utf-8") if path.is_file() else ""
     without_managed = _remove_managed_block(original)
     without_server = _remove_codex_server_sections(without_managed)
@@ -209,7 +210,10 @@ def _write_codex_config(path: Path, command: Path) -> None:
     )
     updated = without_server.rstrip() + ("\n\n" if without_server.strip() else "") + block + "\n"
     tomllib.loads(updated)
+    if updated == original:
+        return False
     _atomic_write(path, updated)
+    return True
 
 
 def _remove_managed_block(value: str) -> str:
@@ -234,7 +238,7 @@ def _remove_codex_server_sections(value: str) -> str:
     return "".join(output)
 
 
-def _write_claude_config(path: Path, command: Path) -> None:
+def _write_claude_config(path: Path, command: Path) -> bool:
     config: dict[str, Any] = {}
     if path.is_file():
         value = json.loads(path.read_text(encoding="utf-8"))
@@ -245,7 +249,12 @@ def _write_claude_config(path: Path, command: Path) -> None:
     if not isinstance(servers, dict):
         raise ValueError("mcpServers must be a JSON object")
     servers["adh"] = {"command": str(command), "args": ["mcp"]}
-    _atomic_write(path, json.dumps(config, indent=2, ensure_ascii=False) + "\n")
+    updated = json.dumps(config, indent=2, ensure_ascii=False) + "\n"
+    original = path.read_text(encoding="utf-8") if path.is_file() else ""
+    if updated == original:
+        return False
+    _atomic_write(path, updated)
+    return True
 
 
 def _atomic_write(path: Path, value: str) -> None:

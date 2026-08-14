@@ -18,8 +18,8 @@ Agent 和 RPA diagnostics 只能把本文定义的 canonical JSONL 作为动作�
 
 ```json
 {
-  "adh_version": "0.1.4",
-  "runtime_id": "adh-python-cp312-win-x64-0.1.4",
+  "adh_version": "0.1.5",
+  "runtime_id": "adh-python-cp312-win-x64-0.1.5",
   "execution_id": "cell_42",
   "event_id": "evt_000042",
   "session_id": "s_001",
@@ -116,6 +116,16 @@ v1 没有 `cancelled` cell status/event，也没有 approval event。
 ## 5. Action child events
 
 只有有副作用的 Computer method（包括 `launch_app`、`click`、`type_text`、`press_key`、`scroll`）产生 `action.start`，并以 `action.end` 或 `action.error` 结束。discovery method 不伪装成 action；`observe` 使用第 6 节独立事件。action events 是 agent 调试 RPA、判断 partial effects 和修复 source 的主要执行事实。
+
+Windows trusted control indicator（更新：2026-08-14 14:22:04 +08:00）额外产生以下 system lifecycle events：
+
+```text
+control_indicator.shown
+control_indicator.hidden
+control_indicator.idle_timeout
+```
+
+`shown` 在 control episode 第一个 `action.start` 之前记录；`hidden` 表示最后一个 active episode 因 session close 正常结束；`idle_timeout` 表示 session 无 active cell/lease 且连续 5 分钟没有 activity，因此仅隐藏提示层。`idle_timeout` 必须携带 `idle_timeout_ms=300000` 和 `session_closed=false`，不能伪装成 session close。这三类事件不计入 completed action，不参与 `has_side_effects` 或 `partial_effects` 计算。
 
 ```json
 {

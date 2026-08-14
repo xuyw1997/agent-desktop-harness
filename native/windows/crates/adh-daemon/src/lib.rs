@@ -1,5 +1,6 @@
 pub mod artifact_store;
 pub mod client;
+pub mod control_indicator;
 pub mod daemon_host;
 pub mod data_root;
 pub mod diagnostics;

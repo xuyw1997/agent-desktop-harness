@@ -10,7 +10,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"
@@ -24,6 +24,7 @@ adh-windows-bindings = { path = "crates/adh-windows-bindings" }
 windows = { version = "=0.58.0", features = [
   "Foundation",
   "Foundation_Collections",
+  "Foundation_Numerics",
   "ApplicationModel",
   "ApplicationModel_Core",
   "Management_Deployment",
@@ -35,6 +36,10 @@ windows = { version = "=0.58.0", features = [
   "Win32_Foundation",
   "Win32_Graphics_Direct3D",
   "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Direct2D",
+  "Win32_Graphics_Direct2D_Common",
+  "Win32_Graphics_DirectComposition",
+  "Win32_Graphics_DirectWrite",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",
@@ -44,6 +49,7 @@ windows = { version = "=0.58.0", features = [
   "Win32_Storage_Xps",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
+  "Win32_System_LibraryLoader",
   "Win32_System_ProcessStatus",
   "Win32_System_Registry",
   "Win32_System_StationsAndDesktops",

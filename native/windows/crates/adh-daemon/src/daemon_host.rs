@@ -1,12 +1,17 @@
 use std::fs;
 use std::io;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 
-use adh_windows_bindings::{current_session_identity, NamedMutex};
+use adh_windows_bindings::{
+    current_session_identity, initialize_per_monitor_dpi_awareness, NamedMutex,
+};
+use serde_json::json;
 
 use crate::artifact_store::ArtifactStore;
+use crate::control_indicator::{ControlIndicator, CONTROL_INDICATOR_IDLE_TIMEOUT};
 use crate::driver_supervisor::DriverSupervisor;
 use crate::event_log_writer::EventLogWriter;
 use crate::pipe_server;
@@ -40,6 +45,7 @@ impl DaemonHost {
     }
 
     pub fn run(self) -> io::Result<()> {
+        initialize_per_monitor_dpi_awareness();
         let session = current_session_identity()?;
         let _singleton = NamedMutex::acquire(&session.mutex_name())
             .map_err(|error| io::Error::new(io::ErrorKind::AlreadyExists, error))?;
@@ -63,6 +69,7 @@ impl DaemonHost {
         let event_log = EventLogWriter::new(data_root.logs().join("events"));
         let artifacts = ArtifactStore::new(data_root.clone());
         let python_workers = PythonWorkerSupervisor::new(self.config.layout.clone());
+        let control_indicator = ControlIndicator::new()?;
         let state = Arc::new(DaemonState {
             identity,
             layout: self.config.layout,
@@ -76,10 +83,43 @@ impl DaemonHost {
             artifacts,
             snapshots: SnapshotStore::new(),
             event_log,
+            control_indicator,
             shutdown: AtomicBool::new(false),
         });
+        start_control_indicator_watchdog(&state);
         pipe_server::serve(state)
     }
+}
+
+fn start_control_indicator_watchdog(state: &Arc<DaemonState>) {
+    let state = Arc::downgrade(state);
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_secs(1));
+        let Some(state) = state.upgrade() else {
+            break;
+        };
+        if state.shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        if let Ok(sweep) = state
+            .control_indicator
+            .sweep_idle(|session_id| state.sessions.is_busy(session_id).unwrap_or(false))
+        {
+            for session_id in sweep.expired_sessions {
+                let _ = state.event_log.append(&json!({
+                    "adh_version": state.identity.adh_version,
+                    "runtime_id": state.identity.runtime_id,
+                    "event": "control_indicator.idle_timeout",
+                    "kind": "control_indicator.idle_timeout",
+                    "session_id": session_id,
+                    "actor": "system",
+                    "entry_adapter": "internal",
+                    "idle_timeout_ms": CONTROL_INDICATOR_IDLE_TIMEOUT.as_millis(),
+                    "session_closed": false,
+                }));
+            }
+        }
+    });
 }
 
 struct PidFileGuard(std::path::PathBuf);

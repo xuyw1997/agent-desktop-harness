@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import uuid
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -60,7 +61,8 @@ def install_agent_integration(
         return _failure("mcp_install_failed", exc, rolled_back=True)
 
     if not mcp.get("ok"):
-        _restore_file(config, existed=config_existed, value=config_before)
+        if mcp.get("updated", True):
+            _restore_file(config, existed=config_existed, value=config_before)
         _discard_staging(staging)
         return {
             "ok": False,
@@ -73,9 +75,10 @@ def install_agent_integration(
         }
 
     try:
-        replaced = _activate_agent_skill(staging, destination)
+        replaced, skill_updated = _activate_agent_skill(staging, destination)
     except OSError as exc:
-        _restore_file(config, existed=config_existed, value=config_before)
+        if mcp.get("updated", True):
+            _restore_file(config, existed=config_existed, value=config_before)
         _discard_staging(staging)
         return _failure("skill_install_failed", exc, rolled_back=True, mcp=mcp)
 
@@ -84,13 +87,14 @@ def install_agent_integration(
         "skill": {
             "ok": True,
             "installed": True,
+            "updated": skill_updated,
             "source": str(source),
             "destination": str(destination),
             "replaced": replaced,
             "required_files": required,
         },
         "mcp": mcp,
-        "restart_required": bool(mcp.get("restart_required")),
+        "restart_required": skill_updated or bool(mcp.get("restart_required")),
     }
 
 
@@ -155,11 +159,14 @@ def _stage_agent_skill(source: Path, destination: Path) -> Path:
     return staging
 
 
-def _activate_agent_skill(staging: Path, destination: Path) -> bool:
+def _activate_agent_skill(staging: Path, destination: Path) -> tuple[bool, bool]:
     if destination.is_symlink():
         raise OSError(f"agent skill destination must not be a symbolic link: {destination}")
     if destination.exists() and not destination.is_dir():
         raise OSError(f"agent skill destination is not a directory: {destination}")
+    if destination.is_dir() and _tree_digest(staging) == _tree_digest(destination):
+        _discard_staging(staging)
+        return False, False
     replaced = destination.is_dir()
     backup = destination.with_name(f"{destination.name}.backup-{uuid.uuid4().hex}")
     if replaced:
@@ -177,7 +184,24 @@ def _activate_agent_skill(staging: Path, destination: Path) -> bool:
             # The new skill is already active. A stale backup is safer than
             # reporting a failed transaction after both intended writes commit.
             pass
-    return replaced
+    return replaced, True
+
+
+def _tree_digest(root: Path) -> str:
+    digest = sha256()
+    for path in sorted(root.rglob("*"), key=lambda item: item.relative_to(root).as_posix()):
+        relative = path.relative_to(root).as_posix().encode("utf-8")
+        if path.is_dir():
+            digest.update(b"D\0" + relative + b"\0")
+            continue
+        if not path.is_file():
+            raise OSError(f"agent skill contains an unsupported filesystem entry: {path}")
+        digest.update(b"F\0" + relative + b"\0")
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        digest.update(b"\0")
+    return digest.hexdigest()
 
 
 def _restore_file(path: Path, *, existed: bool, value: bytes | None) -> None:

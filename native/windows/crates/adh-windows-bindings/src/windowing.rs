@@ -19,6 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
 };
 
+use crate::control_overlay::CONTROL_OVERLAY_CLASS_NAME;
 use crate::NativeRect;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -69,13 +70,26 @@ pub fn enumerate_windows() -> io::Result<Vec<WindowInfo>> {
 }
 
 fn listed_window(window: &WindowInfo) -> bool {
-    window.visible && !window.title.trim().is_empty()
+    window.visible && !window.title.trim().is_empty() && !is_internal_control_overlay(window)
 }
 
 pub fn resolve_window(id: &str) -> io::Result<WindowInfo> {
     let raw = parse_window_id(id)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid window id"))?;
-    window_info(HWND(raw as *mut _))
+    let window = window_info(HWND(raw as *mut _))?;
+    if is_internal_control_overlay(&window) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "window is internal to ADH",
+        ));
+    }
+    Ok(window)
+}
+
+fn is_internal_control_overlay(window: &WindowInfo) -> bool {
+    window
+        .class_name
+        .eq_ignore_ascii_case(CONTROL_OVERLAY_CLASS_NAME)
 }
 
 pub fn foreground_window() -> io::Result<WindowInfo> {
@@ -319,6 +333,14 @@ mod tests {
         assert!(!listed_window(&candidate(false, false, "Hidden")));
         assert!(!listed_window(&candidate(true, false, "  ")));
         assert!(listed_window(&candidate(true, true, "Minimized")));
+    }
+
+    #[test]
+    fn trusted_control_overlay_is_never_exposed_as_a_target_window() {
+        let mut overlay = candidate(true, false, "ADH computer control indicator");
+        overlay.class_name = crate::control_overlay::CONTROL_OVERLAY_CLASS_NAME.into();
+        overlay.app_id = "adhd.exe".into();
+        assert!(!listed_window(&overlay));
     }
 
     #[test]

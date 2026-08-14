@@ -33,6 +33,10 @@ Python runtime is not yet cached. Use `-SkipBuild` only when
 runtime verification, refresh runs
 `adh install agent --client codex --scope user` by default so the installed
 skill and host MCP configuration stay aligned with the activated payload.
+The installation is content-idempotent: an unchanged installed skill is not
+replaced, and an already-correct Codex MCP section does not rewrite the user's
+top-level `config.toml`. The refresh result reports skill and MCP configuration
+updates separately.
 Existing `-RegisterAgent` invocations remain
 accepted but no longer need the flag. Use `-SkipAgentRegistration` only for a
 deliberate payload-only refresh that must leave the installed agent integration

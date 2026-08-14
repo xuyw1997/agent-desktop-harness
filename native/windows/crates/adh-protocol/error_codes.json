@@ -37,6 +37,7 @@
   "timeout",
   "daemon_unavailable",
   "driver_unavailable",
+  "control_indicator_unavailable",
   "worker_crashed",
   "serialization_failed",
   "platform_not_supported"

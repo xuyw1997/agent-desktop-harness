@@ -9,7 +9,7 @@ from adh.sdk import ADHActionError, Computer, ElementRef, WindowRef
 from adh.sdk.protocol import VersionIdentity, decode_request, encode_json
 
 
-IDENTITY = VersionIdentity("0.1.4", "runtime-stage4")
+IDENTITY = VersionIdentity("0.1.5", "runtime-stage4")
 WINDOW = WindowRef("notepad.exe", "hwnd:0000000000001234", "Stage 4", 1234)
 ELEMENT = ElementRef("snapshot-stage4", 7)
 

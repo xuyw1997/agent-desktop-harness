@@ -252,7 +252,7 @@ AUMID provided
 
 ```json
 {
-  "adh_version": "0.1.4",
+  "adh_version": "0.1.5",
   "platform": "windows",
   "mode": "release",
   "ready": true,
@@ -261,7 +261,7 @@ AUMID provided
   "install": {
     "install_channel": "windows_installer",
     "install_root": "C:\\Program Files\\ADH",
-    "runtime_id": "adh-python-cp312-win-x64-0.1.4"
+    "runtime_id": "adh-python-cp312-win-x64-0.1.5"
   },
   "platform_details": {
   "binary_identity": {
@@ -691,3 +691,27 @@ Windows 输入动作完成与新顶层窗口可枚举是两个不同的时刻。
 - 找到目标只证明顶层窗口身份候选成立。调用方随后仍必须 focus + observe，并验证文件名字段等内容标记后才能输入或点击。
 
 该等待解决窗口枚举与异步创建之间的竞态，不替代业务前置条件判断。例如页面已达到上传数量上限时，正确行为是处理该状态，而不是等待一个不会创建的对话框。
+
+## 12. 可信桌面操控提示层
+
+更新时间：2026-08-14 15:51:57 +08:00（Asia/Shanghai）。
+
+Windows ADH 在 Agent 实际控制桌面期间显示 daemon-owned 的可信提示层：每块显示器边缘绘制蓝色半透明发光边框，并在顶部显示“ADH is using your computer”。提示层由 `adhd.exe` 通过 `adh-windows-bindings` 的原生 Win32 overlay 管理，不是 `Computer` SDK、Robot Library、CLI 或 MCP 的公开方法；Agent 不能修改文案、颜色或主动隐藏提示层。
+
+原生窗口必须是 per-monitor、topmost、tool-window、no-activate、layered 和 input-transparent：不得取得前台焦点，不得拦截鼠标/键盘，不进入任务栏或 Alt+Tab。顶层窗口必须同时使用 `WS_EX_LAYERED | WS_EX_TRANSPARENT`；不能仅依赖 `WM_NCHITTEST -> HTTRANSPARENT`，因为后者只保证向同一线程的下层窗口继续命中测试。图层显示后必须在提示条和可见边框位置执行 `WindowFromPoint` 穿透验证；任一点仍命中 overlay 自身时立即销毁图层，并以 `control_indicator_unavailable` fail closed，禁止开始桌面副作用。daemon 启用 per-monitor DPI awareness，显示器拓扑变化后重建对应窗口。透明内容由 DirectComposition surface 合成，Direct2D 绘制抗锯齿的细亮边缘和多级 alpha 柔光衰减，DirectWrite 绘制紧凑的圆角半透明提示条；不得恢复 GDI 三层实色粗框。
+
+overlay 使用 `WDA_EXCLUDEFROMCAPTURE` 排除于支持该能力的系统截图路径，避免自身边框污染 ADH observation。创建窗口时必须检查 `SetWindowDisplayAffinity` 的返回值，并立即通过 `GetWindowDisplayAffinity` 回读验证精确值；设置或验证失败时提示层创建失败，`action.start` 以 `control_indicator_unavailable` fail closed，不得静默继续控制桌面。
+
+Overlay window class 是 ADH 内部保留 identity。Windows window enumeration 必须在 canonical `enumerate_windows` 事实源按该 class 排除提示层，且按 opaque HWND 直接 `resolve_window` 时同样返回 not found；因此 `list_windows`、app/window selector 和后续 observe/action 都不能把提示层暴露为公开 `WindowRef`。
+
+提示层使用独立的 control episode，而不是 Python cell 作为生命周期：
+
+- session 第一个 `action.start`（包括 launch、focus、click、hover、键盘、滚动和拖拽）出现前必须成功显示提示层；显示失败时以 `control_indicator_unavailable` fail closed，不执行桌面副作用；
+- 同一 session 后续多个 `run_python`、observe/discovery 调用和 Agent 推理间隔共享该 control episode，cell 返回不隐藏提示层，因此正常探索流程不会在每个 tool call 之间闪烁；
+- 任一 session activity 刷新该 episode 的 monotonic `last_activity_at`；多个 session 同时活跃时共享同一物理提示层，只有最后一个 episode 结束后才隐藏；
+- `close_session` 成功、MCP default session 随 server EOF 关闭、daemon shutdown 或 daemon 进程退出时隐藏；进程异常退出时 Windows 自动销毁 daemon-owned HWND；
+- daemon watchdog 每秒检查一次。control episode 连续 5 分钟无 activity 且对应 session 没有 active cell/top-level lease 时，隐藏提示层并记录 `control_indicator.idle_timeout`；busy cell/lease 不得被 idle watchdog 隐藏；
+- idle timeout 只结束 control episode，不关闭 session、不终止 worker、不清空 Python globals/snapshot/artifact。之后若出现新的 `action.start`，提示层重新显示；
+- session 的正式生命周期合同保持不变：显式 session 不增加自动 TTL。未来若要回收 orphan session，必须采用独立且更长的 retention contract，不能复用 5 分钟视觉提示超时。
+
+Canonical event log 记录 `control_indicator.shown`、`control_indicator.hidden` 和 `control_indicator.idle_timeout`。这些事件用于审计安全提示状态，不计入 completed desktop action，也不改变 cell 的 `has_side_effects`/`partial_effects`。

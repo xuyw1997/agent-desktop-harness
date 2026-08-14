@@ -107,6 +107,14 @@ impl PythonSessionRegistry {
         Ok(values)
     }
 
+    pub fn is_busy(&self, session_id: &str) -> Result<bool, ErrorInfo> {
+        let sessions = self.sessions.lock().map_err(lock_error)?;
+        let record = sessions
+            .get(session_id)
+            .ok_or_else(|| session_not_found(session_id))?;
+        Ok(record.lease.is_some() || record.active_cell.is_some())
+    }
+
     pub fn current_cli(&self) -> Result<Option<SessionInfo>, ErrorInfo> {
         let current = self.current_cli_session.lock().map_err(lock_error)?.clone();
         let Some(session_id) = current else {

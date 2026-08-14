@@ -57,6 +57,10 @@ def test_refresh_registers_agent_integration_by_default_with_explicit_opt_out() 
     assert "-RegisterAgent and -SkipAgentRegistration cannot be used together" in refresh
     assert "install agent --client codex --scope user" in refresh
     assert "install mcp --client codex --scope user" not in refresh
+    assert "$AgentRegistrationOutput" in refresh
+    assert "$AgentRegistrationOutput | ConvertFrom-Json" in refresh
+    assert "agent_skill_updated" in refresh
+    assert "agent_mcp_configuration_updated" in refresh
 
 
 def test_repository_windows_wrappers_replace_the_removed_cli_namespace() -> None:
