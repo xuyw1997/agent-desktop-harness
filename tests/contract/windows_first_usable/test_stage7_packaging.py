@@ -191,31 +191,25 @@ def test_agent_skill_is_release_ready() -> None:
     for relative in windows_release.SKILL_REQUIRED_FILES:
         assert (ROOT / relative).is_file(), relative
     skill = (skill_root / "SKILL.md").read_text(encoding="utf-8")
+    compact_skill = " ".join(skill.split())
     assert skill.startswith("---\nname: adh\ndescription: ")
     assert "[TODO" not in skill
-    assert "before app discovery, app launch, dependency selection" in skill
-    assert "do not wait until the source image is already visible" in skill
-    assert "`launched.windows[0]` by position alone" in skill
-    assert "This is a general rule for every desktop application" in skill
-    assert "Prefer the host shell, filesystem/network APIs, or ordinary code" in skill
-    assert "cross into ADH only at the visible-UI boundary" in skill
-    assert "classify it as either a separate `WindowRef` or an in-window overlay" in skill
-    assert "Never dismiss from a broad candidate list" in skill
-    assert "solely from the label `Close` / `关闭`" in skill
-    assert "establish one execution-environment contract" in skill
-    assert "Do not silently substitute an equivalent application" in skill
-    assert (
-        "one execution-environment contract before exploration and keep it unchanged "
-        "through debugging and final execution"
-    ) in skill
-    assert "The first `run_rpa` must select exactly one smallest agent-authored Robot Task" in skill
-    assert "Interactive `run_python` exploration is provisional evidence" in skill
-    assert "If the same stage makes no material progress twice" in skill
-    assert "A new `run_python` Observation describes the current desktop" in skill
-    assert "Retry only bounded, side-effect-free state probes" in skill
-    assert "never a click, refresh, navigation, submission, file write" in skill
-    assert "preserve the original `${message}` and stage" in skill
-    assert "close only resources the RPA created or explicitly owns" in skill
+    assert "Before controlling an app, read `references/basic-workflows.md`" in compact_skill
+    assert "It is the canonical guide" in compact_skill
+    assert "`references/rpa-authoring.md` and `references/robot-library-api.md`" in compact_skill
+    assert "`subskills/screenshot-text-extraction/SKILL.md`" in compact_skill
+    assert "Read it before discovery, launch" in compact_skill
+    assert "Send every visible desktop side effect through ADH" in compact_skill
+    assert "Use the CLI only after `references/platform-diagnostics.md`" in compact_skill
+    assert "Request a screenshot only when visual evidence" in compact_skill
+    assert "Retry only bounded," in compact_skill
+    assert "side-effect-free probes and continue only unfinished work" in compact_skill
+    assert "Do not inspect `ADHLibrary` implementation source during normal authoring" in compact_skill
+    assert "Apply the host confirmation policy" in compact_skill
+    assert "`launched.windows[0]` by position alone" not in compact_skill
+    assert "classify it as either a separate `WindowRef`" not in compact_skill
+    assert "one execution-environment contract before exploration" not in compact_skill
+    assert "The first `run_rpa` must select exactly one" not in compact_skill
     assert not (skill_root / "agents/openai.yaml").exists()
     basic_workflows = (skill_root / "references/basic-workflows.md").read_text(
         encoding="utf-8"
