@@ -149,8 +149,9 @@ def test_winget_manifests_reference_the_exact_installer(stage7_root: Path) -> No
         manifest_root / "ADHProject.ADH.installer.yaml"
     ).read_text(encoding="utf-8")
     assert "PackageIdentifier: ADHProject.ADH" in installer_manifest
-    assert "winget-manifest.installer.1.10.0.schema.json" in installer_manifest
+    assert "winget-manifest.installer.1.12.0.schema.json" in installer_manifest
     assert "MinimumOSVersion: 10.0.26100.0" in installer_manifest
+    assert "DisplayVersion:" not in installer_manifest
     assert f"InstallerSha256: {windows_release.sha256_file(installer).upper()}" in installer_manifest
     assert "Silent: install --silent" in installer_manifest
     assert (

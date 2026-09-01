@@ -464,15 +464,15 @@ def write_winget_manifests(
     target.mkdir(parents=True, exist_ok=True)
     installer_url = f"https://github.com/{repository}/releases/download/{tag}/{installer.name}"
     installer_sha256 = sha256_file(installer).upper()
-    version_manifest = f"""# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.10.0.schema.json
+    version_manifest = f"""# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.12.0.schema.json
 # Created by ADH release tooling
 PackageIdentifier: {WINGET_PACKAGE_IDENTIFIER}
 PackageVersion: {version}
 DefaultLocale: en-US
 ManifestType: version
-ManifestVersion: 1.10.0
+ManifestVersion: 1.12.0
 """
-    installer_manifest = f"""# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+    installer_manifest = f"""# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
 # Created by ADH release tooling
 PackageIdentifier: {WINGET_PACKAGE_IDENTIFIER}
 PackageVersion: {version}
@@ -492,11 +492,10 @@ Installers:
     AppsAndFeaturesEntries:
       - DisplayName: Agent Desktop Harness
         Publisher: ADH Project
-        DisplayVersion: {version}
 ManifestType: installer
-ManifestVersion: 1.10.0
+ManifestVersion: 1.12.0
 """
-    locale_manifest = f"""# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+    locale_manifest = f"""# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.12.0.schema.json
 # Created by ADH release tooling
 PackageIdentifier: {WINGET_PACKAGE_IDENTIFIER}
 PackageVersion: {version}
@@ -516,7 +515,7 @@ Tags:
   - mcp
   - rpa
 ManifestType: defaultLocale
-ManifestVersion: 1.10.0
+ManifestVersion: 1.12.0
 """
     outputs = {
         target / f"{WINGET_PACKAGE_IDENTIFIER}.yaml": version_manifest,
