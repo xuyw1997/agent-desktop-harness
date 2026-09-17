@@ -10,9 +10,15 @@ pub const CONTROL_INDICATOR_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60)
 trait IndicatorSurface: Send + Sync {
     fn show(&self) -> io::Result<()>;
     fn hide(&self) -> io::Result<()>;
+    fn stop_requested(&self) -> bool {
+        false
+    }
 }
 
 impl IndicatorSurface for ControlOverlay {
+    fn stop_requested(&self) -> bool {
+        self.stop_requested()
+    }
     fn show(&self) -> io::Result<()> {
         self.show()
     }
@@ -42,6 +48,9 @@ pub struct ControlIndicator {
 }
 
 impl ControlIndicator {
+    pub fn stop_requested(&self) -> bool {
+        self.surface.stop_requested()
+    }
     pub fn new() -> io::Result<Self> {
         Ok(Self {
             surface: Box::new(ControlOverlay::new()?),

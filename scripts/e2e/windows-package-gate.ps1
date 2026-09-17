@@ -100,16 +100,16 @@ try {
     $NpmDoctor = (& $Shim doctor --json | Out-String) | ConvertFrom-Json
     if ($NpmDoctor.install.install_channel -ne "windows_npm") { throw "npm install channel mismatch" }
     & $Shim start | Out-Null
-    & npm.cmd uninstall --global --prefix $Prefix --cache $Cache "@adhq/adh"
+    & npm.cmd uninstall --global --prefix $Prefix --cache $Cache "@xuyuanwu/adh"
     if ($LASTEXITCODE -eq 0) { throw "npm uninstall unexpectedly succeeded while ADH was running" }
     & $Shim stop | Out-Null
 } finally {
     Pop-Location
 }
-& npm.cmd uninstall --global --prefix $Prefix --cache $Cache "@adhq/adh"
+& npm.cmd uninstall --global --prefix $Prefix --cache $Cache "@xuyuanwu/adh"
 if ($LASTEXITCODE -ne 0) { throw "npm uninstall failed after ADH stopped" }
 if (Test-Path -LiteralPath $Shim) { throw "npm shim remained after uninstall" }
-if (Test-Path -LiteralPath (Join-Path $Prefix "node_modules\@adhq\adh")) { throw "npm package remained after uninstall" }
+if (Test-Path -LiteralPath (Join-Path $Prefix "node_modules\@xuyuanwu\adh")) { throw "npm package remained after uninstall" }
 if (-not (Test-Path -LiteralPath $DataRoot)) { throw "npm uninstall removed ADH_DATA_ROOT" }
 
 [ordered]@{ ok = $true; zip = $ZipPath; installer = $InstallerPath; tgz = $TgzPath; data_root_preserved = $true } | ConvertTo-Json

@@ -99,7 +99,7 @@ fn malformed_input_is_rejected() {
 #[test]
 fn identity_mismatch_codes_are_stable() {
     let expected = VersionIdentity {
-        adh_version: "0.1.5".into(),
+        adh_version: "0.1.7".into(),
         runtime_id: "runtime-a".into(),
     };
     let version_error = expected
@@ -111,7 +111,7 @@ fn identity_mismatch_codes_are_stable() {
     assert_eq!(version_error.code(), "version_mismatch");
     let runtime_error = expected
         .validate_peer(&VersionIdentity {
-            adh_version: "0.1.5".into(),
+            adh_version: "0.1.7".into(),
             runtime_id: "runtime-b".into(),
         })
         .unwrap_err();

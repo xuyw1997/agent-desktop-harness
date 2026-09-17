@@ -20,7 +20,7 @@ if (fs.existsSync(sessions)) {
     if (!/^daemon-\d+\.pid$/.test(name)) continue;
     const pid = Number.parseInt(fs.readFileSync(path.join(sessions, name), "utf8").trim(), 10);
     if (Number.isInteger(pid) && running(pid)) {
-      console.error(`Cannot ${operation} @adhq/adh while ADH daemon PID ${pid} is running. Run \`adh stop\` first.`);
+      console.error(`Cannot ${operation} @xuyuanwu/adh while ADH daemon PID ${pid} is running. Run \`adh stop\` first.`);
       process.exit(1);
     }
   }

@@ -1,5 +1,12 @@
 # ADH Windows x64
 
+The npm launcher supports Node.js 22 and 24. This release includes ADH 0.1.7.
+The release build toolchain remains Node.js 24/npm 11; users may run Node.js 22.
+
+During desktop control, ADH displays a localized banner and a softly animated
+blue screen border. Press Esc to stop control. User cancellation is reported as
+`desktop_control_stopped`, is not retryable, and requires a new user request to resume.
+
 This package contains the unsigned ADH Windows x64 packaging-alpha payload and its pinned CPython 3.12 runtime.
 Authenticode is currently on hold; verify the package checksum and only install artifacts from the official ADH release.
 It does not use a system Python installation. Run `adh doctor --json` after installation.

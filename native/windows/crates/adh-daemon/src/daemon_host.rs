@@ -6,7 +6,7 @@ use std::thread;
 use std::time::Duration;
 
 use adh_windows_bindings::{
-    current_session_identity, initialize_per_monitor_dpi_awareness, NamedMutex,
+    current_session_identity, initialize_per_monitor_dpi_awareness, NamedMutex, NamedPipeClient,
 };
 use serde_json::json;
 
@@ -94,11 +94,27 @@ impl DaemonHost {
 fn start_control_indicator_watchdog(state: &Arc<DaemonState>) {
     let state = Arc::downgrade(state);
     thread::spawn(move || loop {
-        thread::sleep(Duration::from_secs(1));
+        thread::sleep(Duration::from_millis(100));
         let Some(state) = state.upgrade() else {
             break;
         };
         if state.shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        if state.control_indicator.stop_requested() {
+            state.shutdown.store(true, Ordering::Release);
+            let _ = state.event_log.append(&json!({
+                "adh_version": state.identity.adh_version,
+                "runtime_id": state.identity.runtime_id,
+                "event": "control_indicator.user_stop",
+                "kind": "control_indicator.user_stop",
+                "actor": "user",
+                "entry_adapter": "control_overlay",
+            }));
+            state.python_workers.terminate_all();
+            let _ = state.shutdown_driver();
+            // Wake the blocking accept so the daemon exits just as with CLI stop.
+            let _ = NamedPipeClient::connect(&state.pipe_name, 250);
             break;
         }
         if let Ok(sweep) = state

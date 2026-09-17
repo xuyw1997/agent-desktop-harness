@@ -1,11 +1,11 @@
 {
-  "adh_version": "0.1.5",
+  "adh_version": "0.1.7",
   "artifact": "cpython-3.12.13+20260610-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
   "base_packages_lock_sha256": "0be29a2ee6a035793a6e0f7553db9da0d55820c9bc86f9f9279aaaf02ed2b346",
   "channel_hermetic": true,
   "execution_trust_model": "host_enforced",
   "identity_inputs": {
-    "adh_version": "0.1.5",
+    "adh_version": "0.1.7",
     "architecture": "x86_64",
     "base_packages_lock_sha256": "0be29a2ee6a035793a6e0f7553db9da0d55820c9bc86f9f9279aaaf02ed2b346",
     "platform": "windows",
@@ -19,7 +19,7 @@
     "reason": null,
     "state": "ready"
   },
-  "runtime_id": "adh-runtime-sha256-2de13b080d3d75f9a62612081f4df9faa2d34e0bba333d3846aab5eb5dd71a2e",
+  "runtime_id": "adh-runtime-sha256-53b642b3aec45ef5b87f41fe04e290b6cabb6717531cf71223cfebedb0efc5ad",
   "target": "x86_64-pc-windows-msvc",
   "upstream_sha256": "99dce0b23bf3c3b28d350cdd7bfe3cd3be51cc4f285faae7c0df110d106d1a8d"
 }

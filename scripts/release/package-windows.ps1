@@ -15,7 +15,12 @@ $BootstrapPython = Join-Path $RepoRoot ".venv\Scripts\python.exe"
 if ($LASTEXITCODE -ne 0) { throw "canonical payload verification failed" }
 
 $Package = Get-Content -LiteralPath (Join-Path $RepoRoot "packaging\npm\package.json") -Raw | ConvertFrom-Json
-$Version = $Package.version
+$NpmVersion = $Package.version
+# npm compatibility patches can reuse an unchanged native payload. Native
+# artifact names, PE identity and Git tags follow the payload's own version.
+$PayloadMetadata = Get-Content -LiteralPath (Join-Path $PayloadRoot "release-metadata.json") -Raw | ConvertFrom-Json
+$Version = $PayloadMetadata.adh_version
+if (-not $Version) { throw "canonical payload is missing adh_version" }
 if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne "v$Version") {
     throw "release tag/version mismatch: tag=$($env:GITHUB_REF_NAME) package=v$Version"
 }
@@ -74,7 +79,7 @@ if ($NodeMajor -ne $Toolchain.node_major -or $NpmMajor -ne $Toolchain.npm_major)
 $NpmPackJson = (& $Npm.Source pack $NpmStage --pack-destination $NpmRelease --json | Out-String)
 if ($LASTEXITCODE -ne 0) { throw "npm pack failed" }
 $NpmPackResult = @($NpmPackJson | ConvertFrom-Json)
-if ($NpmPackResult.Count -ne 1 -or $NpmPackResult[0].name -ne $Package.name -or $NpmPackResult[0].version -ne $Version) {
+if ($NpmPackResult.Count -ne 1 -or $NpmPackResult[0].name -ne $Package.name -or $NpmPackResult[0].version -ne $NpmVersion) {
     throw "npm pack returned an unexpected package identity"
 }
 $Tgzs = @(Get-ChildItem -LiteralPath $NpmRelease -Filter *.tgz -File)
@@ -91,6 +96,8 @@ if ($LASTEXITCODE -ne 0) { throw "TGZ checksum generation failed" }
     tgz = $Tgzs[0].FullName
     winget_manifests = $WingetRelease
     canonical_payload = $PayloadRoot
+    runtime_version = $Version
+    npm_version = $NpmVersion
     node_major = $NodeMajor
     npm_major = $NpmMajor
     npm_pack_count = 1

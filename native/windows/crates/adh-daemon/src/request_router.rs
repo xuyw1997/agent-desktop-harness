@@ -176,6 +176,9 @@ struct VerifyRequest {
 }
 
 pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
+    if state.control_indicator.stop_requested() || state.shutdown.load(Ordering::Acquire) {
+        return outcome(state, &request.id, Err(user_stopped_error()), false);
+    }
     let request_identity = VersionIdentity {
         adh_version: request.adh_version.clone(),
         runtime_id: request.runtime_id.clone(),
@@ -486,6 +489,9 @@ fn session_status(
 }
 
 fn ensure_worker(state: &DaemonState, info: &adh_protocol::SessionInfo) -> Result<(), ErrorInfo> {
+    if state.control_indicator.stop_requested() || state.shutdown.load(Ordering::Acquire) {
+        return Err(user_stopped_error());
+    }
     if state
         .python_workers
         .generation(&info.session_id)
@@ -576,6 +582,10 @@ fn run_python_cell(state: &DaemonState, mut request: CellRequest) -> Result<Valu
         Duration::from_millis(request.timeout_ms),
     ) {
         Ok(mut result) => {
+            if state.control_indicator.stop_requested() {
+                result.status = CellStatus::Error;
+                result.error = Some(user_stopped_error());
+            }
             if result.session_id != info.session_id
                 || result.worker_generation != lease.worker_generation
                 || result.cell_id != lease.cell_id
@@ -622,15 +632,18 @@ fn run_python_cell(state: &DaemonState, mut request: CellRequest) -> Result<Valu
             to_value(result)
         }
         Err(error) => {
-            let timed_out = error.kind() == std::io::ErrorKind::TimedOut;
+            let stopped = state.control_indicator.stop_requested();
+            let timed_out = !stopped && error.kind() == std::io::ErrorKind::TimedOut;
             let progress = state.sessions.cell_progress(&lease).unwrap_or_default();
             let worker_pid = state.sessions.worker_pid(&info.session_id)?;
             let _ = state.python_workers.terminate(&info.session_id);
             if let Some(pid) = worker_pid {
                 let _ = state.sessions.worker_exited(&info.session_id, pid);
             }
-            let refreshed = state.sessions.attach(&info.session_id)?;
-            let _ = ensure_worker(state, &refreshed);
+            if !stopped && !state.shutdown.load(Ordering::Acquire) {
+                let refreshed = state.sessions.attach(&info.session_id)?;
+                let _ = ensure_worker(state, &refreshed);
+            }
             let result = CellResult {
                 adh_version: state.identity.adh_version.clone(),
                 runtime_id: state.identity.runtime_id.clone(),
@@ -663,17 +676,21 @@ fn run_python_cell(state: &DaemonState, mut request: CellRequest) -> Result<Valu
                 child_event_ids: progress.child_event_ids,
                 artifacts: Vec::new(),
                 duration_ms: duration_ms(started),
-                error: Some(ErrorInfo {
-                    code: if timed_out {
-                        "timeout"
-                    } else {
-                        "worker_crashed"
+                error: Some(if stopped {
+                    user_stopped_error()
+                } else {
+                    ErrorInfo {
+                        code: if timed_out {
+                            "timeout"
+                        } else {
+                            "worker_crashed"
+                        }
+                        .into(),
+                        message: error.to_string(),
+                        recovery: Some("reset_session".into()),
+                        retryable: true,
+                        details: Default::default(),
                     }
-                    .into(),
-                    message: error.to_string(),
-                    recovery: Some("reset_session".into()),
-                    retryable: true,
-                    details: Default::default(),
                 }),
             };
             state
@@ -2239,26 +2256,39 @@ fn append_evictions(state: &DaemonState, evictions: &[SnapshotEviction]) -> Resu
 
 impl DaemonState {
     fn driver_status(&self) -> Result<DriverStatus, ErrorInfo> {
-        self.driver
-            .lock()
-            .map_err(lock_error)?
+        let mut driver = self.driver.lock().map_err(lock_error)?;
+        if self.control_indicator.stop_requested() || self.shutdown.load(Ordering::Acquire) {
+            return Err(user_stopped_error());
+        }
+        driver
             .ensure_running(Duration::from_secs(5))
             .map_err(driver_error)
     }
 
     fn driver_request(&self, method: &str, params: Value) -> Result<Value, ErrorInfo> {
-        self.driver
-            .lock()
-            .map_err(lock_error)?
-            .request(method, params, DRIVER_TIMEOUT)
+        let mut driver = self.driver.lock().map_err(lock_error)?;
+        if self.control_indicator.stop_requested() || self.shutdown.load(Ordering::Acquire) {
+            return Err(user_stopped_error());
+        }
+        driver.request(method, params, DRIVER_TIMEOUT)
     }
 
-    fn shutdown_driver(&self) -> Result<(), ErrorInfo> {
+    pub(crate) fn shutdown_driver(&self) -> Result<(), ErrorInfo> {
         self.driver
             .lock()
             .map_err(lock_error)?
             .shutdown()
             .map_err(driver_error)
+    }
+}
+
+fn user_stopped_error() -> ErrorInfo {
+    ErrorInfo {
+        code: "desktop_control_stopped".into(),
+        message: "Desktop control has been stopped; do not automatically restart the task.".into(),
+        recovery: Some("resume_only_on_user_request".into()),
+        retryable: false,
+        details: Default::default(),
     }
 }
 

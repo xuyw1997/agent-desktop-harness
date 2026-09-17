@@ -9,7 +9,7 @@ from adh.sdk import ADHError, Computer, Rect, WindowRef
 from adh.sdk.protocol import VersionIdentity, decode_request, encode_json, observation
 
 
-IDENTITY = VersionIdentity("0.1.5", "runtime-stage7")
+IDENTITY = VersionIdentity("0.1.7", "runtime-stage7")
 EDGE = WindowRef("msedge.exe", "hwnd:0000000000001234", "Invoice", 1234)
 
 

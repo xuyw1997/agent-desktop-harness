@@ -40,6 +40,7 @@ pub const STANDARD_ERROR_CODES: &[&str] = &[
     "daemon_unavailable",
     "driver_unavailable",
     "control_indicator_unavailable",
+    "desktop_control_stopped",
     "worker_crashed",
     "serialization_failed",
     "platform_not_supported",

@@ -1,10 +1,14 @@
+use std::cell::Cell;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HMODULE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateDeviceContext, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ROUNDED_RECT,
@@ -33,12 +37,15 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindowDisplayAffinity,
-    PeekMessageW, RegisterClassW, SetLayeredWindowAttributes, SetWindowDisplayAffinity,
-    SetWindowPos, ShowWindow, TranslateMessage, WindowFromPoint, CS_HREDRAW, CS_VREDRAW,
-    HTTRANSPARENT, HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, SWP_NOACTIVATE, SW_SHOWNOACTIVATE,
-    WDA_EXCLUDEFROMCAPTURE, WM_DESTROY, WM_ERASEBKGND, WM_NCHITTEST, WM_PAINT, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GetWindowDisplayAffinity, PeekMessageW, RegisterClassW, SetLayeredWindowAttributes,
+    SetWindowDisplayAffinity, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
+    UnhookWindowsHookEx, WindowFromPoint, CS_HREDRAW, CS_VREDRAW, HHOOK, HTTRANSPARENT,
+    HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LWA_ALPHA, MA_NOACTIVATE, MSG, PM_REMOVE,
+    SWP_NOACTIVATE, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WH_KEYBOARD_LL, WM_CLOSE,
+    WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_SYSKEYDOWN,
+    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_POPUP,
 };
 
 use crate::{enumerate_displays, DisplayInfo};
@@ -48,7 +55,41 @@ const LOOP_INTERVAL: Duration = Duration::from_millis(50);
 const TOPOLOGY_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 pub(crate) const CONTROL_OVERLAY_CLASS_NAME: &str = "ADHControlIndicatorOverlay";
 const CLASS_NAME: PCWSTR = w!("ADHControlIndicatorOverlay");
-const INDICATOR_TEXT: &str = "ADH is using your computer";
+thread_local! { static STOP_REQUESTED: Cell<bool> = const { Cell::new(false) }; }
+
+#[derive(Clone, Copy)]
+struct OverlayText {
+    indicator: &'static str,
+    stop: &'static str,
+    locale: &'static str,
+}
+
+fn overlay_text(language: u16) -> OverlayText {
+    let (indicator, stop, locale) = match language & 0x03ff {
+        0x04 if matches!(language, 0x0404 | 0x0c04 | 0x1404) => {
+            ("ADH 正在使用你的電腦", "按 Esc 停止", "zh-TW")
+        }
+        0x04 => ("ADH 正在使用你的电脑", "按 Esc 停止", "zh-CN"),
+        0x11 => ("ADH がコンピューターを操作中", "Esc で停止", "ja-JP"),
+        0x12 => ("ADH가 컴퓨터를 사용 중입니다", "Esc 키로 중지", "ko-KR"),
+        0x07 => ("ADH steuert Ihren Computer", "Esc zum Stoppen", "de-DE"),
+        0x0c => (
+            "ADH utilise votre ordinateur",
+            "Échap pour arrêter",
+            "fr-FR",
+        ),
+        0x0a => ("ADH está usando tu equipo", "Esc para detener", "es-ES"),
+        0x10 => ("ADH sta usando il computer", "Esc per fermare", "it-IT"),
+        0x16 => ("ADH está usando seu computador", "Esc para parar", "pt-BR"),
+        0x19 => ("ADH управляет компьютером", "Esc — остановить", "ru-RU"),
+        _ => ("ADH is using your computer", "Esc to stop", "en-US"),
+    };
+    OverlayText {
+        indicator,
+        stop,
+        locale,
+    }
+}
 
 enum Command {
     Show(Sender<io::Result<()>>),
@@ -60,19 +101,23 @@ enum Command {
 pub struct ControlOverlay {
     commands: Sender<Command>,
     worker: Option<JoinHandle<()>>,
+    stop_requested: Arc<AtomicBool>,
 }
 
 impl ControlOverlay {
     pub fn new() -> io::Result<Self> {
         let (commands, receiver) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
+        let stop_requested = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop_requested);
         let worker = thread::Builder::new()
             .name("adh-control-overlay".into())
-            .spawn(move || overlay_thread(receiver, ready_tx))?;
+            .spawn(move || overlay_thread(receiver, ready_tx, worker_stop))?;
         match ready_rx.recv_timeout(COMMAND_TIMEOUT) {
             Ok(Ok(())) => Ok(Self {
                 commands,
                 worker: Some(worker),
+                stop_requested,
             }),
             Ok(Err(error)) => {
                 let _ = worker.join();
@@ -86,7 +131,17 @@ impl ControlOverlay {
     }
 
     pub fn show(&self) -> io::Result<()> {
+        if self.stop_requested() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "desktop control stopped by user",
+            ));
+        }
         self.request(Command::Show)
+    }
+
+    pub fn stop_requested(&self) -> bool {
+        self.stop_requested.load(Ordering::Acquire)
     }
 
     pub fn hide(&self) -> io::Result<()> {
@@ -144,7 +199,44 @@ struct OverlayWindow {
     _surface: IDCompositionSurface,
 }
 
-fn overlay_thread(receiver: Receiver<Command>, ready: Sender<io::Result<()>>) {
+struct EscapeHook(HHOOK);
+
+impl EscapeHook {
+    fn install() -> io::Result<Self> {
+        unsafe {
+            let module = GetModuleHandleW(None).map_err(windows_error)?;
+            SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), module, 0)
+                .map(Self)
+                .map_err(windows_error)
+        }
+    }
+}
+
+impl Drop for EscapeHook {
+    fn drop(&mut self) {
+        let _ = unsafe { UnhookWindowsHookEx(self.0) };
+    }
+}
+
+fn is_user_escape(message: usize, key: &KBDLLHOOKSTRUCT) -> bool {
+    matches!(message as u32, WM_KEYDOWN | WM_SYSKEYDOWN)
+        && key.vkCode == 0x1b
+        && key.flags.0 & LLKHF_INJECTED.0 == 0
+}
+
+unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 && is_user_escape(wparam.0, &*(lparam.0 as *const KBDLLHOOKSTRUCT)) {
+        STOP_REQUESTED.with(|stop| stop.set(true));
+        return LRESULT(1);
+    }
+    CallNextHookEx(None, code, wparam, lparam)
+}
+
+fn overlay_thread(
+    receiver: Receiver<Command>,
+    ready: Sender<io::Result<()>>,
+    stop_requested: Arc<AtomicBool>,
+) {
     let _apartment = match ComApartment::initialize() {
         Ok(apartment) => apartment,
         Err(error) => {
@@ -177,23 +269,33 @@ fn overlay_thread(receiver: Receiver<Command>, ready: Sender<io::Result<()>>) {
 
     let mut windows = Vec::new();
     let mut visible = false;
+    let mut escape_hook = None;
     let mut topology_generation = String::new();
     let mut last_topology_check = Instant::now();
     loop {
         match receiver.recv_timeout(LOOP_INTERVAL) {
             Ok(Command::Show(reply)) => {
-                let result = if visible {
+                let result = if stop_requested.load(Ordering::Acquire) {
+                    Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "desktop control stopped by user",
+                    ))
+                } else if visible {
                     Ok(())
                 } else {
-                    create_overlays(module.into(), &mut windows).map(|generation| {
-                        topology_generation = generation;
-                        visible = true;
-                        last_topology_check = Instant::now();
+                    EscapeHook::install().and_then(|hook| {
+                        create_overlays(module.into(), &mut windows).map(|generation| {
+                            escape_hook = Some(hook);
+                            topology_generation = generation;
+                            visible = true;
+                            last_topology_check = Instant::now();
+                        })
                     })
                 };
                 let _ = reply.send(result);
             }
             Ok(Command::Hide(reply)) => {
+                escape_hook = None;
                 destroy_overlays(&mut windows);
                 visible = false;
                 topology_generation.clear();
@@ -203,6 +305,12 @@ fn overlay_thread(receiver: Receiver<Command>, ready: Sender<io::Result<()>>) {
             Err(RecvTimeoutError::Timeout) => {}
         }
         pump_messages();
+        if STOP_REQUESTED.with(|clicked| clicked.replace(false)) {
+            escape_hook = None;
+            stop_requested.store(true, Ordering::Release);
+            destroy_overlays(&mut windows);
+            visible = false;
+        }
         if visible && last_topology_check.elapsed() >= TOPOLOGY_REFRESH_INTERVAL {
             last_topology_check = Instant::now();
             if let Ok(displays) = enumerate_displays() {
@@ -223,6 +331,7 @@ fn overlay_thread(receiver: Receiver<Command>, ready: Sender<io::Result<()>>) {
             }
         }
     }
+    drop(escape_hook);
     destroy_overlays(&mut windows);
 }
 
@@ -373,7 +482,34 @@ fn configure_overlay_window(
             .map_err(windows_error)
             .map_err(|error| overlay_stage_error("create composition surface", error))?;
 
-        draw_overlay_surface(&surface, hwnd, width, height)?;
+        draw_overlay_surface(&surface, hwnd, width, height, false)?;
+        let glow_surface = composition_device
+            .CreateSurface(
+                width,
+                height,
+                DXGI_FORMAT_B8G8R8A8_UNORM,
+                DXGI_ALPHA_MODE_PREMULTIPLIED,
+            )
+            .map_err(windows_error)?;
+        draw_overlay_surface(&glow_surface, hwnd, width, height, true)?;
+        let glow_visual = composition_device.CreateVisual().map_err(windows_error)?;
+        glow_visual
+            .SetContent(&glow_surface)
+            .map_err(windows_error)?;
+        let breathing = composition_device
+            .CreateAnimation()
+            .map_err(windows_error)?;
+        breathing
+            .AddSinusoidal(0.0, 0.72, 0.28, 0.22, 0.0)
+            .map_err(windows_error)?;
+        let effect = composition_device
+            .CreateEffectGroup()
+            .map_err(windows_error)?;
+        effect.SetOpacity(&breathing).map_err(windows_error)?;
+        glow_visual.SetEffect(&effect).map_err(windows_error)?;
+        root_visual
+            .AddVisual(&glow_visual, false, None)
+            .map_err(windows_error)?;
         root_visual.SetContent(&surface).map_err(windows_error)?;
         target.SetRoot(&root_visual).map_err(windows_error)?;
         composition_device.Commit().map_err(windows_error)?;
@@ -391,6 +527,17 @@ fn configure_overlay_window(
             _root_visual: root_visual,
             _surface: surface,
         })
+    }
+}
+
+fn badge_rect(width: f32, scale: f32) -> D2D_RECT_F {
+    let badge_width = (440.0 * scale).min((width - 32.0 * scale).max(1.0));
+    let left = ((width - badge_width) / 2.0).max(0.0);
+    D2D_RECT_F {
+        left,
+        top: 16.0 * scale,
+        right: left + badge_width,
+        bottom: 54.0 * scale,
     }
 }
 
@@ -456,12 +603,13 @@ unsafe fn draw_overlay_surface(
     hwnd: HWND,
     width: u32,
     height: u32,
+    glow_only: bool,
 ) -> io::Result<()> {
     let mut update_offset = POINT::default();
     let dxgi_surface: IDXGISurface = surface
         .BeginDraw(None, &mut update_offset)
         .map_err(windows_error)?;
-    let draw_result = draw_direct2d(&dxgi_surface, hwnd, width as f32, height as f32);
+    let draw_result = draw_direct2d(&dxgi_surface, hwnd, width as f32, height as f32, glow_only);
     let end_result = surface.EndDraw().map_err(windows_error);
     draw_result.and(end_result)
 }
@@ -471,6 +619,7 @@ unsafe fn draw_direct2d(
     hwnd: HWND,
     width: f32,
     height: f32,
+    glow_only: bool,
 ) -> io::Result<()> {
     let context = D2D1CreateDeviceContext(surface, None).map_err(windows_error)?;
     context.SetDpi(96.0, 96.0);
@@ -479,65 +628,62 @@ unsafe fn draw_direct2d(
 
     let dpi = GetDpiForWindow(hwnd).max(96) as f32;
     let scale = dpi / 96.0;
-    let glow_layers = [
-        (11.0, 18.0, 0.025),
-        (8.0, 13.0, 0.045),
-        (5.5, 8.0, 0.075),
-        (3.5, 5.0, 0.13),
-        (2.0, 2.8, 0.28),
-    ];
-    for (inset, stroke, alpha) in glow_layers {
-        let brush = context
-            .CreateSolidColorBrush(&color(0.12, 0.53, 1.0, alpha), None)
-            .map_err(windows_error)?;
-        let rect = frame_rect(width, height, inset * scale);
-        context.DrawRectangle(&rect, &brush, stroke * scale, None);
-    }
-    let edge_brush = context
-        .CreateSolidColorBrush(&color(0.35, 0.72, 1.0, 0.95), None)
-        .map_err(windows_error)?;
-    let edge_rect = frame_rect(width, height, 0.75 * scale);
-    context.DrawRectangle(&edge_rect, &edge_brush, 1.5 * scale, None);
-
-    let badge_width = (270.0 * scale).min((width - 32.0 * scale).max(1.0));
-    let badge_height = 32.0 * scale;
-    let badge_left = ((width - badge_width) / 2.0).max(16.0 * scale);
-    let badge_top = 10.0 * scale;
-    let badge_rect = D2D_RECT_F {
-        left: badge_left,
-        top: badge_top,
-        right: badge_left + badge_width,
-        bottom: badge_top + badge_height,
-    };
-    let badge_shadow_rect = D2D1_ROUNDED_RECT {
-        rect: D2D_RECT_F {
-            top: badge_rect.top + 2.0 * scale,
-            bottom: badge_rect.bottom + 2.0 * scale,
-            ..badge_rect
-        },
-        radiusX: 9.0 * scale,
-        radiusY: 9.0 * scale,
-    };
+    let badge_rect = badge_rect(width, scale);
     let badge_rounded = D2D1_ROUNDED_RECT {
         rect: badge_rect,
-        radiusX: 9.0 * scale,
-        radiusY: 9.0 * scale,
+        radiusX: 11.0 * scale,
+        radiusY: 11.0 * scale,
     };
-    let shadow_brush = context
-        .CreateSolidColorBrush(&color(0.0, 0.08, 0.22, 0.24), None)
+    if glow_only {
+        // Broad cyan glow rolls gently into a crisp blue rim. Drawing once and
+        // animating opacity in DirectComposition leaves Python/UIA threads free.
+        for (inset, stroke, alpha) in [
+            (21.0, 40.0, 0.015),
+            (14.0, 27.0, 0.025),
+            (9.0, 17.0, 0.045),
+            (5.0, 9.0, 0.10),
+            (2.5, 4.0, 0.24),
+        ] {
+            let brush = context
+                .CreateSolidColorBrush(&color(0.10, 0.63, 1.0, alpha), None)
+                .map_err(windows_error)?;
+            context.DrawRectangle(
+                &frame_rect(width, height, inset * scale),
+                &brush,
+                stroke * scale,
+                None,
+            );
+        }
+        for (spread, alpha) in [(12.0, 0.025), (8.0, 0.05), (4.0, 0.10)] {
+            let brush = context
+                .CreateSolidColorBrush(&color(0.08, 0.65, 1.0, alpha), None)
+                .map_err(windows_error)?;
+            context.DrawRoundedRectangle(&badge_rounded, &brush, spread * scale, None);
+        }
+        return context.EndDraw(None, None).map_err(windows_error);
+    }
+    let edge = context
+        .CreateSolidColorBrush(&color(0.36, 0.78, 1.0, 0.85), None)
         .map_err(windows_error)?;
+    context.DrawRectangle(
+        &frame_rect(width, height, 0.75 * scale),
+        &edge,
+        1.5 * scale,
+        None,
+    );
     let badge_brush = context
-        .CreateSolidColorBrush(&color(0.04, 0.34, 0.76, 0.92), None)
+        .CreateSolidColorBrush(&color(0.035, 0.22, 0.43, 0.94), None)
         .map_err(windows_error)?;
-    let badge_outline = context
-        .CreateSolidColorBrush(&color(0.45, 0.78, 1.0, 0.42), None)
+    let outline = context
+        .CreateSolidColorBrush(&color(0.40, 0.78, 1.0, 0.55), None)
         .map_err(windows_error)?;
-    context.FillRoundedRectangle(&badge_shadow_rect, &shadow_brush);
     context.FillRoundedRectangle(&badge_rounded, &badge_brush);
-    context.DrawRoundedRectangle(&badge_rounded, &badge_outline, 1.0 * scale, None);
+    context.DrawRoundedRectangle(&badge_rounded, &outline, 1.0 * scale, None);
 
     let write_factory: IDWriteFactory =
         DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).map_err(windows_error)?;
+    let labels = overlay_text(GetUserDefaultUILanguage());
+    let locale: Vec<u16> = labels.locale.encode_utf16().chain(Some(0)).collect();
     let text_format = write_factory
         .CreateTextFormat(
             w!("Segoe UI"),
@@ -546,7 +692,7 @@ unsafe fn draw_direct2d(
             DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL,
             13.0 * scale,
-            w!("en-US"),
+            PCWSTR(locale.as_ptr()),
         )
         .map_err(windows_error)?;
     text_format
@@ -561,11 +707,18 @@ unsafe fn draw_direct2d(
     let text_brush = context
         .CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.97), None)
         .map_err(windows_error)?;
-    let text = INDICATOR_TEXT.encode_utf16().collect::<Vec<_>>();
+    let text = format!("{}   ·   {}", labels.indicator, labels.stop)
+        .encode_utf16()
+        .collect::<Vec<_>>();
+    let text_rect = D2D_RECT_F {
+        left: badge_rect.left + 12.0 * scale,
+        right: badge_rect.right - 12.0 * scale,
+        ..badge_rect
+    };
     context.DrawText(
         &text,
         &text_format,
-        &badge_rect,
+        &text_rect,
         &text_brush,
         D2D1_DRAW_TEXT_OPTIONS_NONE,
         DWRITE_MEASURING_MODE_NATURAL,
@@ -617,6 +770,11 @@ unsafe extern "system" fn window_proc(
     match message {
         WM_ERASEBKGND => LRESULT(1),
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_CLOSE => {
+            STOP_REQUESTED.with(|clicked| clicked.set(true));
+            LRESULT(0)
+        }
         WM_PAINT => {
             let mut paint = PAINTSTRUCT::default();
             let _ = BeginPaint(hwnd, &mut paint);
@@ -638,7 +796,76 @@ fn overlay_stage_error(stage: &str, error: io::Error) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{color, frame_rect};
+    use super::{badge_rect, color, frame_rect, overlay_text};
+
+    #[test]
+    fn display_language_selects_both_labels_and_falls_back_to_english() {
+        assert_eq!(overlay_text(0x0804).indicator, "ADH 正在使用你的电脑");
+        assert_eq!(overlay_text(0x1004).stop, "按 Esc 停止");
+        assert_eq!(overlay_text(0x0404).indicator, "ADH 正在使用你的電腦");
+        assert_eq!(overlay_text(0x0c04).locale, "zh-TW");
+        assert_eq!(overlay_text(0x0411).stop, "Esc で停止");
+        assert_eq!(overlay_text(0x0c0c).stop, "Échap pour arrêter");
+        assert_eq!(overlay_text(0x0809).stop, "Esc to stop");
+        assert_eq!(overlay_text(0xffff).indicator, "ADH is using your computer");
+    }
+
+    #[test]
+    fn badge_geometry_scales_and_stays_on_small_displays() {
+        for (width, scale) in [(1920.0, 1.0), (3840.0, 2.0), (640.0, 2.0)] {
+            let rect = badge_rect(width, scale);
+            assert!(rect.left >= 0.0 && rect.right <= width);
+            assert_eq!(rect.bottom - rect.top, 38.0 * scale);
+        }
+    }
+
+    #[test]
+    fn only_physical_escape_keydown_stops_control() {
+        use super::*;
+        let mut key = KBDLLHOOKSTRUCT {
+            vkCode: 0x1b,
+            ..Default::default()
+        };
+        assert!(is_user_escape(WM_KEYDOWN as usize, &key));
+        assert!(!is_user_escape(0x101, &key)); // key up
+        key.flags = LLKHF_INJECTED;
+        assert!(!is_user_escape(WM_KEYDOWN as usize, &key));
+        key.flags = Default::default();
+        key.vkCode = 0x41;
+        assert!(!is_user_escape(WM_KEYDOWN as usize, &key));
+    }
+
+    #[test]
+    #[ignore = "requires an unlocked interactive Windows desktop; briefly displays the overlay"]
+    fn interactive_overlay_remains_click_through_and_can_stop() {
+        use super::*;
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindow, PostMessageW};
+        let overlay = ControlOverlay::new().unwrap();
+        overlay.show().unwrap();
+        unsafe {
+            let host = FindWindowW(CLASS_NAME, w!("ADH computer control indicator")).unwrap();
+            let display = enumerate_displays().unwrap().remove(0);
+            verify_input_passthrough(
+                host,
+                display.bounds.left,
+                display.bounds.top,
+                (display.bounds.right - display.bounds.left) as u32,
+                (display.bounds.bottom - display.bounds.top) as u32,
+            )
+            .unwrap();
+            let mut affinity = 0;
+            GetWindowDisplayAffinity(host, &mut affinity).unwrap();
+            assert_eq!(affinity, WDA_EXCLUDEFROMCAPTURE.0);
+            // Exercise the shared stop path without injecting Escape into the user's app.
+            PostMessageW(host, WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !overlay.stop_requested() || IsWindow(host).as_bool() {
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert!(overlay.show().is_err());
+        }
+    }
 
     #[test]
     fn polished_frame_geometry_stays_inside_the_composition_surface() {

@@ -35,7 +35,7 @@ from adh.sdk.protocol import (
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURES = ROOT / "tests/contract/windows_protocol/fixtures"
 IDENTITY = VersionIdentity(
-    "0.1.5", "adh-runtime-sha256-32e4a326b12c32a262e7f153c631d370797569395dfa7ef323e305d04d943505"
+    "0.1.7", "adh-runtime-sha256-32e4a326b12c32a262e7f153c631d370797569395dfa7ef323e305d04d943505"
 )
 
 
@@ -68,7 +68,7 @@ def test_unknown_fields_are_ignored_but_malformed_input_is_rejected() -> None:
     with pytest.raises(ProtocolDecodeError):
         decode_request('{"id":"missing-fields"}')
     with pytest.raises(ProtocolDecodeError):
-        decode_response('{"id":"x","adh_version":"0.1.5","runtime_id":"x","ok":false,"error":null}')
+        decode_response('{"id":"x","adh_version":"0.1.7","runtime_id":"x","ok":false,"error":null}')
 
 
 def test_observation_is_immutable_and_element_ref_is_delayed() -> None:
@@ -237,7 +237,7 @@ def test_identity_mismatch_is_rejected_before_result_use() -> None:
         IDENTITY.validate_peer(VersionIdentity("0.2.0", IDENTITY.runtime_id))
     assert error.value.info.code == "version_mismatch"
     with pytest.raises(ADHError) as error:
-        IDENTITY.validate_peer(VersionIdentity("0.1.5", "other"))
+        IDENTITY.validate_peer(VersionIdentity("0.1.7", "other"))
     assert error.value.info.code == "runtime_identity_mismatch"
 
 

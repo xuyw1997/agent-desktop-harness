@@ -306,7 +306,7 @@ mod tests {
     #[test]
     fn version_and_runtime_mismatches_are_rejected() {
         let identity = VersionIdentity {
-            adh_version: "0.1.5".into(),
+            adh_version: "0.1.7".into(),
             runtime_id: "runtime-a".into(),
         };
         let mut status = DriverStatus {
@@ -318,7 +318,7 @@ mod tests {
             implementation: "rust".into(),
         };
         assert!(validate_identity(&status, &identity).is_err());
-        status.adh_version = "0.1.5".into();
+        status.adh_version = "0.1.7".into();
         status.runtime_id = "runtime-b".into();
         assert!(validate_identity(&status, &identity).is_err());
     }

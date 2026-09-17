@@ -18,8 +18,8 @@ Agent 和 RPA diagnostics 只能把本文定义的 canonical JSONL 作为动作�
 
 ```json
 {
-  "adh_version": "0.1.5",
-  "runtime_id": "adh-python-cp312-win-x64-0.1.5",
+  "adh_version": "0.1.7",
+  "runtime_id": "adh-python-cp312-win-x64-0.1.7",
   "execution_id": "cell_42",
   "event_id": "evt_000042",
   "session_id": "s_001",
@@ -123,6 +123,7 @@ Windows trusted control indicator（更新：2026-08-14 14:22:04 +08:00）额外
 control_indicator.shown
 control_indicator.hidden
 control_indicator.idle_timeout
+control_indicator.user_stop
 ```
 
 `shown` 在 control episode 第一个 `action.start` 之前记录；`hidden` 表示最后一个 active episode 因 session close 正常结束；`idle_timeout` 表示 session 无 active cell/lease 且连续 5 分钟没有 activity，因此仅隐藏提示层。`idle_timeout` 必须携带 `idle_timeout_ms=300000` 和 `session_closed=false`，不能伪装成 session close。这三类事件不计入 completed action，不参与 `has_side_effects` 或 `partial_effects` 计算。

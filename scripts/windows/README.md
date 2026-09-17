@@ -1,5 +1,47 @@
 # Windows repository workflows
 
+## Local uninstall before an npm installation test
+
+Close Accio, Codex, Claude, and active ADH jobs, then double-click
+`uninstall-local.cmd` from this directory. No administrator elevation is
+requested. The launcher applies PowerShell's execution-policy override only
+to its own process. Keep this checkout and its Python 3.12 `.venv` available.
+
+The script removes the current user's ADH product/debug runtime and its
+backup payloads, the retired `ADH Dev` directory, `@xuyuanwu/adh` and
+`@adhq/adh` from the active/default npm global prefix, this repository's
+`dist/npm-publish/smoke` prefix, and every retained Accio bundled Node prefix
+at `%APPDATA%\Accio\pre-install\<generation>\node`, ADH user PATH entries, and installed ADH
+skills. It removes only the `adh` MCP entry from user/project Codex config
+and the current user's Claude Desktop config. Custom configurations in
+other projects or manually chosen npm prefixes are not searched globally.
+
+Runtime data at `%LOCALAPPDATA%\ADH` and any configured `ADH_DATA_ROOT`,
+repository source, build outputs, release archives, and unrelated packages
+are retained. Config backups, the previous user PATH, and the execution log
+are saved under `.adh-work/uninstall-<timestamp>`. The operation fails closed
+on links, ambiguous config edits, or deletion roots overlapping runtime data.
+It can be rerun after an interrupted/partial uninstall.
+
+Read-only preview (no processes stopped or settings changed):
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\windows\uninstall-local.ps1 -Preview
+```
+
+After success, sign out/in or restart Windows to clear inherited PATH values.
+For Accio testing, reopen the host and run `accio-adh check`, then follow its
+`next_action` to install when missing. Accio's bundled npm prefix is separate
+from the ordinary terminal's global installation. Accio itself, its plugins,
+its Node/npm runtime, unrelated npm packages and account data are preserved.
+
+For a standalone terminal, install with `npm.cmd install -g @xuyuanwu/adh@latest`, run `adh.cmd start` and
+`adh.cmd doctor --json`, then register the agent again with
+`adh.cmd install agent --client codex --scope user`. This tests a fresh binary
+installation against preserved runtime data, not an empty-data first launch.
+
+## Development wrappers
+
 These wrappers operate on the single ADH product runtime at
 `%LOCALAPPDATA%\Programs\ADH\payload`. They do not create or register a second
 development runtime.
