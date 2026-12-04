@@ -19,7 +19,7 @@ from adh.sdk.models import CellRequest, WorkerCapabilityContext, WorkerCellReque
 
 def worker() -> TrustedWorker:
     return TrustedWorker(
-        adh_version="0.1.7",
+        adh_version="0.1.8",
         runtime_id="adh-runtime-test",
         session_id="session-test",
         generation=1,
@@ -84,7 +84,7 @@ def test_oversized_emitted_json_is_preserved_as_a_daemon_artifact() -> None:
 
     capability = ArtifactCapability()
     current = TrustedWorker(
-        adh_version="0.1.7",
+        adh_version="0.1.8",
         runtime_id="adh-runtime-test",
         session_id="session-test",
         generation=1,
@@ -106,8 +106,12 @@ def test_worker_prebinds_adh_and_serializes_failures() -> None:
     failed = current.execute(CellRequest("raise ValueError('bad cell')"))
     assert emitted["emitted"] == [{"type": "json", "value": {"answer": 42}}]
     assert failed["status"] == "error"
+    assert failed["error"]["code"] == "cell_execution_failed"
     assert failed["error"]["details"]["exception_type"] == "ValueError"
     assert "ValueError: bad cell" in failed["stderr"]
+    recovered = current.execute(CellRequest("emit(42)"))
+    assert recovered["status"] == "ok"
+    assert recovered["worker_generation"] == failed["worker_generation"]
 
 
 def test_control_channel_is_not_user_stdout() -> None:
@@ -170,7 +174,7 @@ def test_fake_daemon_capability_is_prebound_to_computer() -> None:
             return []
 
     current = TrustedWorker(
-        adh_version="0.1.7",
+        adh_version="0.1.8",
         runtime_id="adh-runtime-test",
         session_id="session-test",
         generation=1,

@@ -42,6 +42,7 @@ pub const STANDARD_ERROR_CODES: &[&str] = &[
     "control_indicator_unavailable",
     "desktop_control_stopped",
     "worker_crashed",
+    "cell_execution_failed",
     "serialization_failed",
     "platform_not_supported",
 ];

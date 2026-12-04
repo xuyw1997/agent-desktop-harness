@@ -1,6 +1,6 @@
 {
   "name": "@xuyuanwu/adh",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Agent Desktop Harness Windows x64 CLI and trusted Python runtime",
   "license": "Apache-2.0",
   "type": "module",

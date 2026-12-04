@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "adh-cli"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "adh-daemon",
  "adh-protocol",
@@ -16,7 +16,7 @@ dependencies = [
 
 [[package]]
 name = "adh-daemon"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "adh-protocol",
  "adh-windows-bindings",
@@ -26,7 +26,7 @@ dependencies = [
 
 [[package]]
 name = "adh-protocol"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "serde",
  "serde_json",
@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "adh-python-worker-launcher"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "adh-daemon",
  "adh-windows-bindings",
@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "adh-windows-bindings"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "miniz_oxide",
  "windows",
@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "adh-windows-driver"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "adh-protocol",
  "adh-windows-bindings",

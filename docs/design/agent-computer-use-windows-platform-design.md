@@ -252,7 +252,7 @@ AUMID provided
 
 ```json
 {
-  "adh_version": "0.1.7",
+  "adh_version": "0.1.8",
   "platform": "windows",
   "mode": "release",
   "ready": true,
@@ -261,7 +261,7 @@ AUMID provided
   "install": {
     "install_channel": "windows_installer",
     "install_root": "C:\\Program Files\\ADH",
-    "runtime_id": "adh-python-cp312-win-x64-0.1.7"
+    "runtime_id": "adh-python-cp312-win-x64-0.1.8"
   },
   "platform_details": {
   "binary_identity": {

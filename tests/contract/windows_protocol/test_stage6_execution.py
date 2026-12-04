@@ -16,7 +16,7 @@ from adh.sdk.models import AppRef, CellRequest, ElementSummary, Observation, Win
 from adh.sdk.protocol import VersionIdentity
 
 
-IDENTITY = VersionIdentity("0.1.7", "runtime-test")
+IDENTITY = VersionIdentity("0.1.8", "runtime-test")
 
 
 class FakeExecutionDaemon:
@@ -151,6 +151,18 @@ def test_compiler_and_serializer() -> None:
     compiled = compile_cell("value = 40\nvalue + 2")
     assert compiled.source_line_count == 2
     assert serialize_value({"path": Path("x"), "items": (1, 2)}) == {"path": "x", "items": [1, 2]}
+
+
+def test_file_with_utf8_signature_executes_and_preserves_string_contents(tmp_path: Path) -> None:
+    path = tmp_path / "cell.py"
+    path.write_text("emit('left\ufeffright')", encoding="utf-8-sig")
+    current = service()
+    session = current.start_session()
+
+    result = current.run_python(file=path, session_id=session["session_id"])
+
+    assert result["status"] == "ok"
+    assert result["emitted"] == [{"type": "json", "value": "left\ufeffright"}]
 
 
 def test_whole_observation_emit_omits_elements_but_explicit_matches_serialize() -> None:

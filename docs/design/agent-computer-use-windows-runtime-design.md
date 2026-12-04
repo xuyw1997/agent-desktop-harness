@@ -336,8 +336,8 @@ daemon singleton scope 是 `(user_sid, terminal_session_id)`。client 必须验�
 ```json
 {
   "id": "cmd_001",
-  "adh_version": "0.1.7",
-  "runtime_id": "adh-python-cp312-win-x64-0.1.7",
+  "adh_version": "0.1.8",
+  "runtime_id": "adh-python-cp312-win-x64-0.1.8",
   "method": "observe",
   "params": {
     "app": "notepad",
@@ -352,8 +352,8 @@ Python cell 使用独立 protocol method：
 ```json
 {
   "id": "cmd_042",
-  "adh_version": "0.1.7",
-  "runtime_id": "adh-python-cp312-win-x64-0.1.7",
+  "adh_version": "0.1.8",
+  "runtime_id": "adh-python-cp312-win-x64-0.1.8",
   "method": "python.cell.execute",
   "params": {
     "session_id": "s_001",
@@ -379,8 +379,8 @@ cell 内的 `computer.scroll` 不会变成任意 protocol command。`computer` b
 ```json
 {
   "id": "cmd_001",
-  "adh_version": "0.1.7",
-  "runtime_id": "adh-python-cp312-win-x64-0.1.7",
+  "adh_version": "0.1.8",
+  "runtime_id": "adh-python-cp312-win-x64-0.1.8",
   "ok": true,
   "result": {},
   "error": null

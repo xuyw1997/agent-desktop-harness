@@ -79,7 +79,7 @@ class TrustedWorker:
             else:
                 traceback.print_exc(file=stderr)
                 error = {
-                    "code": "serialization_failed" if isinstance(exception, SerializationError) else "worker_crashed",
+                    "code": "serialization_failed" if isinstance(exception, SerializationError) else "cell_execution_failed",
                     "message": f"{type(exception).__name__}: {exception}",
                     "recovery": None,
                     "retryable": False,

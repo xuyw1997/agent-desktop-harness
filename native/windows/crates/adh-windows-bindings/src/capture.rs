@@ -10,7 +10,7 @@ use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::Imaging::{BitmapBufferAccessMode, BitmapPixelFormat, SoftwareBitmap};
-use windows::Win32::Foundation::{HMODULE, HWND};
+use windows::Win32::Foundation::{HMODULE, HWND, RECT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
@@ -27,7 +27,11 @@ use windows::Win32::System::WinRT::{
     IMemoryBufferByteAccess, RoGetActivationFactory, RoInitialize, RoUninitialize,
     RO_INIT_MULTITHREADED,
 };
-use windows::Win32::UI::WindowsAndMessaging::PW_RENDERFULLCONTENT;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+    IsHungAppWindow, IsWindowVisible, GWL_STYLE, GW_HWNDPREV, GW_OWNER, PW_RENDERFULLCONTENT,
+    WS_CAPTION, WS_POPUP,
+};
 
 use crate::{resolve_window, NativeRect};
 
@@ -48,7 +52,7 @@ pub fn capture_window_to_png(window_id: &str, path: &Path) -> io::Result<Capture
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid window id"))?
             as *mut _,
     );
-    match capture_with_wgc(hwnd, path) {
+    match capture_with_wgc(hwnd, window.bounds, path) {
         Ok(result) => Ok(result),
         Err(primary) => {
             let result = capture_with_print_window(hwnd, window.bounds, path)?;
@@ -143,7 +147,7 @@ fn with_fallback_reason(mut result: CaptureResult, primary: &io::Error) -> Captu
     result
 }
 
-fn capture_with_wgc(hwnd: HWND, path: &Path) -> io::Result<CaptureResult> {
+fn capture_with_wgc(hwnd: HWND, bounds: NativeRect, path: &Path) -> io::Result<CaptureResult> {
     let _winrt = WinRtApartment::initialize()?;
     let factory: IGraphicsCaptureItemInterop = unsafe {
         RoGetActivationFactory(&HSTRING::from(
@@ -181,7 +185,10 @@ fn capture_with_wgc(hwnd: HWND, path: &Path) -> io::Result<CaptureResult> {
     } else {
         SoftwareBitmap::Convert(&bitmap, BitmapPixelFormat::Bgra8).map_err(windows_error)?
     };
-    let (width, height, pixels) = bitmap_pixels(&bitmap)?;
+    let (width, height, mut pixels) = bitmap_pixels(&bitmap)?;
+    if width == bounds.width() && height == bounds.height() {
+        include_owned_popups(hwnd, bounds, &mut pixels);
+    }
     validate_pixels(&pixels)?;
     write_png(path, width, height, &pixels)?;
     let _ = session.Close();
@@ -286,6 +293,19 @@ fn capture_with_print_window(
 ) -> io::Result<CaptureResult> {
     let width = bounds.width();
     let height = bounds.height();
+    let mut pixels = print_window_pixels(hwnd, width, height)?;
+    include_owned_popups(hwnd, bounds, &mut pixels);
+    write_png(path, width, height, &pixels)?;
+    Ok(CaptureResult {
+        width,
+        height,
+        media_type: "image/png",
+        backend: "print_window",
+        fallback_reason: None,
+    })
+}
+
+fn print_window_pixels(hwnd: HWND, width: u32, height: u32) -> io::Result<Vec<u8>> {
     if width == 0 || height == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -343,15 +363,87 @@ fn capture_with_print_window(
             return Err(io::Error::other("print_window_failed"));
         }
         validate_pixels(&pixels)?;
-        write_png(path, width, height, &pixels)?;
+        Ok(pixels)
     }
-    Ok(CaptureResult {
-        width,
-        height,
-        media_type: "image/png",
-        backend: "print_window",
-        fallback_reason: None,
+}
+
+fn popup_bounds(hwnd: HWND, owner: HWND, owner_pid: u32) -> Option<NativeRect> {
+    let mut pid = 0;
+    let mut rect = RECT::default();
+    unsafe {
+        if GetForegroundWindow() != owner
+            || GetWindow(hwnd, GW_OWNER).ok() != Some(owner)
+            || !IsWindowVisible(hwnd).as_bool()
+            || IsHungAppWindow(hwnd).as_bool()
+        {
+            return None;
+        }
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        if pid != owner_pid || style & WS_POPUP.0 == 0 || style & WS_CAPTION.0 == WS_CAPTION.0 {
+            return None;
+        }
+        GetWindowRect(hwnd, &mut rect).ok()?;
+    }
+    Some(NativeRect {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
     })
+}
+
+// A foreground menu may be rendered in a distinct, untitled popup. Capture the
+// owned surface itself so another application's pixels never enter a window capture.
+fn include_owned_popups(target: HWND, frame: NativeRect, pixels: &mut [u8]) {
+    if unsafe { GetForegroundWindow() } != target {
+        return;
+    }
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(target, Some(&mut pid));
+    }
+    let mut current = target;
+    for _ in 0..128 {
+        let Ok(hwnd) = (unsafe { GetWindow(current, GW_HWNDPREV) }) else {
+            break;
+        };
+        current = hwnd;
+        let Some(bounds) = popup_bounds(hwnd, target, pid) else {
+            continue;
+        };
+        let left = bounds.left.max(frame.left);
+        let top = bounds.top.max(frame.top);
+        let right = bounds.right.min(frame.right);
+        let bottom = bounds.bottom.min(frame.bottom);
+        if right <= left
+            || bottom <= top
+            || bounds.right <= bounds.left
+            || bounds.bottom <= bounds.top
+        {
+            continue;
+        }
+        let width = bounds.width();
+        let height = bounds.height();
+        if u64::from(width) * u64::from(height) > 16 * 1024 * 1024 {
+            continue;
+        }
+        let Ok(popup) = print_window_pixels(hwnd, width, height) else {
+            continue;
+        };
+        if popup_bounds(hwnd, target, pid) != Some(bounds) {
+            continue;
+        }
+        let bytes = (right - left) as usize * 4;
+        for y in top..bottom {
+            let src =
+                ((y - bounds.top) as usize * width as usize + (left - bounds.left) as usize) * 4;
+            let dst = ((y - frame.top) as usize * frame.width() as usize
+                + (left - frame.left) as usize)
+                * 4;
+            pixels[dst..dst + bytes].copy_from_slice(&popup[src..src + bytes]);
+        }
+    }
 }
 
 fn validate_pixels(pixels: &[u8]) -> io::Result<()> {

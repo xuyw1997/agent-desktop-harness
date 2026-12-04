@@ -19,12 +19,13 @@ use adh_protocol::{
 use adh_windows_bindings::{
     activate_application, capture_display_to_png, capture_window_to_png, current_process_security,
     current_session_identity, discover_installed_apps, display_for_window, ensure_foreground,
-    enumerate_displays, enumerate_windows, foreground_window, initialize_per_monitor_dpi_awareness,
-    input_desktop_available, install_crash_handler, perform_uia_action, process_is_running,
-    process_security, read_control_tree, resolve_display, resolve_window, search_path_executable,
-    send_key_tokens, send_mouse_click, send_mouse_double_click, send_mouse_drag, send_mouse_move,
-    send_text_input, send_wheel_input, AppLaunchKind, DisplayInfo, ForegroundState, InstalledApp,
-    NamedPipeServer, UiActionError, UiActionKind, UiActionTarget, UiTreeError, WindowInfo,
+    enumerate_displays, enumerate_windows, focus_exposed_caption, foreground_window,
+    initialize_per_monitor_dpi_awareness, input_desktop_available, install_crash_handler,
+    perform_uia_action, process_is_running, process_security, read_control_tree, resolve_display,
+    resolve_window, search_path_executable, send_key_tokens, send_mouse_click,
+    send_mouse_double_click, send_mouse_drag, send_mouse_move, send_text_input, send_wheel_input,
+    AppLaunchKind, DisplayInfo, ForegroundState, InstalledApp, NamedPipeServer, UiActionError,
+    UiActionKind, UiActionTarget, UiTreeError, WindowInfo,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -788,22 +789,19 @@ fn dispatch_action(request: DriverActionRequest) -> Result<DriverActionResponse,
     let mut live_bounds = None;
 
     if matches!(&request.action, DriverAction::FocusWindow) {
-        let path = "windows.win32.set_foreground";
-        attempted_paths.push(path.into());
-        let foreground = ensure_foreground(hwnd).map_err(|error| {
-            action_error(
-                "foreground_swap_failed",
-                &error.to_string(),
-                "get_window",
-                &attempted_paths,
-                &rejected_paths,
-            )
-        })?;
+        let primary = "windows.win32.set_foreground";
+        let (foreground, path) = focus_with_recovery(
+            &window,
+            hwnd,
+            primary,
+            &mut attempted_paths,
+            &mut rejected_paths,
+        )?;
         return Ok(DriverActionResponse {
             attempted_paths,
             rejected_paths,
             action_path: path.into(),
-            fallback_used: false,
+            fallback_used: path != primary,
             relocated: false,
             foreground: Some(foreground_result(foreground)),
             verified: true,
@@ -815,16 +813,14 @@ fn dispatch_action(request: DriverActionRequest) -> Result<DriverActionResponse,
         DriverAction::SetValue { .. } | DriverAction::PerformSecondary { .. }
     );
     let semantic_foreground = if semantic_only && request.delivery == "foreground" {
-        attempted_paths.push("windows.win32.set_foreground".into());
-        Some(ensure_foreground(hwnd).map_err(|error| {
-            action_error(
-                "foreground_swap_failed",
-                &error.to_string(),
-                "get_window",
-                &attempted_paths,
-                &rejected_paths,
-            )
-        })?)
+        let (foreground, _) = focus_with_recovery(
+            &window,
+            hwnd,
+            "windows.win32.set_foreground",
+            &mut attempted_paths,
+            &mut rejected_paths,
+        )?;
+        Some(foreground)
     } else {
         None
     };
@@ -904,16 +900,13 @@ fn dispatch_action(request: DriverActionRequest) -> Result<DriverActionResponse,
     }
 
     let path = foreground_path(&request.action);
-    attempted_paths.push(path.into());
-    let foreground = ensure_foreground(hwnd).map_err(|error| {
-        action_error(
-            "foreground_swap_failed",
-            &error.to_string(),
-            "get_window",
-            &attempted_paths,
-            &rejected_paths,
-        )
-    })?;
+    let (foreground, _) = focus_with_recovery(
+        &window,
+        hwnd,
+        path,
+        &mut attempted_paths,
+        &mut rejected_paths,
+    )?;
     let point = action_point(&request, &window, live_bounds);
     let dispatch = match &request.action {
         DriverAction::Click => {
@@ -1352,6 +1345,73 @@ fn stale_driver_element(target: &DriverElementTarget) -> ErrorInfo {
         .into_iter()
         .collect(),
     }
+}
+
+fn focus_with_recovery(
+    target: &WindowInfo,
+    hwnd: isize,
+    primary_path: &'static str,
+    attempted_paths: &mut Vec<String>,
+    rejected_paths: &mut Vec<DriverRejectedPath>,
+) -> Result<(ForegroundState, &'static str), ErrorInfo> {
+    attempted_paths.push(primary_path.into());
+    match ensure_foreground(hwnd) {
+        Ok(state) => Ok((state, primary_path)),
+        Err(error) => {
+            rejected_paths.push(DriverRejectedPath {
+                path: primary_path.into(),
+                reason: error.to_string(),
+            });
+            let fallback = "windows.win32.activate_caption";
+            attempted_paths.push(fallback.into());
+            match focus_exposed_caption(hwnd) {
+                Ok(state) => Ok((state, fallback)),
+                Err(fallback_error) => Err(focus_failure(
+                    target,
+                    &fallback_error,
+                    attempted_paths,
+                    rejected_paths,
+                )),
+            }
+        }
+    }
+}
+
+fn focus_failure(
+    target: &WindowInfo,
+    cause: &io::Error,
+    attempted_paths: &[String],
+    rejected_paths: &[DriverRejectedPath],
+) -> ErrorInfo {
+    let active = foreground_window().ok();
+    let mut error = action_error(
+        "foreground_swap_failed",
+        &format!(
+            "Windows did not activate the resolved target {}. Inspect the desktop for a blocking window before retrying foreground input.",
+            target.id
+        ),
+        "observe_desktop",
+        attempted_paths,
+        rejected_paths,
+    );
+    error.details.insert("cause".into(), json!(cause.to_string()));
+    error.details.insert("target_window_id".into(), json!(target.id));
+    error.details.insert("input_dispatched".into(), json!(false));
+    if let Some(active) = active {
+        error.details.insert(
+            "foreground_at_diagnosis".into(),
+            json!({
+                "window_id": active.id,
+                "app": active.app_id,
+                "class": active.class_name,
+                "width": active.bounds.width(),
+                "height": active.bounds.height(),
+                "visible": active.visible,
+                "minimized": active.minimized,
+            }),
+        );
+    }
+    error
 }
 
 fn action_error(

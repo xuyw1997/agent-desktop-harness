@@ -2,20 +2,26 @@ use std::io;
 use std::thread;
 use std::time::Duration;
 
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::System::StationsAndDesktops::{
     OpenInputDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS,
     DESKTOP_SWITCHDESKTOP,
 };
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-    MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
+    GetAsyncKeyState, IsWindowEnabled, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD,
+    INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
+    KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY, VK_LBUTTON, VK_MBUTTON,
+    VK_RBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SetCursorPos,
-    SetForegroundWindow, ShowWindow, SW_RESTORE,
+    BringWindowToTop, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetLastActivePopup,
+    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SendMessageTimeoutW,
+    SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindow, WindowFromPoint, GUITHREADINFO,
+    HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST, SMTO_ABORTIFHUNG, SMTO_BLOCK, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE, WM_NCHITTEST,
 };
 
 use crate::window_id;
@@ -47,6 +53,9 @@ pub fn input_desktop_available() -> io::Result<bool> {
 pub fn ensure_foreground(raw: isize) -> io::Result<ForegroundState> {
     let target = HWND(raw as *mut _);
     let before = unsafe { GetForegroundWindow() };
+    if before == target && !target.0.is_null() && !unsafe { IsIconic(target) }.as_bool() {
+        return Ok(foreground_state(before, target));
+    }
     unsafe {
         if should_restore_before_foreground(IsIconic(target).as_bool()) {
             let _ = ShowWindow(target, SW_RESTORE);
@@ -80,20 +89,192 @@ pub fn ensure_foreground(raw: isize) -> io::Result<ForegroundState> {
         thread::sleep(Duration::from_millis(80));
         after = unsafe { GetForegroundWindow() };
     }
-    let verified = after == target;
-    let state = ForegroundState {
-        before_window_id: valid_window_id(before),
-        after_window_id: valid_window_id(after),
-        changed: before != after,
-        verified,
-    };
-    if verified {
-        Ok(state)
+    if after == target {
+        Ok(foreground_state(before, target))
     } else {
         Err(io::Error::other(
             "foreground window did not change to the action target",
         ))
     }
+}
+
+fn foreground_state(before: HWND, target: HWND) -> ForegroundState {
+    ForegroundState {
+        before_window_id: valid_window_id(before),
+        after_window_id: valid_window_id(target),
+        changed: before != target,
+        verified: true,
+    }
+}
+
+fn hidden_foreground(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok()
+        && (rect.right <= rect.left || rect.bottom <= rect.top)
+    {
+        return true;
+    }
+    let mut cloaked = 0u32;
+    unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            std::ptr::from_mut(&mut cloaked).cast(),
+            4,
+        )
+    }
+    .is_ok()
+        && cloaked != 0
+}
+
+fn caption_at(target: HWND, point: POINT) -> bool {
+    let (Ok(x), Ok(y)) = (i16::try_from(point.x), i16::try_from(point.y)) else {
+        return false;
+    };
+    if unsafe { WindowFromPoint(point) } != target {
+        return false;
+    }
+    let packed = u32::from(x as u16) | (u32::from(y as u16) << 16);
+    let mut hit = 0usize;
+    unsafe {
+        SendMessageTimeoutW(
+            target,
+            WM_NCHITTEST,
+            WPARAM(0),
+            LPARAM(packed as isize),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            30,
+            Some(&mut hit),
+        )
+    }
+    .0 != 0
+        && hit == HTCAPTION as usize
+}
+
+fn pointer_idle() -> bool {
+    let mut gui = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetGUIThreadInfo(0, &mut gui) }.is_ok()
+        && gui.hwndCapture.0.is_null()
+        && gui.hwndMenuOwner.0.is_null()
+        && gui.hwndMoveSize.0.is_null()
+        && [VK_LBUTTON, VK_MBUTTON, VK_RBUTTON]
+            .iter()
+            .all(|vk| unsafe { GetAsyncKeyState(i32::from(vk.0)) } >= 0)
+}
+
+fn window_pid(hwnd: HWND) -> u32 {
+    if hwnd.0.is_null() {
+        return 0;
+    }
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    pid
+}
+
+fn find_caption_point(target: HWND) -> io::Result<Option<POINT>> {
+    let mut bounds = RECT::default();
+    unsafe { GetWindowRect(target, &mut bounds) }.map_err(windows_error)?;
+    let width = bounds.right.saturating_sub(bounds.left);
+    for (part, dy) in [(2, 16), (1, 16), (3, 16), (2, 26), (2, 10)] {
+        let point = POINT {
+            x: bounds.left.saturating_add(width / 4 * part),
+            y: bounds.top.saturating_add(dy),
+        };
+        if caption_at(target, point) {
+            return Ok(Some(point));
+        }
+    }
+    Ok(None)
+}
+
+fn raise_above_normal_windows(target: HWND) {
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    unsafe {
+        let _ = SetWindowPos(target, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        let _ = SetWindowPos(target, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+    }
+}
+
+/// Recover an explicit focus request when Windows' foreground lock rejected SetForegroundWindow
+/// (e.g., an invisible shell notification window or another app's window holds the foreground).
+/// Only a visible, enabled target with no blocking owned popup and an exposed non-client caption
+/// can receive the activation click.
+pub fn focus_exposed_caption(raw: isize) -> io::Result<ForegroundState> {
+    let target = HWND(raw as *mut _);
+    let before = unsafe { GetForegroundWindow() };
+    let failed = || io::Error::other("foreground window did not change to the action target");
+    let target_pid = window_pid(target);
+    let before_pid = window_pid(before);
+    let recoverable_foreground =
+        hidden_foreground(before) || (before_pid != 0 && target_pid != 0 && before_pid != target_pid);
+    if !recoverable_foreground
+        || !pointer_idle()
+        || !unsafe { IsWindowVisible(target) }.as_bool()
+        || !unsafe { IsWindowEnabled(target) }.as_bool()
+        || unsafe { GetLastActivePopup(target) } != target
+    {
+        return Err(failed());
+    }
+    let point = match find_caption_point(target)? {
+        Some(point) => point,
+        None => {
+            // Another normal window may occlude the target's caption while a foreground lock is active.
+            // Raise above normal windows without activating, then verify an exposed HTCAPTION point.
+            raise_above_normal_windows(target);
+            thread::sleep(Duration::from_millis(20));
+            match find_caption_point(target)? {
+                Some(point) => point,
+                None => return Err(failed()),
+            }
+        }
+    };
+    let mut previous = POINT::default();
+    unsafe { GetCursorPos(&mut previous) }.map_err(windows_error)?;
+    unsafe { SetCursorPos(point.x, point.y) }.map_err(windows_error)?;
+    let mut current = POINT::default();
+    let at_point = || {
+        let mut cursor = POINT::default();
+        unsafe { GetCursorPos(&mut cursor) }.is_ok() && cursor == point
+    };
+    let click = if at_point()
+        && pointer_idle()
+        && unsafe { GetForegroundWindow() } == before
+        && unsafe { GetLastActivePopup(target) } == target
+        && caption_at(target, point)
+    {
+        send_exact(
+            &[
+                mouse_input(MOUSEEVENTF_LEFTDOWN, 0),
+                mouse_input(MOUSEEVENTF_LEFTUP, 0),
+            ],
+            &[mouse_input(MOUSEEVENTF_LEFTUP, 0)],
+        )
+    } else {
+        Err(failed())
+    };
+    // Allow the target thread to process the activation before moving the pointer back.
+    for _ in 0..12 {
+        if click.is_err() || unsafe { GetForegroundWindow() } == target {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    if unsafe { GetCursorPos(&mut current) }.is_ok() && current == point {
+        let _ = unsafe { SetCursorPos(previous.x, previous.y) };
+    }
+    click?;
+    if unsafe { GetForegroundWindow() } == target {
+        return Ok(foreground_state(before, target));
+    }
+    Err(failed())
 }
 
 fn should_restore_before_foreground(minimized: bool) -> bool {
@@ -232,18 +413,39 @@ fn send_exact(inputs: &[INPUT], releases: &[INPUT]) -> io::Result<()> {
     Err(io::Error::last_os_error())
 }
 
+fn is_extended_key(key: VIRTUAL_KEY) -> bool {
+    matches!(
+        key.0,
+        0x21..=0x28 // PageUp, PageDown, End, Home, Left, Up, Right, Down
+            | 0x2D  // Insert
+            | 0x2E  // Delete
+            | 0x5B  // Left Win
+            | 0x5C  // Right Win
+            | 0xA3  // Right Control
+            | 0xA5  // Right Alt
+    )
+}
+
+fn key_flags(key: VIRTUAL_KEY, up: bool) -> KEYBD_EVENT_FLAGS {
+    let mut flags = KEYBD_EVENT_FLAGS(0);
+    if is_extended_key(key) {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    if up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    flags
+}
+
 fn key_input(key: VIRTUAL_KEY, up: bool) -> INPUT {
+    let scan = unsafe { MapVirtualKeyW(u32::from(key.0), MAPVK_VK_TO_VSC) } as u16;
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: key,
-                wScan: 0,
-                dwFlags: if up {
-                    KEYEVENTF_KEYUP
-                } else {
-                    Default::default()
-                },
+                wScan: scan,
+                dwFlags: key_flags(key, up),
                 time: 0,
                 dwExtraInfo: 0,
             },
@@ -365,7 +567,8 @@ mod tests {
     use std::io;
 
     use super::{
-        interpolate, parse_chord, should_restore_before_foreground, virtual_key, wheel_units,
+        interpolate, is_extended_key, key_flags, parse_chord, should_restore_before_foreground,
+        virtual_key, wheel_units, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
     };
 
     #[test]
@@ -404,6 +607,25 @@ mod tests {
         assert_eq!(wheel_units(1.0), 120);
         assert_eq!(wheel_units(-1.0), -120);
         assert_eq!(wheel_units(240.0), 240);
+    }
+
+    #[test]
+    fn extended_navigation_and_delete_keys_set_extended_flag() {
+        for name in [
+            "LEFT", "RIGHT", "UP", "DOWN", "HOME", "END", "PAGE_UP", "PAGE_DOWN", "INSERT",
+            "DELETE", "WIN", "WIN_R", "CONTROL_R", "ALT_R",
+        ] {
+            let key = virtual_key(name).unwrap();
+            assert!(is_extended_key(key), "{name} should be extended");
+            assert_eq!(key_flags(key, false), KEYEVENTF_EXTENDEDKEY);
+            assert_eq!(key_flags(key, true), KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
+        }
+        for name in ["A", "SHIFT", "CTRL", "ALT", "RETURN", "BACKSPACE", "F12"] {
+            let key = virtual_key(name).unwrap();
+            assert!(!is_extended_key(key), "{name} should not be extended");
+            assert_eq!(key_flags(key, false).0, 0);
+            assert_eq!(key_flags(key, true), KEYEVENTF_KEYUP);
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # ADH Windows x64
 
-The npm launcher supports Node.js 22 and 24. This release includes ADH 0.1.7.
+The npm launcher supports Node.js 22 and 24. This release includes ADH 0.1.8.
 The release build toolchain remains Node.js 24/npm 11; users may run Node.js 22.
 
 During desktop control, ADH displays a localized banner and a softly animated

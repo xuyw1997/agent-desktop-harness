@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -35,14 +35,15 @@ use windows::Win32::System::Com::{
     CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetWindowDisplayAffinity, PeekMessageW, RegisterClassW, SetLayeredWindowAttributes,
+    GetWindowDisplayAffinity, MsgWaitForMultipleObjectsEx, PeekMessageW, PostThreadMessageW, RegisterClassW, SetLayeredWindowAttributes,
     SetWindowDisplayAffinity, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
     UnhookWindowsHookEx, WindowFromPoint, CS_HREDRAW, CS_VREDRAW, HHOOK, HTTRANSPARENT,
     HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LWA_ALPHA, MA_NOACTIVATE, MSG, PM_REMOVE,
-    SWP_NOACTIVATE, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WH_KEYBOARD_LL, WM_CLOSE,
+    MWMO_INPUTAVAILABLE, QS_ALLINPUT, SWP_NOACTIVATE, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WH_KEYBOARD_LL, WM_APP, WM_CLOSE,
     WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_SYSKEYDOWN,
     WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     WS_POPUP,
@@ -51,7 +52,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::{enumerate_displays, DisplayInfo};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
-const LOOP_INTERVAL: Duration = Duration::from_millis(50);
+const COMMAND_READY: u32 = WM_APP + 1;
 const TOPOLOGY_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 pub(crate) const CONTROL_OVERLAY_CLASS_NAME: &str = "ADHControlIndicatorOverlay";
 const CLASS_NAME: PCWSTR = w!("ADHControlIndicatorOverlay");
@@ -100,6 +101,7 @@ enum Command {
 /// Trusted, click-through Windows overlay used to disclose active desktop control.
 pub struct ControlOverlay {
     commands: Sender<Command>,
+    thread_id: u32,
     worker: Option<JoinHandle<()>>,
     stop_requested: Arc<AtomicBool>,
 }
@@ -114,7 +116,8 @@ impl ControlOverlay {
             .name("adh-control-overlay".into())
             .spawn(move || overlay_thread(receiver, ready_tx, worker_stop))?;
         match ready_rx.recv_timeout(COMMAND_TIMEOUT) {
-            Ok(Ok(())) => Ok(Self {
+            Ok(Ok(thread_id)) => Ok(Self {
+                thread_id,
                 commands,
                 worker: Some(worker),
                 stop_requested,
@@ -148,11 +151,18 @@ impl ControlOverlay {
         self.request(Command::Hide)
     }
 
+    fn wake_worker(&self) {
+        // The queue exists before initialization returns. A full OS queue already
+        // wakes the message wait; the channel remains the source of commands.
+        let _ = unsafe { PostThreadMessageW(self.thread_id, COMMAND_READY, WPARAM(0), LPARAM(0)) };
+    }
+
     fn request(&self, command: fn(Sender<io::Result<()>>) -> Command) -> io::Result<()> {
         let (reply_tx, reply_rx) = mpsc::channel();
         self.commands
             .send(command(reply_tx))
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "control overlay stopped"))?;
+        self.wake_worker();
         reply_rx.recv_timeout(COMMAND_TIMEOUT).map_err(|error| {
             io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -165,6 +175,7 @@ impl ControlOverlay {
 impl Drop for ControlOverlay {
     fn drop(&mut self) {
         let _ = self.commands.send(Command::Shutdown);
+        self.wake_worker();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -234,7 +245,7 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
 
 fn overlay_thread(
     receiver: Receiver<Command>,
-    ready: Sender<io::Result<()>>,
+    ready: Sender<io::Result<u32>>,
     stop_requested: Arc<AtomicBool>,
 ) {
     let _apartment = match ComApartment::initialize() {
@@ -265,7 +276,8 @@ fn overlay_thread(
             return;
         }
     }
-    let _ = ready.send(Ok(()));
+    pump_messages(); // Create the Win32 queue before publishing the thread ID.
+    let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
 
     let mut windows = Vec::new();
     let mut visible = false;
@@ -273,7 +285,7 @@ fn overlay_thread(
     let mut topology_generation = String::new();
     let mut last_topology_check = Instant::now();
     loop {
-        match receiver.recv_timeout(LOOP_INTERVAL) {
+        match receiver.try_recv() {
             Ok(Command::Show(reply)) => {
                 let result = if stop_requested.load(Ordering::Acquire) {
                     Err(io::Error::new(
@@ -301,8 +313,15 @@ fn overlay_thread(
                 topology_generation.clear();
                 let _ = reply.send(Ok(()));
             }
-            Ok(Command::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {}
+            Ok(Command::Shutdown) | Err(TryRecvError::Disconnected) => break,
+            Err(TryRecvError::Empty) => {
+                // Low-level hooks run via sent messages on this thread. Waiting
+                // only on the command channel stalls every injected keystroke.
+                unsafe {
+                    MsgWaitForMultipleObjectsEx(None, TOPOLOGY_REFRESH_INTERVAL.as_millis() as u32,
+                                                QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                }
+            }
         }
         pump_messages();
         if STOP_REQUESTED.with(|clicked| clicked.replace(false)) {
