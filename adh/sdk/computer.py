@@ -180,7 +180,18 @@ class Computer:
         timeout: float = 0.0,
         interval: float = 0.2,
     ) -> WindowRef:
-        if window is None and app is None and title_contains is None and pid is None:
+        excluded: set[WindowId] = set()
+        raw_excluded: Iterable[WindowRef | WindowId]
+        if isinstance(exclude_ids, (WindowRef, str, int)):
+            raw_excluded = (exclude_ids,)
+        else:
+            raw_excluded = exclude_ids or ()
+        for item in raw_excluded:
+            value = item.id if isinstance(item, WindowRef) else item
+            if isinstance(value, bool) or not isinstance(value, (str, int)):
+                raise TypeError("exclude_ids must contain WindowRef, string, or integer ids")
+            excluded.add(value)
+        if window is None and app is None and title_contains is None and pid is None and not excluded:
             raise ValueError("at least one window query condition is required")
         for name, value, allow_zero in (
             ("timeout", timeout, True),
@@ -196,17 +207,6 @@ class Computer:
             window_value = window.id
         else:
             window_value = window
-        excluded: set[WindowId] = set()
-        raw_excluded: Iterable[WindowRef | WindowId]
-        if isinstance(exclude_ids, (WindowRef, str, int)):
-            raw_excluded = (exclude_ids,)
-        else:
-            raw_excluded = exclude_ids or ()
-        for item in raw_excluded:
-            value = item.id if isinstance(item, WindowRef) else item
-            if isinstance(value, bool) or not isinstance(value, (str, int)):
-                raise TypeError("exclude_ids must contain WindowRef, string, or integer ids")
-            excluded.add(value)
         if timeout == 0 and not excluded:
             result = self._call("get_window", {
                 "window_id": window_value,

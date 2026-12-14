@@ -3,7 +3,9 @@ use std::thread;
 use std::time::Duration;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+};
 use windows::Win32::System::StationsAndDesktops::{
     OpenInputDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS,
     DESKTOP_SWITCHDESKTOP,
@@ -14,14 +16,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
     KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY, VK_LBUTTON, VK_MBUTTON,
-    VK_RBUTTON,
+    VK_MENU, VK_RBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetLastActivePopup,
-    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SendMessageTimeoutW,
-    SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindow, WindowFromPoint, GUITHREADINFO,
-    HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST, SMTO_ABORTIFHUNG, SMTO_BLOCK, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE, WM_NCHITTEST,
+    BringWindowToTop, GetAncestor, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
+    GetLastActivePopup, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindow,
+    WindowFromPoint, GA_ROOT, GUITHREADINFO, HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST,
+    SMTO_ABORTIFHUNG, SMTO_BLOCK, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE, WM_NCHITTEST,
 };
 
 use crate::window_id;
@@ -130,21 +132,14 @@ fn hidden_foreground(hwnd: HWND) -> bool {
         && cloaked != 0
 }
 
-fn caption_at(target: HWND, point: POINT) -> bool {
-    let (Ok(x), Ok(y)) = (i16::try_from(point.x), i16::try_from(point.y)) else {
-        return false;
-    };
-    if unsafe { WindowFromPoint(point) } != target {
-        return false;
-    }
-    let packed = u32::from(x as u16) | (u32::from(y as u16) << 16);
+fn nchittest_caption(hwnd: HWND, packed_point: isize) -> bool {
     let mut hit = 0usize;
     unsafe {
         SendMessageTimeoutW(
-            target,
+            hwnd,
             WM_NCHITTEST,
             WPARAM(0),
-            LPARAM(packed as isize),
+            LPARAM(packed_point),
             SMTO_ABORTIFHUNG | SMTO_BLOCK,
             30,
             Some(&mut hit),
@@ -152,6 +147,70 @@ fn caption_at(target: HWND, point: POINT) -> bool {
     }
     .0 != 0
         && hit == HTCAPTION as usize
+}
+
+fn caption_at(target: HWND, point: POINT) -> bool {
+    let (Ok(x), Ok(y)) = (i16::try_from(point.x), i16::try_from(point.y)) else {
+        return false;
+    };
+    let hit_hwnd = unsafe { WindowFromPoint(point) };
+    if hit_hwnd.0.is_null()
+        || (hit_hwnd != target && unsafe { GetAncestor(hit_hwnd, GA_ROOT) } != target)
+    {
+        return false;
+    }
+    let packed = (u32::from(x as u16) | (u32::from(y as u16) << 16)) as isize;
+    nchittest_caption(target, packed)
+        || (hit_hwnd != target && nchittest_caption(hit_hwnd, packed))
+}
+
+fn visible_window_bounds(target: HWND) -> io::Result<RECT> {
+    let mut bounds = RECT::default();
+    let dwm = unsafe {
+        DwmGetWindowAttribute(
+            target,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            std::ptr::from_mut(&mut bounds).cast(),
+            std::mem::size_of::<RECT>() as u32,
+        )
+    };
+    if dwm.is_err() || bounds.right <= bounds.left || bounds.bottom <= bounds.top {
+        unsafe { GetWindowRect(target, &mut bounds) }.map_err(windows_error)?;
+    }
+    Ok(bounds)
+}
+
+fn caption_probe_points(bounds: RECT) -> Vec<POINT> {
+    let width = bounds.right.saturating_sub(bounds.left);
+    let height = bounds.bottom.saturating_sub(bounds.top);
+    if width <= 0 || height <= 0 {
+        return Vec::new();
+    }
+    // Keep horizontal probes strictly inside [18%, 80%] of width to stay clear of the
+    // top-left system menu / app icon and top-right minimize/maximize/close buttons,
+    // while covering draggable gaps on custom titlebars (e.g. Electron/Chromium/WinUI3).
+    const X_PERCENTS: [i32; 9] = [50, 72, 35, 80, 25, 62, 42, 76, 18];
+    const Y_OFFSETS: [i32; 4] = [16, 10, 24, 30];
+    let mut points = Vec::with_capacity(X_PERCENTS.len() * Y_OFFSETS.len());
+    for dy in Y_OFFSETS {
+        if dy >= height {
+            continue;
+        }
+        let y = bounds.top.saturating_add(dy);
+        for pct in X_PERCENTS {
+            let x = bounds.left.saturating_add(width.saturating_mul(pct) / 100);
+            if x > bounds.left && x < bounds.right {
+                points.push(POINT { x, y });
+            }
+        }
+    }
+    points
+}
+
+fn is_recoverable_foreground(before_null: bool, before_hidden: bool, before_pid: u32, target_pid: u32) -> bool {
+    before_null
+        || before_hidden
+        || (before_pid != 0 && target_pid != 0 && before_pid != target_pid)
 }
 
 fn pointer_idle() -> bool {
@@ -180,14 +239,8 @@ fn window_pid(hwnd: HWND) -> u32 {
 }
 
 fn find_caption_point(target: HWND) -> io::Result<Option<POINT>> {
-    let mut bounds = RECT::default();
-    unsafe { GetWindowRect(target, &mut bounds) }.map_err(windows_error)?;
-    let width = bounds.right.saturating_sub(bounds.left);
-    for (part, dy) in [(2, 16), (1, 16), (3, 16), (2, 26), (2, 10)] {
-        let point = POINT {
-            x: bounds.left.saturating_add(width / 4 * part),
-            y: bounds.top.saturating_add(dy),
-        };
+    let bounds = visible_window_bounds(target)?;
+    for point in caption_probe_points(bounds) {
         if caption_at(target, point) {
             return Ok(Some(point));
         }
@@ -213,8 +266,12 @@ pub fn focus_exposed_caption(raw: isize) -> io::Result<ForegroundState> {
     let failed = || io::Error::other("foreground window did not change to the action target");
     let target_pid = window_pid(target);
     let before_pid = window_pid(before);
-    let recoverable_foreground =
-        hidden_foreground(before) || (before_pid != 0 && target_pid != 0 && before_pid != target_pid);
+    let recoverable_foreground = is_recoverable_foreground(
+        before.0.is_null(),
+        hidden_foreground(before),
+        before_pid,
+        target_pid,
+    );
     if !recoverable_foreground
         || !pointer_idle()
         || !unsafe { IsWindowVisible(target) }.as_bool()
@@ -277,6 +334,54 @@ pub fn focus_exposed_caption(raw: isize) -> io::Result<ForegroundState> {
     Err(failed())
 }
 
+/// Last-resort non-modal foreground recovery for frameless/custom-titlebar windows (e.g.,
+/// Electron/Chromium) when Windows' foreground lock rejects SetForegroundWindow and no exposed
+/// HTCAPTION drag point is available. Holds VK_MENU momentarily across SetForegroundWindow so
+/// Windows permits the foreground transfer, then immediately releases VK_MENU.
+pub fn focus_with_alt_unlock(raw: isize) -> io::Result<ForegroundState> {
+    let target = HWND(raw as *mut _);
+    let before = unsafe { GetForegroundWindow() };
+    let failed = || io::Error::other("foreground window did not change to the action target");
+    if target.0.is_null() {
+        return Err(failed());
+    }
+    let target_pid = window_pid(target);
+    let before_pid = window_pid(before);
+    let recoverable_foreground = is_recoverable_foreground(
+        before.0.is_null(),
+        hidden_foreground(before),
+        before_pid,
+        target_pid,
+    );
+    if !recoverable_foreground
+        || !pointer_idle()
+        || unsafe { GetAsyncKeyState(i32::from(VK_MENU.0)) } < 0
+        || !unsafe { IsWindowVisible(target) }.as_bool()
+        || !unsafe { IsWindowEnabled(target) }.as_bool()
+        || unsafe { GetLastActivePopup(target) } != target
+    {
+        return Err(failed());
+    }
+    let alt_down = key_input(VK_MENU, false);
+    let alt_up = key_input(VK_MENU, true);
+    send_exact(&[alt_down], &[alt_up])?;
+    unsafe {
+        if should_restore_before_foreground(IsIconic(target).as_bool()) {
+            let _ = ShowWindow(target, SW_RESTORE);
+        }
+        let _ = BringWindowToTop(target);
+        let _ = SetForegroundWindow(target);
+    }
+    let _ = send_exact(&[alt_up], &[]);
+    for _ in 0..12 {
+        if unsafe { GetForegroundWindow() } == target {
+            return Ok(foreground_state(before, target));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Err(failed())
+}
+
 fn should_restore_before_foreground(minimized: bool) -> bool {
     minimized
 }
@@ -308,6 +413,8 @@ pub fn send_mouse_double_click(x: i32, y: i32) -> io::Result<()> {
 
 pub fn send_mouse_drag(start: (i32, i32), end: (i32, i32)) -> io::Result<()> {
     unsafe { SetCursorPos(start.0, start.1) }.map_err(windows_error)?;
+    // Let the target window process WM_MOUSEMOVE at the drag origin before pressing the button.
+    thread::sleep(Duration::from_millis(15));
     let release = [mouse_input(MOUSEEVENTF_LEFTUP, 0)];
     send_exact(&[mouse_input(MOUSEEVENTF_LEFTDOWN, 0)], &release)?;
     const STEPS: i64 = 16;
@@ -322,20 +429,39 @@ pub fn send_mouse_drag(start: (i32, i32), end: (i32, i32)) -> io::Result<()> {
         }
         thread::sleep(Duration::from_millis(8));
     }
+    thread::sleep(Duration::from_millis(15));
     send_exact(&release, &[])
 }
 
-pub fn send_text_input(text: &str) -> io::Result<()> {
-    let mut inputs = Vec::new();
-    for unit in text.encode_utf16() {
+fn unicode_char_inputs(ch: char) -> (Vec<INPUT>, Vec<INPUT>) {
+    let mut buf = [0_u16; 2];
+    let units = ch.encode_utf16(&mut buf);
+    let mut inputs = Vec::with_capacity(units.len() * 2);
+    let mut releases = Vec::with_capacity(units.len());
+    for &unit in units.iter() {
         inputs.push(unicode_input(unit, false));
         inputs.push(unicode_input(unit, true));
+        releases.push(unicode_input(unit, true));
     }
-    let releases = text
-        .encode_utf16()
-        .map(|unit| unicode_input(unit, true))
-        .collect::<Vec<_>>();
-    send_exact(&inputs, &releases)
+    (inputs, releases)
+}
+
+pub fn send_text_input(text: &str) -> io::Result<()> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let (inputs, releases) = unicode_char_inputs(ch);
+        send_exact(&inputs, &releases)?;
+        if chars.peek().is_some() {
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+    // Give the foreground app's message loop/TSF a brief moment to drain typed characters
+    // before a subsequent key chord (such as CTRL+A / RETURN) executes.
+    thread::sleep(Duration::from_millis(15));
+    Ok(())
 }
 
 pub fn send_key_tokens(tokens: &[String]) -> io::Result<()> {
@@ -567,8 +693,9 @@ mod tests {
     use std::io;
 
     use super::{
-        interpolate, is_extended_key, key_flags, parse_chord, should_restore_before_foreground,
-        virtual_key, wheel_units, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
+        caption_probe_points, interpolate, is_extended_key, is_recoverable_foreground, key_flags,
+        parse_chord, should_restore_before_foreground, unicode_char_inputs, virtual_key,
+        wheel_units, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, RECT,
     };
 
     #[test]
@@ -629,8 +756,38 @@ mod tests {
     }
 
     #[test]
+    fn unicode_char_inputs_handles_bmp_and_surrogate_pairs() {
+        let (bmp_in, bmp_rel) = unicode_char_inputs('中');
+        assert_eq!(bmp_in.len(), 2);
+        assert_eq!(bmp_rel.len(), 1);
+        let (emoji_in, emoji_rel) = unicode_char_inputs('😀');
+        assert_eq!(emoji_in.len(), 4);
+        assert_eq!(emoji_rel.len(), 2);
+    }
+
+    #[test]
     fn drag_interpolation_reaches_both_directions_without_overflow() {
         assert_eq!(interpolate(10, 26, 8, 16), 18);
         assert_eq!(interpolate(26, 10, 16, 16), 10);
+    }
+
+    #[test]
+    fn caption_probes_stay_within_safe_titlebar_band_and_recover_null_foreground() {
+        let rect = RECT {
+            left: 100,
+            top: 50,
+            right: 1380,
+            bottom: 770,
+        };
+        let pts = caption_probe_points(rect);
+        assert!(!pts.is_empty());
+        for pt in &pts {
+            assert!(pt.x >= 100 + 200 && pt.x <= 1380 - 200, "x out of safe band: {}", pt.x);
+            assert!(pt.y >= 50 + 10 && pt.y <= 50 + 30, "y out of titlebar band: {}", pt.y);
+        }
+        assert!(is_recoverable_foreground(true, false, 0, 1234));
+        assert!(is_recoverable_foreground(false, true, 1234, 1234));
+        assert!(is_recoverable_foreground(false, false, 999, 1234));
+        assert!(!is_recoverable_foreground(false, false, 1234, 1234));
     }
 }

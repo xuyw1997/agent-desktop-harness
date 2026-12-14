@@ -94,7 +94,8 @@ pub fn perform_uia_action(
         &mut index,
         &mut candidates,
     )?;
-    let (element, current_index, bounds) = select_candidate(candidates, target.element_index)?;
+    let (element, current_index, bounds, _) =
+        select_candidate(candidates, target.element_index, target.name.as_deref())?;
     let relocated = current_index != target.element_index;
     let unsupported = |reason: &str| UiActionResult {
         applied: false,
@@ -153,6 +154,7 @@ pub fn perform_uia_action(
             }) else {
                 return Ok(unsupported("unsupported_pattern"));
             };
+            let _ = unsafe { element.SetFocus() };
             unsafe { pattern.SetValue(&BSTR::from(value.as_str())) }
                 .map_err(|error| failed(error.to_string()))?;
             let verified = if *verify {
@@ -253,7 +255,7 @@ pub fn perform_uia_action(
     }
 }
 
-type Candidate = (IUIAutomationElement, u64, Option<PixelRect>);
+type Candidate = (IUIAutomationElement, u64, Option<PixelRect>, Option<String>);
 
 fn collect_matches(
     element: &IUIAutomationElement,
@@ -290,7 +292,7 @@ fn collect_matches(
                 (native.width() > 0 && native.height() > 0)
                     .then(|| screen_rect_to_screenshot(native, window_bounds))
             });
-        candidates.push((element.clone(), current_index, bounds));
+        candidates.push((element.clone(), current_index, bounds, name));
     }
     let children = unsafe { element.FindAll(TreeScope_Children, condition) }
         .map_err(|error| failed(error.to_string()))?;
@@ -334,21 +336,43 @@ fn matches_target(
             .is_none_or(|value| class_name == Some(value))
 }
 
-fn select_candidate(
-    mut candidates: Vec<Candidate>,
+fn select_candidate_index<T>(
+    candidates: &[(T, u64, Option<PixelRect>, Option<String>)],
     expected_index: u64,
-) -> Result<Candidate, UiActionError> {
+    target_name: Option<&str>,
+) -> Result<usize, UiActionError> {
     if let Some(position) = candidates
         .iter()
-        .position(|(_, index, _)| *index == expected_index)
+        .position(|(_, index, _, _)| *index == expected_index)
     {
-        return Ok(candidates.swap_remove(position));
+        return Ok(position);
     }
     match candidates.len() {
         0 => Err(UiActionError::Stale),
-        1 => Ok(candidates.pop().expect("length checked")),
-        _ => Err(UiActionError::Ambiguous),
+        1 => Ok(0),
+        _ => {
+            if let Some(expected_name) = target_name {
+                let mut matching = candidates
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, _, _, name))| name.as_deref() == Some(expected_name))
+                    .map(|(pos, _)| pos);
+                if let (Some(first), None) = (matching.next(), matching.next()) {
+                    return Ok(first);
+                }
+            }
+            Err(UiActionError::Ambiguous)
+        }
     }
+}
+
+fn select_candidate(
+    mut candidates: Vec<Candidate>,
+    expected_index: u64,
+    target_name: Option<&str>,
+) -> Result<Candidate, UiActionError> {
+    let position = select_candidate_index(&candidates, expected_index, target_name)?;
+    Ok(candidates.swap_remove(position))
 }
 
 fn string_property(read: impl FnOnce() -> windows::core::Result<BSTR>) -> Option<String> {
@@ -398,7 +422,10 @@ fn failed(error: impl ToString) -> UiActionError {
 
 #[cfg(test)]
 mod tests {
-    use super::{matches_target, normalized_text, scroll_amount, UiActionTarget};
+    use super::{
+        matches_target, normalized_text, scroll_amount, select_candidate_index, UiActionError,
+        UiActionTarget,
+    };
     use windows::Win32::UI::Accessibility::{
         ScrollAmount_LargeDecrement, ScrollAmount_LargeIncrement, ScrollAmount_NoAmount,
     };
@@ -438,5 +465,25 @@ mod tests {
     #[test]
     fn value_verification_accepts_windows_newline_normalization() {
         assert_eq!(normalized_text("one\r\ntwo\rthree"), "one\ntwo\nthree");
+    }
+
+    #[test]
+    fn select_candidate_disambiguates_shared_automation_id_by_name() {
+        let candidates = vec![
+            ("width", 28_u64, None, Some("Width: Minimum1 Maximum99999".to_owned())),
+            ("height", 33_u64, None, Some("Height: Minimum1 Maximum99999".to_owned())),
+        ];
+        assert_eq!(
+            select_candidate_index(&candidates, 26, Some("Width: Minimum1 Maximum99999")),
+            Ok(0)
+        );
+        assert_eq!(
+            select_candidate_index(&candidates, 31, Some("Height: Minimum1 Maximum99999")),
+            Ok(1)
+        );
+        assert!(matches!(
+            select_candidate_index(&candidates, 26, Some("Other")),
+            Err(UiActionError::Ambiguous)
+        ));
     }
 }

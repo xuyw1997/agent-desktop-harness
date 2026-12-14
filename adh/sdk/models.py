@@ -311,6 +311,11 @@ class Observation(ModelMixin):
         return value
 
     def element(self, index: int) -> ElementRef:
+        if self.tree is None:
+            raise ValueError(
+                "Cannot query elements on an observation captured with include_tree=False; "
+                "call observe(..., include_tree=True)."
+            )
         return ElementRef(snapshot_id=self.snapshot_id, element_index=index)
 
     def _element_index(self, element: ElementRef | int) -> int:
@@ -548,6 +553,12 @@ class Observation(ModelMixin):
         exact: bool = True,
     ) -> ElementRef:
         from .errors import ADHError, ErrorInfo
+
+        if self.tree is None:
+            raise ValueError(
+                "Cannot query elements on an observation captured with include_tree=False; "
+                "call observe(..., include_tree=True)."
+            )
 
         def equal(actual: str | None, expected: str) -> bool:
             actual = actual or ""

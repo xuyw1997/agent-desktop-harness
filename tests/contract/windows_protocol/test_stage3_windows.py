@@ -364,3 +364,48 @@ def test_stage3_observe_preserves_bounded_uia_provider_failure_facts() -> None:
     failures = raised.value.info.details["provider_failures"]
     assert isinstance(failures, list)
     assert failures[0]["hresult"] == "0x80004005"
+
+
+def test_get_window_allows_exclude_ids_only_wait() -> None:
+    old = dict(window(), id="hwnd:0000000000001234", title="Main")
+    new = dict(window(), id="hwnd:0000000000005678", app="dialoghost.exe", title="Dialog")
+    calls = 0
+
+    def handler(raw: bytes, timeout_ms: int) -> bytes:
+        nonlocal calls
+        del timeout_ms
+        request = decode_request(raw)
+        assert request.method == "computer.list_windows"
+        assert request.params["app"] is None
+        calls += 1
+        return response(request, [old] if calls == 1 else [old, new])
+
+    computer = Computer(
+        WindowsPipeClient(FakeTransport(handler), IDENTITY),
+        "session-stage3",
+    )
+    found = computer.get_window(
+        exclude_ids={"hwnd:0000000000001234"},
+        timeout=0.1,
+        interval=0.001,
+    )
+    assert found.id == "hwnd:0000000000005678"
+    assert calls == 2
+
+
+def test_observe_without_tree_fails_fast_on_element_queries() -> None:
+    def handler(raw: bytes, timeout_ms: int) -> bytes:
+        del timeout_ms
+        request = decode_request(raw)
+        return response(request, observation(False, False))
+
+    computer = Computer(
+        WindowsPipeClient(FakeTransport(handler), IDENTITY),
+        "session-stage3",
+    )
+    obs = computer.observe(expected_window(), include_screenshot=False, include_tree=False)
+    assert obs.tree is None
+    with pytest.raises(ValueError, match="include_tree=True"):
+        obs.find(role="button", name="Save")
+    with pytest.raises(ValueError, match="include_tree=True"):
+        obs.element(0)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
     source = run_python.add_mutually_exclusive_group(required=True)
     source.add_argument("--code")
     source.add_argument("--file", type=Path)
+    source.add_argument("--stdin", action="store_true")
     run_python.add_argument("--session-id")
     run_python.add_argument("--timeout-ms", type=int, default=30_000)
     run_python.add_argument("--json", action="store_true", dest="json_output")
@@ -223,8 +225,12 @@ def handle_execution(args: argparse.Namespace) -> int:
             service.attach_session(session_id)
 
         if args.command == "run_python":
+            code = args.code
+            if getattr(args, "stdin", False) or code == "-":
+                raw = sys.stdin.buffer.read() if hasattr(sys.stdin, "buffer") else sys.stdin.read().encode("utf-8")
+                code = raw.decode("utf-8").removeprefix("\ufeff")
             result = service.run_python(
-                code=args.code,
+                code=code,
                 file=args.file,
                 session_id=session_id,
                 timeout_ms=args.timeout_ms,

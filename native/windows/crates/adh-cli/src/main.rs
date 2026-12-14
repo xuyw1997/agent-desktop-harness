@@ -3,7 +3,7 @@ mod installer_bundle;
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -245,6 +245,7 @@ fn run_native_execution(
 
     let mut code = None;
     let mut file = None;
+    let mut from_stdin = false;
     let mut session_id = None;
     let mut timeout_ms = 30_000_u64;
     let mut index = 1;
@@ -253,6 +254,13 @@ fn run_native_execution(
             .to_str()
             .ok_or_else(|| CliFailure::usage("Python command arguments must be valid Unicode."))?;
         match name {
+            "--stdin" => {
+                if from_stdin {
+                    return Err(CliFailure::usage("--stdin may only be supplied once"));
+                }
+                from_stdin = true;
+                index += 1;
+            }
             "--code" | "--file" | "--session-id" | "--timeout-ms" => {
                 let value = arguments
                     .get(index + 1)
@@ -284,15 +292,21 @@ fn run_native_execution(
             }
         }
     }
-    if code.is_some() == file.is_some() {
+    let source_count =
+        usize::from(code.is_some()) + usize::from(file.is_some()) + usize::from(from_stdin);
+    if source_count != 1 {
         return Err(CliFailure::usage(
-            "exactly one of --code or --file is required for non-interactive execution",
+            "exactly one of --code, --file, or --stdin is required for non-interactive execution",
         ));
     }
-    let code = match (code, file) {
-        (Some(code), None) => code,
-        (None, Some(path)) => fs::read_to_string(path)
-            .map_err(|error| CliFailure::new("source_unavailable", error))?,
+    let code = match (code, file, from_stdin) {
+        (Some(code), None, false) if code != "-" => strip_utf8_bom(&code),
+        (Some(_), None, false) | (None, None, true) => read_utf8_stdin()?,
+        (None, Some(path), false) => {
+            let content = fs::read_to_string(path)
+                .map_err(|error| CliFailure::new("source_unavailable", error))?;
+            strip_utf8_bom(&content)
+        }
         _ => unreachable!(),
     };
 
@@ -314,6 +328,24 @@ fn run_native_execution(
         _ => 1,
     };
     Ok(NativePythonOutcome { value, exit_code })
+}
+
+fn strip_utf8_bom(text: &str) -> String {
+    text.strip_prefix('\u{feff}').unwrap_or(text).to_owned()
+}
+
+fn read_utf8_stdin() -> Result<String, CliFailure> {
+    let mut raw = Vec::new();
+    io::stdin()
+        .read_to_end(&mut raw)
+        .map_err(|error| CliFailure::new("source_unavailable", error))?;
+    let text = String::from_utf8(raw).map_err(|error| {
+        CliFailure::new(
+            "source_unavailable",
+            format!("stdin must be valid UTF-8: {error}"),
+        )
+    })?;
+    Ok(strip_utf8_bom(&text))
 }
 
 fn parse_optional_session_id(

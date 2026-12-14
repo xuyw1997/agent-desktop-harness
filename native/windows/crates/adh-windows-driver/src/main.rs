@@ -19,8 +19,8 @@ use adh_protocol::{
 use adh_windows_bindings::{
     activate_application, capture_display_to_png, capture_window_to_png, current_process_security,
     current_session_identity, discover_installed_apps, display_for_window, ensure_foreground,
-    enumerate_displays, enumerate_windows, focus_exposed_caption, foreground_window,
-    initialize_per_monitor_dpi_awareness, input_desktop_available, install_crash_handler,
+    enumerate_displays, enumerate_windows, focus_exposed_caption, focus_with_alt_unlock,
+    foreground_window, initialize_per_monitor_dpi_awareness, input_desktop_available, install_crash_handler,
     perform_uia_action, process_is_running, process_security, read_control_tree, resolve_display,
     resolve_window, search_path_executable, send_key_tokens, send_mouse_click,
     send_mouse_double_click, send_mouse_drag, send_mouse_move, send_text_input, send_wheel_input,
@@ -808,10 +808,7 @@ fn dispatch_action(request: DriverActionRequest) -> Result<DriverActionResponse,
         });
     }
 
-    let semantic_only = matches!(
-        &request.action,
-        DriverAction::SetValue { .. } | DriverAction::PerformSecondary { .. }
-    );
+    let semantic_only = matches!(&request.action, DriverAction::PerformSecondary { .. });
     let semantic_foreground = if semantic_only && request.delivery == "foreground" {
         let (foreground, _) = focus_with_recovery(
             &window,
@@ -850,7 +847,9 @@ fn dispatch_action(request: DriverActionRequest) -> Result<DriverActionResponse,
                     let reason = result
                         .rejection_reason
                         .unwrap_or_else(|| "unsupported_pattern".into());
-                    if reason == "verification_failed" {
+                    if reason == "verification_failed"
+                        && !matches!(&request.action, DriverAction::SetValue { .. })
+                    {
                         return Err(action_error(
                             "verification_failed",
                             "The semantic action effect could not be verified.",
@@ -972,9 +971,29 @@ fn dispatch_action(request: DriverActionRequest) -> Result<DriverActionResponse,
         DriverAction::Drag { start, end } => {
             send_mouse_drag(window_point(&window, start), window_point(&window, end))
         }
-        DriverAction::FocusWindow
-        | DriverAction::PerformSecondary { .. }
-        | DriverAction::SetValue { .. } => unreachable!("handled before foreground dispatch"),
+        DriverAction::SetValue { value } => {
+            let point = point.ok_or_else(|| {
+                driver_error(
+                    "stale_element",
+                    "The set_value target has no usable bounds.",
+                    Some("observe"),
+                    true,
+                )
+            })?;
+            send_mouse_click(point.0, point.1).and_then(|()| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                send_key_tokens(&["CTRL+A".into(), "BACKSPACE".into()])?;
+                std::thread::sleep(std::time::Duration::from_millis(15));
+                if value.is_empty() {
+                    Ok(())
+                } else {
+                    send_text_input(value)
+                }
+            })
+        }
+        DriverAction::FocusWindow | DriverAction::PerformSecondary { .. } => {
+            unreachable!("handled before foreground dispatch")
+        }
     };
     dispatch.map_err(|error| {
         action_error(
@@ -1218,16 +1237,15 @@ fn foreground_path(action: &DriverAction) -> &'static str {
         DriverAction::Click | DriverAction::DoubleClick | DriverAction::Hover => {
             "windows.send_input.foreground_mouse"
         }
-        DriverAction::TypeText { .. } | DriverAction::PressKey { .. } => {
-            "windows.send_input.foreground_keyboard"
-        }
+        DriverAction::TypeText { .. }
+        | DriverAction::PressKey { .. }
+        | DriverAction::SetValue { .. } => "windows.send_input.foreground_keyboard",
         DriverAction::Scroll { .. } => "windows.send_input.foreground_wheel",
         DriverAction::Drag { .. } => "windows.send_input.foreground_drag",
         DriverAction::FocusWindow => "windows.win32.set_foreground",
         DriverAction::PerformSecondary { action } => {
             secondary_action_path(action).unwrap_or("windows.uia.secondary")
         }
-        DriverAction::SetValue { .. } => "windows.uia.value_pattern",
     }
 }
 
@@ -1366,12 +1384,23 @@ fn focus_with_recovery(
             attempted_paths.push(fallback.into());
             match focus_exposed_caption(hwnd) {
                 Ok(state) => Ok((state, fallback)),
-                Err(fallback_error) => Err(focus_failure(
-                    target,
-                    &fallback_error,
-                    attempted_paths,
-                    rejected_paths,
-                )),
+                Err(caption_error) => {
+                    rejected_paths.push(DriverRejectedPath {
+                        path: fallback.into(),
+                        reason: caption_error.to_string(),
+                    });
+                    let alt_fallback = "windows.win32.alt_unlock_foreground";
+                    attempted_paths.push(alt_fallback.into());
+                    match focus_with_alt_unlock(hwnd) {
+                        Ok(state) => Ok((state, alt_fallback)),
+                        Err(alt_error) => Err(focus_failure(
+                            target,
+                            &alt_error,
+                            attempted_paths,
+                            rejected_paths,
+                        )),
+                    }
+                }
             }
         }
     }
@@ -1384,12 +1413,23 @@ fn focus_failure(
     rejected_paths: &[DriverRejectedPath],
 ) -> ErrorInfo {
     let active = foreground_window().ok();
-    let mut error = action_error(
-        "foreground_swap_failed",
-        &format!(
+    let message = match active.as_ref() {
+        Some(active) if !active.title.trim().is_empty() => format!(
+            "Windows did not activate the resolved target {}; current foreground is {} ({}: {}). Handle or dismiss the blocking window before retrying foreground input.",
+            target.id, active.id, active.app_id, active.title
+        ),
+        Some(active) => format!(
+            "Windows did not activate the resolved target {}; current foreground is {} ({}, class {}). Inspect the desktop for a blocking window before retrying foreground input.",
+            target.id, active.id, active.app_id, active.class_name
+        ),
+        None => format!(
             "Windows did not activate the resolved target {}. Inspect the desktop for a blocking window before retrying foreground input.",
             target.id
         ),
+    };
+    let mut error = action_error(
+        "foreground_swap_failed",
+        &message,
         "observe_desktop",
         attempted_paths,
         rejected_paths,
@@ -1403,6 +1443,8 @@ fn focus_failure(
             json!({
                 "window_id": active.id,
                 "app": active.app_id,
+                "title": active.title,
+                "process_id": active.process_id,
                 "class": active.class_name,
                 "width": active.bounds.width(),
                 "height": active.bounds.height(),
