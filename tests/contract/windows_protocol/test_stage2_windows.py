@@ -64,7 +64,7 @@ def test_runner_probe_executes_canonical_s0_02(
     case = registry.get("S0-02")
     executor = RunnerProbeExecutor(registry)
     doctor = {
-        "adh_version": "0.1.8",
+        "adh_version": "0.1.9",
         "platform": "windows",
         "install": {"runtime_id": "runtime-a"},
         "platform_details": {
@@ -76,14 +76,14 @@ def test_runner_probe_executes_canonical_s0_02(
 
     def fake_run_json(command: list[str], timeout: float) -> dict[str, object]:
         del timeout
-        return {"adh_version": "0.1.8"} if "--version" in command else doctor
+        return {"adh_version": "0.1.9"} if "--version" in command else doctor
 
     monkeypatch.setattr("adh.smoke_runner._run_json", fake_run_json)
 
     def fake_run(*args, **kwargs):
         environment = kwargs["env"]
         assert json.loads(environment["ADH_SMOKE_DOCTOR_REPORT"]) == doctor
-        assert environment["ADH_SMOKE_CLI_VERSION"] == "0.1.8"
+        assert environment["ADH_SMOKE_CLI_VERSION"] == "0.1.9"
         assert environment["ADH_SMOKE_RUNTIME_ID"] == "runtime-a"
         return SimpleNamespace(
             returncode=0,

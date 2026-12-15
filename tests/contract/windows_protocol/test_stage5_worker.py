@@ -19,7 +19,7 @@ from adh.sdk.models import CellRequest, WorkerCapabilityContext, WorkerCellReque
 
 def worker() -> TrustedWorker:
     return TrustedWorker(
-        adh_version="0.1.8",
+        adh_version="0.1.9",
         runtime_id="adh-runtime-test",
         session_id="session-test",
         generation=1,
@@ -84,7 +84,7 @@ def test_oversized_emitted_json_is_preserved_as_a_daemon_artifact() -> None:
 
     capability = ArtifactCapability()
     current = TrustedWorker(
-        adh_version="0.1.8",
+        adh_version="0.1.9",
         runtime_id="adh-runtime-test",
         session_id="session-test",
         generation=1,
@@ -174,7 +174,7 @@ def test_fake_daemon_capability_is_prebound_to_computer() -> None:
             return []
 
     current = TrustedWorker(
-        adh_version="0.1.8",
+        adh_version="0.1.9",
         runtime_id="adh-runtime-test",
         session_id="session-test",
         generation=1,

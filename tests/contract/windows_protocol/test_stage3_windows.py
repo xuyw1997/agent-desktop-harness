@@ -10,7 +10,7 @@ from adh.sdk.errors import ADHError
 from adh.sdk.protocol import VersionIdentity, decode_request, encode_json
 
 
-IDENTITY = VersionIdentity("0.1.8", "runtime-stage3")
+IDENTITY = VersionIdentity("0.1.9", "runtime-stage3")
 
 
 def response(request: Any, result: Any) -> bytes:
