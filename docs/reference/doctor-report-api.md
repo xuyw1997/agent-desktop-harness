@@ -62,7 +62,7 @@ dev           → staged dev runtime root
 
 ```json
 {
-  "adh_version": "0.1.9",
+  "adh_version": "0.1.10",
   "platform": "windows",
   "mode": "release",
   "ready": false,
@@ -78,7 +78,7 @@ dev           → staged dev runtime root
   "install": {
     "install_channel": "windows_npm",
     "install_root": "C:\\Users\\user\\AppData\\Roaming\\npm\\node_modules\\@adhq\\adh\\dist\\windows\\x64",
-    "runtime_id": "adh-python-cp312-win-x64-0.1.9"
+    "runtime_id": "adh-python-cp312-win-x64-0.1.10"
   },
   "platform_details": {
     "ipc": {"reachable": false},

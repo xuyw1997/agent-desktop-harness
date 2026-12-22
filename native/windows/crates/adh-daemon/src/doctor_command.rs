@@ -537,11 +537,11 @@ mod tests {
     #[test]
     fn cli_daemon_driver_identity_must_match_exactly() {
         let identity = VersionIdentity {
-            adh_version: "0.1.9".into(),
+            adh_version: "0.1.10".into(),
             runtime_id: "runtime-a".into(),
         };
         let driver = DriverStatus {
-            adh_version: "0.1.9".into(),
+            adh_version: "0.1.10".into(),
             runtime_id: "runtime-a".into(),
             pid: 1,
             pipe_name: r"\\.\pipe\adh-driver-test".into(),
@@ -566,7 +566,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let manifest_path = root.join("runtime-manifest.json");
         let runtime = RuntimeManifest {
-            adh_version: "0.1.9".into(),
+            adh_version: "0.1.10".into(),
             runtime_id: "runtime-a".into(),
             target: "x86_64-pc-windows-msvc".into(),
             provider: "python-build-standalone".into(),
@@ -600,7 +600,7 @@ mod tests {
         fs::write(
             root.join("payload-manifest.json"),
             serde_json::to_vec(&json!({
-                "adh_version": "0.1.9",
+                "adh_version": "0.1.10",
                 "runtime_id": "runtime-a",
                 "code_signing": {"required": false, "status": "unsigned"},
                 "pe_identities": identities
@@ -647,7 +647,7 @@ mod tests {
             manifest_path: install_root.join("runtime-manifest.json"),
         };
         let manifest = RuntimeManifest {
-            adh_version: "0.1.9".into(),
+            adh_version: "0.1.10".into(),
             runtime_id: "runtime-a".into(),
             target: "x86_64-pc-windows-msvc".into(),
             provider: "python-build-standalone".into(),
@@ -663,7 +663,7 @@ mod tests {
             rdp: false,
         };
         let driver = DriverStatus {
-            adh_version: "0.1.9".into(),
+            adh_version: "0.1.10".into(),
             runtime_id: "runtime-a".into(),
             pid: 456,
             pipe_name: r"\\.\pipe\adh-driver-test".into(),

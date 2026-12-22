@@ -38,7 +38,7 @@ def test_installed_mcp_validates_and_runs_agent_authored_rpa(tmp_path: Path) -> 
             "params": {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "adh-rpa-integration", "version": "0.1.9"},
+                "clientInfo": {"name": "adh-rpa-integration", "version": "0.1.10"},
             },
         },
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
