@@ -54,11 +54,12 @@ fn handle_connection(
     };
     let outcome = route(state, request);
     let payload = serde_json::to_vec(&outcome.response).map_err(std::io::Error::other)?;
-    connection.write_frame(&payload)?;
+    let written = connection.write_frame(&payload);
+    // Even if the maintenance client disconnected, wake the blocking accept.
     if outcome.shutdown {
         let _ = NamedPipeClient::connect(&state.pipe_name, 250);
     }
-    Ok(())
+    written
 }
 
 fn malformed_response(state: &DaemonState, error: serde_json::Error) -> ResponseEnvelope {

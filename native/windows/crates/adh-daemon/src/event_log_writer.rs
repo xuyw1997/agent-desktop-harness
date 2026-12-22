@@ -23,6 +23,36 @@ impl EventLogWriter {
         }
     }
 
+    // Bound runtime diagnostics independently from the existing audit stream.
+    // Each terminal session has one daemon and its own pair of files.
+    pub(crate) fn health(&self, terminal: u32, event: &Value) -> io::Result<()> {
+        const LIMIT: u64 = 1024 * 1024;
+        let _guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| io::Error::other("event log lock poisoned"))?;
+        fs::create_dir_all(&self.root)?;
+        let path = self.root.join(format!("health-{terminal}.jsonl"));
+        let mut value = event.clone();
+        value["timestamp"] = Value::String(rfc3339_utc(SystemTime::now()));
+        let mut bytes = serde_json::to_vec(&value).map_err(io::Error::other)?;
+        bytes.push(b'\n');
+        if bytes.len() as u64 > LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "diagnostic too large",
+            ));
+        }
+        if fs::metadata(&path).is_ok_and(|meta| meta.len() + bytes.len() as u64 > LIMIT) {
+            fs::rename(&path, path.with_extension("previous.jsonl"))?;
+        }
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?
+            .write_all(&bytes)
+    }
+
     pub fn append(&self, event: &Value) -> io::Result<()> {
         self.append_with_id(event).map(|_| ())
     }
@@ -114,6 +144,28 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use super::{civil_date_from_unix_days, rfc3339_utc, EventLogWriter};
+
+    #[test]
+    fn health_log_keeps_one_previous_file_per_terminal() {
+        let root = std::env::temp_dir().join(format!("adh-health-{}", std::process::id()));
+        let writer = EventLogWriter::new(root.clone());
+        for sequence in 0..3 {
+            writer
+                .health(
+                    7,
+                    &serde_json::json!({"seq":sequence,"data":"x".repeat(550_000)}),
+                )
+                .unwrap();
+        }
+        let seq = |name: &str| {
+            let value: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(root.join(name)).unwrap()).unwrap();
+            value["seq"].as_u64().unwrap()
+        };
+        assert_eq!(seq("health-7.previous.jsonl"), 1);
+        assert_eq!(seq("health-7.jsonl"), 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn utc_day_partition_uses_calendar_directories() {

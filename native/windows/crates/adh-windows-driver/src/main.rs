@@ -20,12 +20,12 @@ use adh_windows_bindings::{
     activate_application, capture_display_to_png, capture_window_to_png, current_process_security,
     current_session_identity, discover_installed_apps, display_for_window, ensure_foreground,
     enumerate_displays, enumerate_windows, focus_exposed_caption, focus_with_alt_unlock,
-    foreground_window, initialize_per_monitor_dpi_awareness, input_desktop_available, install_crash_handler,
-    perform_uia_action, process_is_running, process_security, read_control_tree, resolve_display,
-    resolve_window, search_path_executable, send_key_tokens, send_mouse_click,
-    send_mouse_double_click, send_mouse_drag, send_mouse_move, send_text_input, send_wheel_input,
-    AppLaunchKind, DisplayInfo, ForegroundState, InstalledApp, NamedPipeServer, UiActionError,
-    UiActionKind, UiActionTarget, UiTreeError, WindowInfo,
+    foreground_window, initialize_per_monitor_dpi_awareness, input_desktop_available,
+    install_crash_handler, perform_uia_action, process_is_running, process_security,
+    read_control_tree, resolve_display, resolve_window, search_path_executable, send_key_tokens,
+    send_mouse_click, send_mouse_double_click, send_mouse_drag, send_mouse_move, send_text_input,
+    send_wheel_input, AppLaunchKind, DisplayInfo, ForegroundState, InstalledApp, NamedPipeServer,
+    UiActionError, UiActionKind, UiActionTarget, UiTreeError, WindowInfo,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -114,6 +114,8 @@ fn run() -> io::Result<()> {
             "driver pipe name does not match the current user and terminal session",
         ));
     }
+    // Advertise readiness only once the first pipe instance can accept a client.
+    let mut first = Some(NamedPipeServer::create(&pipe_name, &session.user_sid)?);
     write_status(
         &status_path,
         &DriverStatus {
@@ -131,9 +133,18 @@ fn run() -> io::Result<()> {
         runtime_id,
     };
     loop {
-        let server = NamedPipeServer::create(&pipe_name, &session.user_sid)?;
-        let connection = server.accept()?;
-        let caller = connection.client_identity()?;
+        let server = match first.take() {
+            Some(server) => server,
+            None => NamedPipeServer::create(&pipe_name, &session.user_sid)?,
+        };
+        let connection = match server.accept() {
+            Err(e) if disconnected(&e) => continue,
+            result => result?,
+        };
+        let caller = match connection.client_identity() {
+            Err(e) if disconnected(&e) => continue,
+            result => result?,
+        };
         if caller.user_sid != session.user_sid
             || caller.terminal_session_id != session.terminal_session_id
         {
@@ -160,8 +171,24 @@ fn run() -> io::Result<()> {
             },
         };
         let payload = serde_json::to_vec(&response).map_err(io::Error::other)?;
-        connection.write_frame(&payload)?;
+        if let Err(e) = connection.write_frame(&payload) {
+            if !disconnected(&e) {
+                return Err(e);
+            }
+            // The caller can time out after a desktop action has already run.
+            // Drop only this connection, never replay the request.
+        }
     }
+}
+
+fn disconnected(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::BrokenPipe
+            | io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+    ) || matches!(e.raw_os_error(), Some(109 | 232 | 233))
 }
 
 fn route(state: &DriverState, request: RequestEnvelope) -> ResponseEnvelope {
@@ -1434,9 +1461,15 @@ fn focus_failure(
         attempted_paths,
         rejected_paths,
     );
-    error.details.insert("cause".into(), json!(cause.to_string()));
-    error.details.insert("target_window_id".into(), json!(target.id));
-    error.details.insert("input_dispatched".into(), json!(false));
+    error
+        .details
+        .insert("cause".into(), json!(cause.to_string()));
+    error
+        .details
+        .insert("target_window_id".into(), json!(target.id));
+    error
+        .details
+        .insert("input_dispatched".into(), json!(false));
     if let Some(active) = active {
         error.details.insert(
             "foreground_at_diagnosis".into(),

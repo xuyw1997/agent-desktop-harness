@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::process::Command;
+use std::io::{self, Read};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use adh_protocol::generated_capabilities::{
     READY_METHODS, READY_OPTIONS_JSON, UNAVAILABLE_METHODS, UNAVAILABLE_OPTIONS,
@@ -31,11 +33,17 @@ pub fn build_doctor_report(
     let windows = current_windows_version().ok();
     let driver_pid = driver.as_ref().map_or(0, |status| status.pid);
     let driver_ready = driver.is_ok();
-    let runtime_root = layout.python_runtime_path();
-    let runtime_ready = runtime_root.join("python.exe").is_file()
-        && runtime_root.join("python312.dll").is_file()
-        && runtime_root.join("runtime-manifest.json").is_file();
-    let worker_ready = runtime_ready && probe_worker(layout, &identity);
+    let started = Instant::now();
+    let runtime = check_runtime(layout, &identity);
+    let runtime_ready = runtime.is_ok();
+    let probe = runtime.and_then(|()| probe_worker(layout, &identity));
+    let worker_ready = probe.is_ok();
+    let probe_details = json!({
+        "reason": probe.as_ref().err().map_or("ready", |e| e.reason),
+        "elapsed_ms": started.elapsed().as_millis(),
+        "os_error": probe.as_ref().err().and_then(|e| e.os_error),
+        "exit_code": probe.as_ref().err().and_then(|e| e.exit_code),
+    });
     let mut issues = Vec::new();
     let mut next_action = None;
     let install_channel = match layout.release_install_channel().as_str() {
@@ -65,15 +73,16 @@ pub fn build_doctor_report(
             next_action = Some("restart_driver".into());
         }
     }
-    if !runtime_ready || !worker_ready {
+    if let Err(failure) = probe {
+        let recovery = failure.recovery();
         issues.push(DoctorIssue {
             code: "worker_unavailable".into(),
             severity: IssueSeverity::Error,
-            message: "The Stage 5 embedded runtime or trusted worker probe failed.".into(),
-            recovery: Some("reinstall".into()),
+            message: format!("Embedded Python worker probe failed ({})", failure.reason),
+            recovery: Some(recovery.into()),
         });
         if next_action.is_none() {
-            next_action = Some("reinstall".into());
+            next_action = Some(recovery.into());
         }
     }
     if !release_integrity.ready {
@@ -177,6 +186,7 @@ pub fn build_doctor_report(
             "job_object_lifecycle": worker_ready,
             "environment_switching": false,
             "worker_ready": worker_ready,
+            "worker_probe": probe_details,
             "session_core_ready": true,
             "capability_pipe_ready": true
         },
@@ -320,26 +330,164 @@ fn layout_version(layout: &InstallLayout) -> (String, String) {
     )
 }
 
-fn probe_worker(layout: &InstallLayout, identity: &VersionIdentity) -> bool {
-    let output = Command::new(layout.python_worker_path())
-        .arg("--probe")
-        .output();
-    let Ok(output) = output else {
-        return false;
-    };
-    if !output.status.success() {
-        return false;
+#[derive(Debug)]
+struct ProbeFailure {
+    reason: &'static str,
+    os_error: Option<i32>,
+    exit_code: Option<i32>,
+}
+
+impl ProbeFailure {
+    fn new(reason: &'static str) -> Self {
+        Self {
+            reason,
+            os_error: None,
+            exit_code: None,
+        }
     }
-    let Ok(value) = serde_json::from_slice::<Value>(&output.stdout) else {
-        return false;
+
+    fn io(reason: &'static str, error: &io::Error) -> Self {
+        Self {
+            os_error: error.raw_os_error(),
+            ..Self::new(reason)
+        }
+    }
+
+    fn recovery(&self) -> &'static str {
+        match self.reason {
+            "python_missing" | "dll_missing" | "manifest_missing" | "manifest_invalid"
+            | "worker_missing" | "identity_mismatch" => "reinstall",
+            _ => "inspect_worker",
+        }
+    }
+}
+
+fn check_runtime(layout: &InstallLayout, identity: &VersionIdentity) -> Result<(), ProbeFailure> {
+    let root = layout.python_runtime_path();
+    for (name, missing) in [
+        ("python.exe", "python_missing"),
+        ("python312.dll", "dll_missing"),
+    ] {
+        match root.join(name).metadata() {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => return Err(ProbeFailure::new(missing)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(ProbeFailure::io(missing, &e))
+            }
+            Err(e) => return Err(ProbeFailure::io("runtime_inaccessible", &e)),
+        }
+    }
+    let manifest = RuntimeManifest::load(&root.join("runtime-manifest.json")).map_err(|e| {
+        let reason = match e.kind() {
+            io::ErrorKind::NotFound => "manifest_missing",
+            io::ErrorKind::InvalidData => "manifest_invalid",
+            _ => "runtime_inaccessible",
+        };
+        ProbeFailure::io(reason, &e)
+    })?;
+    identity
+        .validate_peer(&manifest.identity())
+        .map_err(|_| ProbeFailure::new("identity_mismatch"))
+}
+
+fn probe_worker(layout: &InstallLayout, identity: &VersionIdentity) -> Result<(), ProbeFailure> {
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    let started = Instant::now();
+    let mut child = Command::new(layout.python_worker_path())
+        .arg("--probe")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            let reason = match e.kind() {
+                io::ErrorKind::NotFound => "worker_missing",
+                io::ErrorKind::PermissionDenied => "launch_denied",
+                _ => "launch_failed",
+            };
+            ProbeFailure::io(reason, &e)
+        })?;
+    // Bound time and bytes even if the launcher or its embedded Python hangs.
+    // The launcher owns a kill-on-close job for the Python subprocess.
+    let stdout = child.stdout.take().expect("piped worker stdout");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = stdout.take(8193).read_to_end(&mut bytes).map(|_| bytes);
+        let _ = tx.send(result);
+    });
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            result => {
+                if child.kill().is_ok() {
+                    let _ = child.wait();
+                }
+                return Err(match result {
+                    Err(e) => ProbeFailure::io("wait_failed", &e),
+                    _ => ProbeFailure::new("timeout"),
+                });
+            }
+        }
     };
-    value.get("ok").and_then(Value::as_bool) == Some(true)
-        && value.get("adh_version").and_then(Value::as_str) == Some(&identity.adh_version)
-        && value.get("runtime_id").and_then(Value::as_str) == Some(&identity.runtime_id)
-        && value
-            .get("worker_is_security_sandbox")
-            .and_then(Value::as_bool)
-            == Some(false)
+    if !status.success() {
+        return Err(ProbeFailure {
+            exit_code: status.code(),
+            ..ProbeFailure::new("worker_exited")
+        });
+    }
+    let bytes = rx
+        .recv_timeout(TIMEOUT.saturating_sub(started.elapsed()))
+        .map_err(|_| ProbeFailure::new("timeout"))?
+        .map_err(|e| ProbeFailure::io("read_failed", &e))?;
+    validate_probe(&bytes, identity)
+}
+
+fn validate_probe(bytes: &[u8], identity: &VersionIdentity) -> Result<(), ProbeFailure> {
+    if bytes.len() > 8192 {
+        return Err(ProbeFailure::new("invalid_response"));
+    }
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|_| ProbeFailure::new("invalid_response"))?;
+    if value["ok"] != true || value["worker_is_security_sandbox"] != false {
+        return Err(ProbeFailure::new("probe_failed"));
+    }
+    let (Some(version), Some(runtime)) =
+        (value["adh_version"].as_str(), value["runtime_id"].as_str())
+    else {
+        return Err(ProbeFailure::new("invalid_response"));
+    };
+    if version != identity.adh_version || runtime != identity.runtime_id {
+        return Err(ProbeFailure::new("identity_mismatch"));
+    }
+    Ok(())
+}
+
+#[test]
+fn worker_probe_distinguishes_identity_from_transient_failures() {
+    let id = VersionIdentity {
+        adh_version: "test".into(),
+        runtime_id: "runtime".into(),
+    };
+    let mut reply = json!({"ok":true,"adh_version":"test","runtime_id":"runtime","worker_is_security_sandbox":false});
+    assert!(validate_probe(reply.to_string().as_bytes(), &id).is_ok());
+    reply["runtime_id"] = json!("other");
+    assert_eq!(
+        validate_probe(reply.to_string().as_bytes(), &id)
+            .unwrap_err()
+            .recovery(),
+        "reinstall"
+    );
+    for bytes in [b"bad output".as_slice(), b"{}", &[0; 8193]] {
+        assert_eq!(
+            validate_probe(bytes, &id).unwrap_err().recovery(),
+            "inspect_worker"
+        );
+    }
+    assert_eq!(ProbeFailure::new("timeout").recovery(), "inspect_worker");
 }
 
 fn public_api_readiness() -> Value {

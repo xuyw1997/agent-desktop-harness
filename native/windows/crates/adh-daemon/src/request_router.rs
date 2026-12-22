@@ -1,6 +1,6 @@
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use adh_protocol::{
@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use crate::artifact_store::ArtifactStore;
 use crate::control_indicator::IndicatorTransition;
 use crate::doctor_command::build_doctor_report;
-use crate::driver_supervisor::{DriverStatus, DriverSupervisor};
+use crate::driver_supervisor::{read_only, DriverStatus, DriverSupervisor};
 use crate::event_log_writer::EventLogWriter;
 use crate::python_worker_supervisor::PythonWorkerSupervisor;
 use crate::snapshot_store::{SnapshotEviction, SnapshotPointGeometry, SnapshotStore};
@@ -46,6 +46,7 @@ pub struct DaemonState {
     pub event_log: EventLogWriter,
     pub control_indicator: crate::control_indicator::ControlIndicator,
     pub shutdown: AtomicBool,
+    pub admission: RwLock<()>,
 }
 
 pub struct RouteOutcome {
@@ -175,6 +176,52 @@ struct VerifyRequest {
     condition: Value,
 }
 
+fn maintenance_busy() -> ErrorInfo {
+    ErrorInfo {
+        code: "session_busy".into(),
+        message: "ADH has an open session or a request in progress.".into(),
+        recovery: Some("defer_maintenance".into()),
+        retryable: false,
+        details: Default::default(),
+    }
+}
+
+fn stop_if_idle(
+    admission: &RwLock<()>,
+    sessions: &SessionRegistry,
+    shutdown: &AtomicBool,
+    stop_driver: impl FnOnce() -> Result<(), ErrorInfo>,
+) -> Result<Value, ErrorInfo> {
+    // A status snapshot is advisory. Never queue shutdown behind an active task.
+    let _exclusive = admission.try_write().map_err(|_| maintenance_busy())?;
+    if shutdown.load(Ordering::Acquire) || sessions.counts()?.0 != 0 {
+        return Err(maintenance_busy());
+    }
+    stop_driver()?;
+    shutdown.store(true, Ordering::Release);
+    Ok(json!({"stopping": true, "pid": std::process::id()}))
+}
+
+fn daemon_status(state: &DaemonState) -> Result<Value, ErrorInfo> {
+    let exclusive = state.admission.try_write().ok();
+    let (total, busy) = state.sessions.counts()?;
+    Ok(json!({
+        "adh_version": state.identity.adh_version,
+        "runtime_id": state.identity.runtime_id,
+        "pid": std::process::id(),
+        "pipe_name": state.pipe_name,
+        "user_sid": state.session.user_sid,
+        "terminal_session_id": state.session.terminal_session_id,
+        "capabilities": ["safe_shutdown"],
+        "session_count": total,
+        "busy_session_count": busy,
+        "idle_session_count": total - busy,
+        "safe_to_stop": total == 0 && exclusive.is_some()
+            && state.python_workers.is_empty().unwrap_or(false)
+            && !state.shutdown.load(Ordering::Acquire)
+    }))
+}
+
 pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
     if state.control_indicator.stop_requested() || state.shutdown.load(Ordering::Acquire) {
         return outcome(state, &request.id, Err(user_stopped_error()), false);
@@ -198,26 +245,49 @@ pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
         );
     }
     let method = request.method.clone();
+    // Retain a shared guard until the request has finished, including
+    // session creation, worker startup/teardown and nested worker requests.
+    let _request = if matches!(method.as_str(), "daemon.status" | "daemon.stop_if_idle") {
+        None
+    } else {
+        match state.admission.read() {
+            Ok(guard) if !state.shutdown.load(Ordering::Acquire) => Some(guard),
+            _ => return outcome(state, &request.id, Err(user_stopped_error()), false),
+        }
+    };
     let result = match method.as_str() {
-        "daemon.status" => Ok(json!({
-            "adh_version": state.identity.adh_version,
-            "runtime_id": state.identity.runtime_id,
-            "pid": std::process::id(),
-            "pipe_name": state.pipe_name,
-            "user_sid": state.session.user_sid,
-            "terminal_session_id": state.session.terminal_session_id,
-        })),
+        "daemon.status" => daemon_status(state),
+        "daemon.stop_if_idle" => {
+            stop_if_idle(&state.admission, &state.sessions, &state.shutdown, || {
+                // A partially failed session close can leave a worker behind.
+                if !state.python_workers.is_empty().unwrap_or(false) {
+                    return Err(maintenance_busy());
+                }
+                state.shutdown_driver()
+            })
+        }
         "doctor" | "windows.status" => {
             let driver = state.driver_status().map_err(|error| error.message);
-            serde_json::to_value(build_doctor_report(
+            let report = build_doctor_report(
                 &state.layout,
                 &state.data_root,
                 &state.manifest,
                 &state.session,
                 &state.pipe_name,
                 driver,
-            ))
-            .map_err(protocol_error)
+            );
+            let probe = &report.platform_details["python_execution"]["worker_probe"];
+            if probe["reason"] != "ready" {
+                let _ = state.event_log.health(
+                    state.session.terminal_session_id,
+                    &json!({
+                        "event": "worker.probe_error",
+                        "adh_version": state.identity.adh_version,
+                        "probe": probe,
+                    }),
+                );
+            }
+            serde_json::to_value(report).map_err(protocol_error)
         }
         "driver.status" => state
             .driver_status()
@@ -423,7 +493,8 @@ pub fn route(state: &DaemonState, request: RequestEnvelope) -> RouteOutcome {
                 .collect(),
         }),
     };
-    let shutdown = method == "daemon.shutdown" && result.is_ok();
+    let shutdown =
+        matches!(method.as_str(), "daemon.shutdown" | "daemon.stop_if_idle") && result.is_ok();
     if shutdown {
         state.shutdown.store(true, Ordering::Release);
     }
@@ -501,6 +572,7 @@ fn ensure_worker(state: &DaemonState, info: &adh_protocol::SessionInfo) -> Resul
         return Ok(());
     }
     let generation = info.worker_generation.unwrap_or(1);
+    let started = Instant::now();
     let pid = state
         .python_workers
         .spawn(
@@ -509,7 +581,27 @@ fn ensure_worker(state: &DaemonState, info: &adh_protocol::SessionInfo) -> Resul
             &state.session.user_sid,
             &state.pipe_name,
         )
-        .map_err(worker_supervisor_error)?;
+        .map_err(|e| {
+            let reason = match e.kind() {
+                std::io::ErrorKind::TimedOut => "handshake_timeout",
+                std::io::ErrorKind::NotFound => "file_missing",
+                std::io::ErrorKind::PermissionDenied => "access_denied",
+                _ => "startup_failed",
+            };
+            let _ = state.event_log.health(
+                state.session.terminal_session_id,
+                &json!({
+                    "event": "worker.start_error",
+                    "adh_version": state.identity.adh_version,
+                    "reason": reason,
+                    "os_error": e.raw_os_error(),
+                    "elapsed_ms": duration_ms(started),
+                }),
+            );
+            let mut error = worker_supervisor_error(e);
+            error.details.insert("reason".into(), json!(reason));
+            error
+        })?;
     state.sessions.bind_worker(&info.session_id, pid)?;
     Ok(())
 }
@@ -2270,7 +2362,71 @@ impl DaemonState {
         if self.control_indicator.stop_requested() || self.shutdown.load(Ordering::Acquire) {
             return Err(user_stopped_error());
         }
-        driver.request(method, params, DRIVER_TIMEOUT)
+        let started = Instant::now();
+        let original_pid = driver.pid();
+        let mut retried = false;
+        loop {
+            let remaining = DRIVER_TIMEOUT.saturating_sub(started.elapsed());
+            let result = driver.request(method, params.clone(), remaining);
+            let mut error = match result {
+                Ok(value) => {
+                    if retried || driver.pid() != original_pid {
+                        let _ = self.event_log.health(
+                            self.session.terminal_session_id,
+                            &json!({
+                                "event": "driver.recovered",
+                                "adh_version": self.identity.adh_version,
+                                "previous_pid": original_pid,
+                                "driver_pid": driver.pid(),
+                                "method": method,
+                                "retry_count": u8::from(retried),
+                                "elapsed_ms": duration_ms(started),
+                            }),
+                        );
+                    }
+                    return Ok(value);
+                }
+                Err(error) if error.details.contains_key("driver_request_id") => error,
+                Err(error) => return Err(error),
+            };
+            let retry = !retried
+                && read_only(method)
+                && error.retryable
+                && started.elapsed() + Duration::from_millis(30) < DRIVER_TIMEOUT;
+            error
+                .details
+                .insert("retry_count".into(), json!(u8::from(retried)));
+            let _ = self.event_log.health(
+                self.session.terminal_session_id,
+                &json!({
+                    "event": "driver.transport_error",
+                    "adh_version": self.identity.adh_version,
+                    "method": method,
+                    "error_code": error.code,
+                    "request_id": error.details.get("driver_request_id"),
+                    "driver_pid": error.details.get("driver_pid"),
+                    "phase": error.details.get("phase"),
+                    "os_error": error.details.get("os_error"),
+                    "io_kind": error.details.get("io_kind"),
+                    "action_outcome_unknown": error.details.get("action_outcome_unknown"),
+                    "retry_count": u8::from(retried),
+                    "elapsed_ms": duration_ms(started),
+                    "will_retry": retry,
+                }),
+            );
+            if !retry {
+                return Err(error);
+            }
+            // Allow a disconnecting pipe instance to close before reconnecting.
+            std::thread::sleep(Duration::from_millis(30));
+            if self.control_indicator.stop_requested() || self.shutdown.load(Ordering::Acquire) {
+                return Err(user_stopped_error());
+            }
+            if started.elapsed() >= DRIVER_TIMEOUT {
+                return Err(error);
+            }
+            retried = true;
+        }
     }
 
     pub(crate) fn shutdown_driver(&self) -> Result<(), ErrorInfo> {
@@ -2397,6 +2553,38 @@ fn lock_error<T>(_: std::sync::PoisonError<T>) -> ErrorInfo {
 mod tests {
     use super::*;
     use adh_protocol::{ElementSummary, SecondaryAction};
+
+    #[test]
+    fn maintenance_requires_exclusive_admission_and_no_open_sessions() {
+        let gate = RwLock::new(());
+        let sessions = SessionRegistry::new();
+        let shutdown = AtomicBool::new(false);
+        let refused = || {
+            let err =
+                stop_if_idle(&gate, &sessions, &shutdown, || panic!("must not stop")).unwrap_err();
+            assert_eq!(err.code, "session_busy");
+            assert!(!shutdown.load(Ordering::Acquire));
+        };
+        let pending = gate.read().unwrap();
+        refused();
+        drop(pending);
+        let id = sessions.create().unwrap().session_id;
+        assert_eq!(sessions.counts().unwrap(), (1, 0));
+        refused();
+        let lease = sessions.acquire(&id, LeaseOwner::Sdk).unwrap();
+        assert_eq!(sessions.counts().unwrap(), (1, 1));
+        refused();
+        sessions.release(&id, &lease.lease_id).unwrap();
+        sessions.close(&id).unwrap();
+        assert!(stop_if_idle(&gate, &sessions, &shutdown, || Err(maintenance_busy())).is_err());
+        assert!(!shutdown.load(Ordering::Acquire));
+        stop_if_idle(&gate, &sessions, &shutdown, || {
+            assert!(gate.try_read().is_err());
+            Ok(())
+        })
+        .unwrap();
+        assert!(shutdown.load(Ordering::Acquire));
+    }
 
     fn observed() -> Observation {
         Observation {

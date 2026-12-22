@@ -156,6 +156,10 @@ impl PythonWorkerSupervisor {
         response
     }
 
+    pub(crate) fn is_empty(&self) -> io::Result<bool> {
+        Ok(self.workers.lock().map_err(lock_error)?.is_empty())
+    }
+
     pub fn generation(&self, session_id: &str) -> io::Result<Option<u64>> {
         Ok(self
             .workers

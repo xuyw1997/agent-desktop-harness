@@ -413,6 +413,17 @@ fn run(arguments: Vec<std::ffi::OsString>) -> Result<Value, CliFailure> {
 
 fn handle_windows(arguments: &[std::ffi::OsString]) -> Result<Value, CliFailure> {
     match arguments.first().and_then(|value| value.to_str()) {
+        Some("stop-if-idle") if arguments.len() == 1 => {
+            let result = daemon_request("daemon.stop_if_idle", json!({}))?;
+            let pid = result
+                .get("pid")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|pid| *pid != 0)
+                .ok_or_else(|| CliFailure::new("protocol_error", "Missing daemon PID"))?;
+            wait_for_exit(pid)?;
+            Ok(json!({"ok": true, "result": result}))
+        }
         Some("driver-status") => daemon_request("driver.status", json!({})),
         Some("restart-driver") => {
             daemon_request("driver.crash_for_test", json!({}))?;
@@ -480,6 +491,20 @@ fn start_daemon() -> Result<Value, CliFailure> {
     }
 }
 
+fn wait_for_exit(pid: u32) -> Result<(), CliFailure> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while process_is_running(pid).map_err(|error| CliFailure::new("stop_daemon", error))? {
+        if Instant::now() >= deadline {
+            return Err(CliFailure::new(
+                "stop_daemon",
+                "daemon did not exit before timeout",
+            ));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
 fn stop_daemon() -> Result<Value, CliFailure> {
     let status = daemon_request("daemon.status", json!({}));
     let pid = status
@@ -491,18 +516,7 @@ fn stop_daemon() -> Result<Value, CliFailure> {
     match daemon_request("daemon.shutdown", json!({})) {
         Ok(result) => {
             if let Some(pid) = pid {
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while process_is_running(pid)
-                    .map_err(|error| CliFailure::new("stop_daemon", error))?
-                {
-                    if Instant::now() >= deadline {
-                        return Err(CliFailure::new(
-                            "stop_daemon",
-                            "daemon did not exit before timeout",
-                        ));
-                    }
-                    thread::sleep(Duration::from_millis(50));
-                }
+                wait_for_exit(pid)?;
             }
             Ok(json!({"ok": true, "result": result}))
         }

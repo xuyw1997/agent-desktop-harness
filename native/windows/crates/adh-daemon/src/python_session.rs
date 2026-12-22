@@ -107,6 +107,16 @@ impl PythonSessionRegistry {
         Ok(values)
     }
 
+    /// Include waiting sessions: the next cell still needs its Python globals.
+    pub fn counts(&self) -> Result<(usize, usize), ErrorInfo> {
+        let sessions = self.sessions.lock().map_err(lock_error)?;
+        let busy = sessions
+            .values()
+            .filter(|s| s.lease.is_some() || s.active_cell.is_some())
+            .count();
+        Ok((sessions.len(), busy))
+    }
+
     pub fn is_busy(&self, session_id: &str) -> Result<bool, ErrorInfo> {
         let sessions = self.sessions.lock().map_err(lock_error)?;
         let record = sessions

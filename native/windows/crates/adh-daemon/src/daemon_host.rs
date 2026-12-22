@@ -85,6 +85,7 @@ impl DaemonHost {
             event_log,
             control_indicator,
             shutdown: AtomicBool::new(false),
+            admission: Default::default(),
         });
         start_control_indicator_watchdog(&state);
         pipe_server::serve(state)
